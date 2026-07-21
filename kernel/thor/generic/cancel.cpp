@@ -16,7 +16,6 @@ CancelGuard CancelRegistry::registerTag(uint64_t cancellationTag) {
 
 	auto node = frg::construct<CancelNode>(*kernelAlloc);
 	node->tag = cancellationTag;
-	node->refcount.store(1, std::memory_order_relaxed);
 
 	{
 		auto irqLock = frg::guard(&irqMutex());
@@ -41,22 +40,15 @@ void CancelRegistry::unregisterTag(CancelGuard guard) {
 		tree_.remove(node);
 	}
 
-	if (node->refcount.fetch_sub(1, std::memory_order_acq_rel) == 1)
-		frg::destruct(*kernelAlloc, node);
+	// cancel() only accesses nodes under mutex_; hence, the node cannot be in use anymore.
+	frg::destruct(*kernelAlloc, node);
 }
 
-unsigned int CancelRegistry::cancel(uint64_t cancellationTag) {
+void CancelRegistry::cancel(uint64_t cancellationTag) {
 	if (!cancellationTag)
-		return 0;
+		return;
 
-	frg::intrusive_list<
-		CancelNode,
-		frg::locate_member<
-			CancelNode,
-			frg::default_list_hook<CancelNode>,
-			&CancelNode::listHook
-		>
-	> pending;
+	async::deferred_cancellation deferred;
 	{
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&mutex_);
@@ -77,26 +69,16 @@ unsigned int CancelRegistry::cancel(uint64_t cancellationTag) {
 		}
 
 		for (auto it = leftmost; it && it->tag == cancellationTag; it = CancelNodeTree::successor(it)) {
-			// Make sure to not enqueue the same Node multiple times.
 			if (it->cancelled)
 				continue;
 			it->cancelled = true;
-			it->refcount.fetch_add(1, std::memory_order_relaxed);
-			pending.push_back(it);
+			it->event.cancel_deferred(deferred);
 		}
 	}
 
-	unsigned int count = 0;
-	while (!pending.empty()) {
-		auto node = pending.pop_front();
-		node->event.cancel();
-
-		if (node->refcount.fetch_sub(1, std::memory_order_acq_rel) == 1)
-			frg::destruct(*kernelAlloc, node);
-		++count;
-	}
-
-	return count;
+	// Callbacks may resume coroutines that destroy their nodes, so we must not hold mutex_.
+	// Nodes outlive their pending callbacks since operations only complete after their handler ran.
+	deferred.invoke();
 }
 
 } // namespace thor

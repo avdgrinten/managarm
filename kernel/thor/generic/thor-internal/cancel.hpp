@@ -2,10 +2,8 @@
 
 #include <stdint.h>
 
-#include <atomic>
 #include <assert.h>
 #include <async/cancellation.hpp>
-#include <frg/list.hpp>
 #include <frg/rbtree.hpp>
 #include <thor-internal/kernel-heap.hpp>
 
@@ -14,11 +12,9 @@ namespace thor {
 // Private helper struct for CancelRegistry.
 struct CancelNode {
 	uint64_t tag;
-	std::atomic<int> refcount{0};
 	bool cancelled = false;
 	async::cancellation_event event;
 	frg::rbtree_hook treeNode;
-	frg::default_list_hook<CancelNode> listHook;
 };
 
 struct CancelNodeLess {
@@ -77,8 +73,7 @@ public:
 
 	void unregisterTag(CancelGuard guard);
 
-	// Returns the number of cancelled operations.
-	unsigned int cancel(uint64_t cancellationTag);
+	void cancel(uint64_t cancellationTag);
 
 private:
 	frg::ticket_spinlock mutex_;
