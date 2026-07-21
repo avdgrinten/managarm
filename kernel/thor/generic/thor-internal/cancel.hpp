@@ -5,11 +5,12 @@
 #include <assert.h>
 #include <async/cancellation.hpp>
 #include <frg/rbtree.hpp>
-#include <thor-internal/kernel-heap.hpp>
+#include <frg/spinlock.hpp>
 
 namespace thor {
 
 // Private helper struct for CancelRegistry.
+// Nodes are embedded into cancellable coroutine frames; see cancellable_coroutine_promise.
 struct CancelNode {
 	uint64_t tag;
 	bool cancelled = false;
@@ -25,42 +26,7 @@ struct CancelNodeLess {
 
 using CancelNodeTree = frg::rbtree<CancelNode, &CancelNode::treeNode, CancelNodeLess>;
 
-struct CancelGuard {
-	friend void swap(CancelGuard &a, CancelGuard &b) {
-		std::swap(a.node_, b.node_);
-	}
-
-	CancelGuard() : node_{nullptr} {}
-
-	explicit CancelGuard(CancelNode *node) : node_{node} {}
-
-	CancelGuard(CancelGuard &&other) : CancelGuard() {
-		swap(*this, other);
-	}
-
-	CancelGuard(const CancelGuard &) = delete;
-
-	CancelGuard &operator=(CancelGuard other) {
-		swap(*this, other);
-		return *this;
-	}
-
-	// CancelGuard must be consumed by CancelRegistry::unregisterTag().
-	~CancelGuard() {
-		assert(!node_);
-	}
-
-	async::cancellation_token token() const {
-		if (!node_)
-			return {};
-		return node_->event;
-	}
-
-private:
-	friend struct CancelRegistry;
-	CancelNode *node_;
-};
-
+// Maps cancellation tags to in-flight operations (for kHelSubmitCancel).
 struct CancelRegistry {
 public:
 	CancelRegistry();
@@ -69,10 +35,13 @@ public:
 
 	CancelRegistry &operator= (const CancelRegistry &) = delete;
 
-	CancelGuard registerTag(uint64_t cancellationTag);
+	void registerNode(CancelNode *node);
 
-	void unregisterTag(CancelGuard guard);
+	// Once unregisterNode() returns, cancel() cannot access the node anymore.
+	void unregisterNode(CancelNode *node);
 
+	// cancel() only accesses nodes under mutex_; it invokes cancellation callbacks after dropping it.
+	// cancel() must not be called with spinlocks held since it invokes cancellation callbacks.
 	void cancel(uint64_t cancellationTag);
 
 private:

@@ -5,43 +5,20 @@ namespace thor {
 
 CancelRegistry::CancelRegistry() { }
 
-CancelGuard CancelRegistry::registerTag(uint64_t cancellationTag) {
-	if (!cancellationTag)
-		return {};
+void CancelRegistry::registerNode(CancelNode *node) {
+	assert(node->tag);
 
-	// TODO: It may be possible to do this without allocations,
-	//       e.g., by embedding the Node into a coroutine frame.
-	//       One possibility would be using a specialized coroutine promise type
-	//       that embeds the Node.
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&mutex_);
 
-	auto node = frg::construct<CancelNode>(*kernelAlloc);
-	node->tag = cancellationTag;
-
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		tree_.insert(node);
-	}
-
-	return CancelGuard{node};
+	tree_.insert(node);
 }
 
-void CancelRegistry::unregisterTag(CancelGuard guard) {
-	auto node = guard.node_;
-	if (!node)
-		return;
-	guard.node_ = nullptr;
+void CancelRegistry::unregisterNode(CancelNode *node) {
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&mutex_);
 
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		tree_.remove(node);
-	}
-
-	// cancel() only accesses nodes under mutex_; hence, the node cannot be in use anymore.
-	frg::destruct(*kernelAlloc, node);
+	tree_.remove(node);
 }
 
 void CancelRegistry::cancel(uint64_t cancellationTag) {
@@ -77,7 +54,7 @@ void CancelRegistry::cancel(uint64_t cancellationTag) {
 	}
 
 	// Callbacks may resume coroutines that destroy their nodes, so we must not hold mutex_.
-	// Nodes outlive their pending callbacks since operations only complete after their handler ran.
+	// Nodes outlive their pending callbacks by the contract on get_cancellation_token.
 	deferred.invoke();
 }
 

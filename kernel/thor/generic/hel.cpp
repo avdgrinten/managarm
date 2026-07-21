@@ -3492,22 +3492,18 @@ HelError doSubmitAwaitClock(smarter::shared_ptr<IpcQueue> queue, uint64_t counte
 		uintptr_t context, uint64_t cancellationTag) {
 	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
-	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
-	auto cg = queue->registerTag(cancellationTag);
-
 	[](smarter::shared_ptr<IpcQueue> queue, uint64_t counter, uintptr_t context,
-			CancelGuard cg,
-			enable_detached_coroutine) -> void {
-		bool succeeded = co_await generalTimerEngine()->sleep(counter, cg.token());
-
-		queue->unregisterTag(std::move(cg));
+			enable_cancellable_coroutine) -> void {
+		auto token = co_await get_cancellation_token{};
+		bool succeeded = co_await generalTimerEngine()->sleep(counter, token);
 
 		HelError error = succeeded ? kHelErrNone : kHelErrCancelled;
 		HelSimpleResult helResult{.error = error, .reserved = {}};
 		QueueSource ipcSource{&helResult, sizeof(HelSimpleResult), nullptr};
 		co_await queue->submit(&ipcSource, context);
-	}(std::move(queue), counter, context, std::move(cg),
-		enable_detached_coroutine{getCurrentThread()->mainWorkQueue().lock()});
+	}(queue, counter, context,
+		enable_cancellable_coroutine{getCurrentThread()->mainWorkQueue().lock(),
+				queue, cancellationTag});
 
 	return kHelErrNone;
 }
@@ -4517,14 +4513,10 @@ HelError doSubmitAwaitPressure(HelHandle hierarchyHandle, smarter::shared_ptr<Ip
 	if(!queue->validSize(ipcSourceSize(sizeof(HelPressureResult))))
 		return kHelErrQueueTooSmall;
 
-	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
-	auto cg = queue->registerTag(cancellationTag);
-
 	[](size_t maxFloor, smarter::shared_ptr<IpcQueue> queue, uint64_t sequence,
-			uintptr_t context, CancelGuard cg, enable_detached_coroutine) -> void {
-		auto newSequence = co_await awaitMemoryPressure(maxFloor, sequence, cg.token());
-
-		queue->unregisterTag(std::move(cg));
+			uintptr_t context, enable_cancellable_coroutine) -> void {
+		auto token = co_await get_cancellation_token{};
+		auto newSequence = co_await awaitMemoryPressure(maxFloor, sequence, token);
 
 		HelPressureResult helResult{.error = kHelErrNone};
 		if(newSequence) {
@@ -4534,8 +4526,9 @@ HelError doSubmitAwaitPressure(HelHandle hierarchyHandle, smarter::shared_ptr<Ip
 		}
 		QueueSource ipcSource{&helResult, sizeof(HelPressureResult), nullptr};
 		co_await queue->submit(&ipcSource, context);
-	}(maxFloor, std::move(queue), sequence, context, std::move(cg),
-		enable_detached_coroutine{getCurrentThread()->mainWorkQueue().lock()});
+	}(maxFloor, queue, sequence, context,
+		enable_cancellable_coroutine{getCurrentThread()->mainWorkQueue().lock(),
+				queue, cancellationTag});
 
 	return kHelErrNone;
 }
@@ -4583,17 +4576,11 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 	if(!queue->validSize(ipcSourceSize(sizeof(HelEventResult))))
 		return kHelErrQueueTooSmall;
 
-	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
-	auto cg = queue->registerTag(cancellationTag);
-
 	if(irq) {
 		[](smarter::shared_ptr<IrqObject> irq, uint64_t sequence,
 				smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
-				CancelGuard cg,
-				enable_detached_coroutine edc) -> void {
-			auto result = co_await irq->awaitIrq(sequence, edc.wq.get());
-
-			queue->unregisterTag(std::move(cg));
+				enable_cancellable_coroutine ecc) -> void {
+			auto result = co_await irq->awaitIrq(sequence, ecc.wq.get());
 
 			HelEventResult helResult{
 				.error = kHelErrNone,
@@ -4607,16 +4594,15 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			}
 			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
 			co_await queue->submit(&ipcSource, context);
-		}(std::move(irq), sequence, std::move(queue), context, std::move(cg),
-			enable_detached_coroutine{this_thread->mainWorkQueue().lock()});
+		}(std::move(irq), sequence, queue, context,
+				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
+						queue, cancellationTag});
 	}else if(oneshotEvent) {
 		[](smarter::shared_ptr<OneshotEvent> event, uint64_t sequence,
 				smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
-				CancelGuard cg,
-				enable_detached_coroutine edc) -> void {
-			auto result = co_await event->awaitEvent(sequence, cg.token(), edc.wq.get());
-
-			queue->unregisterTag(std::move(cg));
+				enable_cancellable_coroutine ecc) -> void {
+			auto token = co_await get_cancellation_token{};
+			auto result = co_await event->awaitEvent(sequence, token, ecc.wq.get());
 
 			HelEventResult helResult{
 				.error = translateError(result.error),
@@ -4625,19 +4611,18 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			};
 			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
 			co_await queue->submit(&ipcSource, context);
-		}(std::move(oneshotEvent), sequence, std::move(queue), context, std::move(cg),
-				enable_detached_coroutine{this_thread->mainWorkQueue().lock()});
+		}(std::move(oneshotEvent), sequence, queue, context,
+				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
+						queue, cancellationTag});
 	}else if(sequencedEvent) {
 		// Only the wait capability ever has kHelRightWait.
 		assert(sequencedEvent.policy().peer() == SequencedEvent::waitEnd);
 
 		[](smarter::shared_ptr<SequencedEvent, TwoPeerPolicy> event, uint64_t sequence,
 				smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
-				CancelGuard cg,
-				enable_detached_coroutine) -> void {
-			auto result = co_await event->awaitEvent(sequence, cg.token());
-
-			queue->unregisterTag(std::move(cg));
+				enable_cancellable_coroutine) -> void {
+			auto token = co_await get_cancellation_token{};
+			auto result = co_await event->awaitEvent(sequence, token);
 
 			HelEventResult helResult{
 				.error = kHelErrNone,
@@ -4651,17 +4636,16 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			}
 			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
 			co_await queue->submit(&ipcSource, context);
-		}(std::move(sequencedEvent), sequence, std::move(queue), context, std::move(cg),
-				enable_detached_coroutine{this_thread->mainWorkQueue().lock()});
+		}(std::move(sequencedEvent), sequence, queue, context,
+				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
+						queue, cancellationTag});
 	}else{
 		assert(bitsetEvent);
 		[](smarter::shared_ptr<BitsetEvent> event, uint64_t sequence,
 				smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
-				CancelGuard cg,
-				enable_detached_coroutine edc) -> void {
-			auto result = co_await event->awaitEvent(sequence, cg.token(), edc.wq.get());
-
-			queue->unregisterTag(std::move(cg));
+				enable_cancellable_coroutine ecc) -> void {
+			auto token = co_await get_cancellation_token{};
+			auto result = co_await event->awaitEvent(sequence, token, ecc.wq.get());
 
 			HelEventResult helResult{
 				.error = translateError(result.error),
@@ -4670,8 +4654,9 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			};
 			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
 			co_await queue->submit(&ipcSource, context);
-		}(std::move(bitsetEvent), sequence, std::move(queue), context, std::move(cg),
-				enable_detached_coroutine{this_thread->mainWorkQueue().lock()});
+		}(std::move(bitsetEvent), sequence, queue, context,
+				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
+						queue, cancellationTag});
 	}
 
 	return kHelErrNone;
