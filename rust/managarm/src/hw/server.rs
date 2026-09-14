@@ -850,3 +850,49 @@ pub async fn serve_dt_node<D: DtNode + 'static>(lane: Handle, node: Arc<D>) {
     })
     .await
 }
+
+pub trait AcpiTables {
+    /// Returns the index-th installed table, or OutOfBounds past the last one.
+    fn table(&self, index: usize) -> super::Result<super::AcpiTable>;
+}
+
+async fn handle_one_acpi_tables<D: AcpiTables>(
+    lane: &Handle,
+    request: &[u8],
+    tables: &D,
+) -> hel::Result<()> {
+    let preamble = match bragi::preamble_from_bytes(request) {
+        Ok(p) => p,
+        Err(_) => return Ok(()),
+    };
+
+    match preamble.id() {
+        bindings::GetAcpiTableRequest::MESSAGE_ID => {
+            let req: bindings::GetAcpiTableRequest =
+                bragi::head_from_bytes(request).map_err(|_| hel::Error::IllegalArgs)?;
+            let mut resp = bindings::GetAcpiTableResponse::default();
+            let table = usize::try_from(req.index())
+                .map_err(|_| super::Error::OutOfBounds)
+                .and_then(|index| tables.table(index));
+            match table {
+                Ok(table) => {
+                    resp.set_error(Errors::Success);
+                    resp.set_dynamic(table.dynamic as i8);
+                    resp.set_data(table.data);
+                }
+                Err(err) => resp.set_error(encode_hw_error(&err)),
+            }
+            send_response(lane, &resp).await?;
+        }
+        _ => send_response(lane, &error_response(Errors::DeviceError)).await?,
+    }
+
+    Ok(())
+}
+
+pub async fn serve_acpi_tables<D: AcpiTables + 'static>(lane: Handle, tables: Arc<D>) {
+    serve_requests(lane, async |conversation: &Handle, request: &[u8]| {
+        handle_one_acpi_tables(conversation, request, tables.as_ref()).await
+    })
+    .await
+}
