@@ -4054,12 +4054,29 @@ std::expected<smarter::shared_ptr<IndirectMemory>, Error> IndirectMemory::create
 }
 
 IndirectMemory::IndirectMemory(CtorToken, size_t numSlots)
-: indirections_{*kernelAlloc} {
-	indirections_.resize(numSlots);
-}
+: numSlots_{numSlots}, slots_{*kernelAlloc} { }
 
 IndirectMemory::~IndirectMemory() {
-	// For now we do nothing when deallocating hardware memory.
+	while(slots_.begin() != slots_.end())
+		releaseSlot_(slots_.erase(slots_.begin()));
+}
+
+smarter::shared_ptr<IndirectMemory::IndirectionSlot> IndirectMemory::resolve_(uintptr_t offset) {
+	// Disabling scheduling is the RCU read-side lock of the global RcuEngine.
+	ScheduleGuard guard;
+
+	auto it = slots_.lower_bound(offset);
+	if(it == slots_.end())
+		return nullptr;
+	auto indirection = (*it).second;
+	if(offset < indirection->first())
+		return nullptr;
+	// Slots are freed only after a grace period but lock() fails if the slot was released.
+	return indirection->selfPtr.lock();
+}
+
+void IndirectMemory::releaseSlot_(IndirectionSlot *indirection) {
+	indirection->selfPtr.policy().decrement();
 }
 
 // Locking is not supported: accessRange() covers its use cases without pinning the indirection.
@@ -4072,23 +4089,10 @@ void IndirectMemory::unlockRange(uintptr_t, size_t) {
 }
 
 PhysicalRange IndirectMemory::peekRange(uintptr_t offset, FetchFlags flags) {
-	auto slot = offset >> 32;
-	auto inSlotOffset = offset & ((uintptr_t(1) << 32) - 1);
-
-	smarter::shared_ptr<IndirectionSlot> indirection;
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		if (slot >= indirections_.size())
-			return PhysicalRange{};
-		if (!indirections_[slot])
-			return PhysicalRange{};
-		indirection = indirections_[slot];
-	}
-
-	if (inSlotOffset >= indirection->size)
+	auto indirection = resolve_(offset);
+	if (!indirection)
 		return PhysicalRange{};
+	auto inSlotOffset = offset - indirection->first();
 
 	auto physicalRange = indirection->memory->peekRange(indirection->offset + inSlotOffset, flags);
 	if (physicalRange.physical == ~PhysicalAddr{0})
@@ -4108,23 +4112,10 @@ PhysicalRange IndirectMemory::peekRange(uintptr_t offset, FetchFlags flags) {
 
 std::expected<size_t, Error> IndirectMemory::accessRange(uintptr_t offset, size_t size,
 		FetchFlags flags, PageAccessFn fn) {
-	auto slot = offset >> 32;
-	auto inSlotOffset = offset & ((uintptr_t(1) << 32) - 1);
-
-	smarter::shared_ptr<IndirectionSlot> indirection;
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		if(slot >= indirections_.size())
-			return std::unexpected{Error::fault};
-		if(!indirections_[slot])
-			return std::unexpected{Error::fault};
-		indirection = indirections_[slot];
-	}
-
-	if(inSlotOffset >= indirection->size)
+	auto indirection = resolve_(offset);
+	if(!indirection)
 		return std::unexpected{Error::fault};
+	auto inSlotOffset = offset - indirection->first();
 
 	auto chunk = frg::min(size, indirection->size - inSlotOffset);
 	return indirection->memory->accessRange(indirection->offset + inSlotOffset, chunk, flags, fn);
@@ -4135,23 +4126,10 @@ IndirectMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flags,
 		async::cancellation_token ct) {
 	assert(currentIpl() == ipl::exceptionalWork);
 
-	auto slot = offset >> 32;
-	auto inSlotOffset = offset & ((uintptr_t(1) << 32) - 1);
-
-	smarter::shared_ptr<IndirectionSlot> indirection;
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		if (slot >= indirections_.size())
-			co_return Error::fault;
-		if (!indirections_[slot])
-			co_return Error::fault;
-		indirection = indirections_[slot];
-	}
-
-	if (inSlotOffset >= indirection->size)
+	auto indirection = resolve_(offset);
+	if (!indirection)
 		co_return Error::fault;
+	auto inSlotOffset = offset - indirection->first();
 
 	auto affectedSize = FRG_CO_TRY(
 		co_await indirection->memory->touchRange(indirection->offset + inSlotOffset, sizeHint, flags, ct)
@@ -4160,13 +4138,15 @@ IndirectMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flags,
 }
 
 size_t IndirectMemory::getLength() {
-	return indirections_.size() << 32;
+	return numSlots_ << 32;
 }
 
 Error IndirectMemory::setIndirection(size_t slot, smarter::shared_ptr<MemoryView> memory,
 		uintptr_t offset, size_t size, CachingFlags flags) {
 	// Nested indirections would allow cycles, and lookups recurse once per level.
 	if(!memory->canBeIndirectionTarget())
+		return Error::illegalArgs;
+	if(!size)
 		return Error::illegalArgs;
 	// Lookups translate page-aligned offsets and the mapping code relies on getting pages back.
 	if((offset & (kPageSize - 1)) || (size & (kPageSize - 1)))
@@ -4180,16 +4160,29 @@ Error IndirectMemory::setIndirection(size_t slot, smarter::shared_ptr<MemoryView
 	if(endOffset > memory->getLength())
 		return Error::bufferTooSmall;
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&mutex_);
-
-	if(slot >= indirections_.size())
+	if(slot >= numSlots_)
 		return Error::outOfBounds;
-	auto indirection = smarter::allocate_shared<IndirectionSlot>(*kernelAlloc,
+
+	auto indirection = allocate_rcu_shared<IndirectionSlot>(*kernelAlloc,
 			this, slot, memory, offset, size, flags);
+	indirection->selfPtr = indirection;
+
+	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&mutex_);
+
+		// Since slots have at most 2^32 bytes, this is either the slot or a later one.
+		auto it = slots_.lower_bound(uintptr_t{slot} << 32);
+		// Replacing a slot would require evicting its pages from all mappings.
+		if(it != slots_.end() && (*it).second->slot == slot)
+			return Error::alreadyExists;
+
+		indirection.policy().increment();
+		slots_.insert(indirection->last(), indirection.get());
+	}
+
 	// TODO: Forward evictions of the memory to mappings of this view.
 	//       Until then, we must not observe it: an unserviced observer stalls all of its evictions.
-	indirections_[slot] = std::move(indirection);
 	return Error::success;
 }
 
