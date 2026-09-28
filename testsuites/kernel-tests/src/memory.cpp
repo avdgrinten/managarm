@@ -149,31 +149,40 @@ DEFINE_TEST(invalidateRange, ([] {
 	async::run(testInvalidateRange(), helix::currentDispatcher);
 }))
 
-DEFINE_TEST(indirectionRejectsIndirectTargets, ([] {
+namespace {
+
+async::result<HelError> installIndirection(helix::BorrowedDescriptor indirect, uintptr_t offset,
+		helix::BorrowedDescriptor memory, uintptr_t memoryOffset, size_t size) {
+	auto result = co_await helix_ng::installMemoryIndirection(indirect, offset,
+			memory, memoryOffset, size);
+	co_return result.error();
+}
+
+async::result<void> testIndirectionRejectsIndirectTargets() {
 	HelHandle indirectHandle;
-	HEL_CHECK(helCreateIndirectMemory(1, &indirectHandle));
+	HEL_CHECK(helCreateIndirectMemory(2 * kHelPageSize, &indirectHandle));
 	helix::UniqueDescriptor indirect{indirectHandle};
 
 	HelHandle memoryHandle;
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &memoryHandle));
 	helix::UniqueDescriptor memory{memoryHandle};
-	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0, kHelPageSize));
+	HEL_CHECK(co_await installIndirection(indirect, 0, memory, 0, kHelPageSize));
 
-	// Any of these would let lookups through the slot recurse back into the indirect object.
-	auto err = helAlterMemoryIndirection(indirect.getHandle(), 0, indirect.getHandle(), 0, kHelPageSize);
+	// Any of these would let lookups through the indirection recurse back into the indirect object.
+	auto err = co_await installIndirection(indirect, kHelPageSize, indirect, 0, kHelPageSize);
 	assert(err == kHelErrIllegalArgs);
 
 	HelHandle sliceHandle;
 	HEL_CHECK(helCreateSliceView(indirect.getHandle(), 0, kHelPageSize, 0, &sliceHandle));
 	helix::UniqueDescriptor slice{sliceHandle};
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, kHelPageSize);
+	err = co_await installIndirection(indirect, kHelPageSize, slice, 0, kHelPageSize);
 	assert(err == kHelErrIllegalArgs);
 
 	HelHandle cowHandle;
 	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, indirect.getHandle(),
 			0, kHelPageSize, &cowHandle));
 	helix::UniqueDescriptor cow{cowHandle};
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, cow.getHandle(), 0, kHelPageSize);
+	err = co_await installIndirection(indirect, kHelPageSize, cow, 0, kHelPageSize);
 	assert(err == kHelErrIllegalArgs);
 
 	// A copy-on-write view of ordinary memory is still a valid target.
@@ -181,42 +190,48 @@ DEFINE_TEST(indirectionRejectsIndirectTargets, ([] {
 	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, memory.getHandle(),
 			0, kHelPageSize, &plainCowHandle));
 	helix::UniqueDescriptor plainCow{plainCowHandle};
-	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, plainCow.getHandle(), 0, kHelPageSize));
-}))
+	HEL_CHECK(co_await installIndirection(indirect, kHelPageSize, plainCow, 0, kHelPageSize));
+}
 
-DEFINE_TEST(indirectionRejectsBadRanges, ([] {
+async::result<void> testIndirectionRejectsBadRanges() {
 	HelHandle indirectHandle;
-	HEL_CHECK(helCreateIndirectMemory(1, &indirectHandle));
+	HEL_CHECK(helCreateIndirectMemory(4 * kHelPageSize, &indirectHandle));
 	helix::UniqueDescriptor indirect{indirectHandle};
 
 	HelHandle memoryHandle;
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 4 * kHelPageSize, 0, nullptr, &memoryHandle));
 	helix::UniqueDescriptor memory{memoryHandle};
 
-	auto err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0xFF, kHelPageSize);
+	auto err = co_await installIndirection(indirect, 0, memory, 0xFF, kHelPageSize);
 	assert(err == kHelErrIllegalArgs);
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0, kHelPageSize + 1);
+	err = co_await installIndirection(indirect, 0, memory, 0, kHelPageSize + 1);
 	assert(err == kHelErrIllegalArgs);
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
-			-kHelPageSize, 2 * kHelPageSize);
-	assert(err == kHelErrIllegalArgs);
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
-			0, (size_t(1) << 32) + kHelPageSize);
-	assert(err == kHelErrIllegalArgs);
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
-			kHelPageSize, 4 * kHelPageSize);
-	assert(err == kHelErrBufferTooSmall);
-	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
-			kHelPageSize, 3 * kHelPageSize));
+	err = co_await installIndirection(indirect, 0, memory, -kHelPageSize, 2 * kHelPageSize);
+	assert(err == kHelErrOutOfBounds);
+	err = co_await installIndirection(indirect, 0, memory, 0, 5 * kHelPageSize);
+	assert(err == kHelErrOutOfBounds);
+	err = co_await installIndirection(indirect, 0, memory, kHelPageSize, 4 * kHelPageSize);
+	assert(err == kHelErrOutOfBounds);
+	HEL_CHECK(co_await installIndirection(indirect, 0, memory, kHelPageSize, 3 * kHelPageSize));
 
-	// A slice must not give the slot access to the view beyond the slice.
+	// A slice must not give the indirection access to the view beyond the slice.
 	HelHandle sliceHandle;
 	HEL_CHECK(helCreateSliceView(memory.getHandle(), kHelPageSize, kHelPageSize, 0, &sliceHandle));
 	helix::UniqueDescriptor slice{sliceHandle};
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, 2 * kHelPageSize);
-	assert(err == kHelErrBufferTooSmall);
-	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(),
+	err = co_await installIndirection(indirect, 3 * kHelPageSize, slice, 0, 2 * kHelPageSize);
+	assert(err == kHelErrOutOfBounds);
+	err = co_await installIndirection(indirect, 3 * kHelPageSize, slice,
 			-2 * kHelPageSize, kHelPageSize);
-	assert(err == kHelErrBufferTooSmall);
-	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, kHelPageSize));
+	assert(err == kHelErrOutOfBounds);
+	HEL_CHECK(co_await installIndirection(indirect, 3 * kHelPageSize, slice, 0, kHelPageSize));
+}
+
+} // anonymous namespace
+
+DEFINE_TEST(indirectionRejectsIndirectTargets, ([] {
+	async::run(testIndirectionRejectsIndirectTargets(), helix::currentDispatcher);
+}))
+
+DEFINE_TEST(indirectionRejectsBadRanges, ([] {
+	async::run(testIndirectionRejectsBadRanges(), helix::currentDispatcher);
 }))

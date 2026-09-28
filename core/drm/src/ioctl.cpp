@@ -492,7 +492,7 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlCreateDumbReply resp;
 
 		auto pair = self->_device->createDumb(req.width(), req.height(), req.bpp());
-		auto handle = self->createHandle(pair.first);
+		auto handle = co_await self->createHandle(pair.first);
 		resp.set_handle(handle);
 
 		resp.set_pitch(pair.second);
@@ -1688,7 +1688,7 @@ struct drm_core::File::HandleIoctl {
 
 		// 'import' the BufferObject while returning or creating the DRM handle that references it
 		helix_ng::Credentials credentials = creds.credentials();
-		auto [bo, handle] = self->importBufferObject(credentials);
+		auto [bo, handle] = co_await self->importBufferObject(credentials);
 
 		if(bo) {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
