@@ -125,8 +125,8 @@ struct X86CursorPolicy {
 			pte |= ptePwt;
 		}else if(cachingMode == CachingMode::writeCombine) {
 			pte |= ptePat | ptePwt;
-		}else if(cachingMode == CachingMode::uncached || cachingMode == CachingMode::mmio
-				|| cachingMode == CachingMode::mmioNonPosted) {
+		}else if(cachingMode == CachingMode::uncached || cachingMode == CachingMode::normalUncached
+				|| cachingMode == CachingMode::mmio || cachingMode == CachingMode::mmioNonPosted) {
 			pte |= ptePcd;
 		}else{
 			assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);

@@ -34,6 +34,8 @@ namespace page_status {
 enum class CachingMode {
 	null,
 	uncached,
+	// Normal (i.e., non-device) memory that bypasses the CPU caches, e.g., for non-coherent DMA.
+	normalUncached,
 	writeCombine,
 	writeThrough,
 	writeBack,

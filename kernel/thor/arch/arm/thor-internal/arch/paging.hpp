@@ -134,7 +134,7 @@ struct ARMCursorPolicy {
 		}
 		if (!(flags & page_access::execute))
 			pte |= kPageXN | kPagePXN;
-		if (cachingMode == CachingMode::writeCombine)
+		if (cachingMode == CachingMode::writeCombine || cachingMode == CachingMode::normalUncached)
 			pte |= kPageUc;
 		else if (cachingMode == CachingMode::uncached)
 			pte |= kPagenGnRnE;
