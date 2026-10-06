@@ -892,6 +892,13 @@ public:
 					// Complete the operation if the memory page is available.
 					auto physicalRange = mapping->view->peekRange(mapping->viewOffset + alignedOffset, fetchNone);
 					if(physicalRange.physical != PhysicalAddr(-1)) {
+						// GlobalFutex::read() accesses the page through the physical window. The window
+						// does not cover hardware memory, and it may not be coherent with memory types
+						// other than write-back.
+						auto descriptor = globalPfnDb().find(physicalRange.physical);
+						if(physicalRange.cachingMode != CachingMode::null
+								|| (descriptor && descriptor->isHardware()))
+							co_return Error::illegalObject;
 						f(GlobalFutex{id, physicalRange.physical + offsetMisalign});
 						co_return {};
 					}
