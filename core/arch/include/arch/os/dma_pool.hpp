@@ -25,6 +25,10 @@ struct contiguous_pool_options {
 	// TODO: default to non-continous, so that devices requiring contigous physical allocations
 	// have to opt-in to this behavior.
 	bool allocateContigous = true;
+	// Allocate memory that bypasses the CPU caches (see kHelAllocUncached).
+	// Useful for descriptor rings of non-coherent devices, where the CPU and the device
+	// write to different descriptors within the same cache line.
+	bool uncached = false;
 };
 
 struct dma_realm_options {
