@@ -185,14 +185,13 @@ public:
 					if(logSockets)
 						std::cout << "posix: Remote \e[1;34m" << rf->structName() << "\e[0m" << std::endl;
 					rf->_currentState = State::remoteShutDown;
-					rf->_remote = {};
 					// getpeername() still works after we are closed.
 					rf->_closedPeerNameType = _nameType;
 					rf->_closedPeerSockpath = _sockpath;
-					if(socktype_ == SOCK_STREAM) {
+					if(socktype_ != SOCK_DGRAM)
 						rf->_hupSeq = ++rf->_currentSeq;
-						wake.push_back(std::move(rf));
-					}
+					rf->_remote = {};
+					wake.push_back(std::move(rf));
 				}
 			}
 			_remote = {};
@@ -255,6 +254,9 @@ public:
 						_recvQueue.pop_front();
 					}
 				}else{
+					if(_atEof())
+						co_return std::unexpected{Error::eof};
+
 					if(nonBlock_) {
 						if(logSockets)
 							std::cout << "posix: UNIX socket would block" << std::endl;
@@ -278,7 +280,7 @@ public:
 				},
 				async::lambda([&](async::cancellation_token c) -> async::result<void> {
 					co_await _waitWhile([&] {
-						return _recvQueue.empty();
+						return _recvQueue.empty() && !_atEof();
 					}, c);
 				}),
 				async::lambda([&](async::cancellation_token c) -> async::result<void> {
@@ -286,12 +288,12 @@ public:
 				})
 			);
 
-			// Retry if a packet arrived, even if the wait was cancelled.
+			// Retry if a packet (or EOF) arrived, even if the wait was cancelled.
 			// Also retry if a concurrent reader took the packet that woke us up.
 			bool ready;
 			{
 				std::lock_guard lock{unSocketMutex};
-				ready = !_recvQueue.empty();
+				ready = !_recvQueue.empty() || _atEof();
 			}
 			if(ready)
 				continue;
@@ -426,7 +428,7 @@ public:
 					if(data_length != returned_length && socktype_ != SOCK_STREAM)
 						reply_flags |= MSG_TRUNC;
 				}else{
-					if(socktype_ == SOCK_STREAM && _currentState == State::remoteShutDown)
+					if(_atEof())
 						co_return protocols::fs::RecvData{{}, 0, 0, 0};
 
 					if((flags & MSG_DONTWAIT) || nonBlock_) {
@@ -447,17 +449,17 @@ public:
 				[&](async::cancellation_token c) { return raceTimeout(timeout, timedOut, c); },
 				[&](async::cancellation_token c) -> async::result<void> {
 					co_await _waitWhile([&] {
-						return _recvQueue.empty();
+						return _recvQueue.empty() && !_atEof();
 					}, c);
 				}
 			);
 
-			// Retry if a packet arrived, or if a concurrent reader took the packet
+			// Retry if a packet (or EOF) arrived, or if a concurrent reader took the packet
 			// that woke us up.
 			bool ready;
 			{
 				std::lock_guard lock{unSocketMutex};
-				ready = !_recvQueue.empty();
+				ready = !_recvQueue.empty() || _atEof();
 			}
 			if(!ready && timedOut)
 				co_return protocols::fs::Error::wouldBlock;
@@ -747,6 +749,9 @@ public:
 				if (_inSeq > past_seq)
 					edges |= EPOLLIN | EPOLLRDNORM;
 
+				if (_rdhupSeq > past_seq)
+					edges |= EPOLLIN | EPOLLRDNORM | EPOLLRDHUP;
+
 				if (shutdownFlags_ & shutdownRead)
 					edges |= EPOLLRDHUP;
 			}
@@ -780,6 +785,8 @@ public:
 		}
 		if(!_acceptQueue.empty() || !_recvQueue.empty())
 			events |= EPOLLIN | EPOLLRDNORM;
+		if(auto rf = remote(); socktype_ != SOCK_DGRAM && rf && rf->shutdownFlags_ & shutdownWrite)
+			events |= EPOLLIN | EPOLLRDNORM | EPOLLRDHUP;
 		if(shutdownFlags_ & shutdownRead)
 			events |= EPOLLRDHUP;
 
@@ -1077,6 +1084,17 @@ private:
 		}
 	}
 
+	// Whether reads return EOF once the receive queue is empty.
+	// Must be called with unSocketMutex held.
+	bool _atEof() {
+		if(socktype_ == SOCK_DGRAM)
+			return false;
+		if(_currentState == State::remoteShutDown || (shutdownFlags_ & shutdownRead))
+			return true;
+		auto rf = remote();
+		return rf && (rf->shutdownFlags_ & shutdownWrite);
+	}
+
 	// Returns the peer, or null if there is none.
 	// Must be called with unSocketMutex held.
 	smarter::shared_ptr<OpenFile> remote() {
@@ -1093,6 +1111,7 @@ private:
 public:
 
 	async::result<protocols::fs::Error> shutdown(int how) override {
+		smarter::shared_ptr<OpenFile> rf;
 		{
 			std::lock_guard lock{unSocketMutex};
 			if(_currentState != State::connected && _currentState != State::remoteShutDown)
@@ -1112,9 +1131,17 @@ public:
 			// pollWait() reports EPOLLRDHUP from the flags but only waits on the sequence.
 			if(shutdownFlags_ & shutdownRead)
 				++_currentSeq;
+			// Like on Linux, the peer of a connection reads EOF once we stop writing.
+			if(how != SHUT_RD && socktype_ != SOCK_DGRAM) {
+				rf = remote();
+				if(rf)
+					rf->_rdhupSeq = ++rf->_currentSeq;
+			}
 		}
 
 		_statusBell.raise();
+		if(rf)
+			rf->_statusBell.raise();
 
 		co_return protocols::fs::Error::none;
 	}
@@ -1372,6 +1399,8 @@ private:
 	uint64_t _currentSeq;
 	// Protected by unSocketMutex.
 	uint64_t _hupSeq = 0;
+	// Sequence number of the peer's shutdown(SHUT_WR). Protected by unSocketMutex.
+	uint64_t _rdhupSeq = 0;
 	// Protected by unSocketMutex.
 	uint64_t _inSeq;
 
