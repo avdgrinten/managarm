@@ -2196,6 +2196,7 @@ HelError doSubmitReadMemory(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 		if(!threadOutcome)
 			return translateError(threadOutcome.error());
 		auto space = (*threadOutcome)->getAddressSpace().lock();
+		assert(space);
 		readVirtualSpace(
 				std::move(space), address, length, buffer, std::move(queue), context,
 				enable_detached_coroutine{getCurrentThread()->mainWorkQueue().lock()});
@@ -2328,6 +2329,7 @@ HelError doSubmitWriteMemory(HelHandle handle, smarter::shared_ptr<IpcQueue> que
 		if(!threadOutcome)
 			return translateError(threadOutcome.error());
 		auto space = (*threadOutcome)->getAddressSpace().lock();
+		assert(space);
 		writeVirtualSpace(
 				std::move(space), address, length, buffer, std::move(queue), context,
 				enable_detached_coroutine{getCurrentThread()->mainWorkQueue().lock()});

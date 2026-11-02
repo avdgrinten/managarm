@@ -321,6 +321,11 @@ void Thread::terminateCurrent_() {
 
 		lock.unlock();
 
+		// Work that is posted to our work queues holds references to the thread but it never
+		// runs again. These references must not pin the memory of the process.
+		thread->_universe = {};
+		thread->_addressSpace = {};
+
 		// Release the kernel's reference to the thread after it finished execution.
 		auto threadSelf = thread->self;
 		threadSelf.policy().decrement();
