@@ -467,30 +467,31 @@ struct detached_coroutine_promise {
 		// Do nothing.
 	}
 
+	struct InitialAwaiter : thor::Worklet {
+		bool await_ready() { return false; }
+
+		template<typename Promise>
+		void await_suspend(std::coroutine_handle<Promise> h) {
+			h_ = h;
+			auto wq = h.promise().wq_;
+			if (wq->immediatelyDispatchable())
+				return h_.resume();
+			Worklet::setup([] (thor::Worklet *base) {
+				auto self = static_cast<InitialAwaiter *>(base);
+				auto h = self->h_;
+				h.resume();
+			});
+			h.promise().wq_->post(this);
+		}
+
+		void await_resume() { }
+
+	private:
+		std::coroutine_handle<> h_;
+	};
+
 	auto initial_suspend() {
-		struct Awaiter : thor::Worklet {
-			bool await_ready() { return false; }
-
-			void await_suspend(std::coroutine_handle<detached_coroutine_promise> h) {
-				h_ = h;
-				auto wq = h.promise().wq_;
-				if (wq->immediatelyDispatchable())
-					return h_.resume();
-				Worklet::setup([] (thor::Worklet *base) {
-					auto self = static_cast<Awaiter *>(base);
-					auto h = self->h_;
-					h.resume();
-				});
-				h.promise().wq_->post(this);
-			}
-
-			void await_resume() { }
-
-		private:
-			std::coroutine_handle<detached_coroutine_promise> h_;
-		};
-
-		return Awaiter{};
+		return InitialAwaiter{};
 	}
 
 	auto final_suspend() noexcept {
@@ -514,17 +515,26 @@ struct last_type {
 template<typename... Ts>
 using last_type_t = typename last_type<Ts...>::type;
 
+// Maps the marker type (i.e., the last argument) of detached coroutines to their promise type.
+template<typename Marker>
+struct detached_promise_for { };
+
+template<>
+struct detached_promise_for<enable_detached_coroutine> {
+	using type = detached_coroutine_promise;
+};
+
 namespace std {
 	template<typename... Args>
-	requires (std::is_same_v<last_type_t<Args...>, enable_detached_coroutine>)
+	requires requires { typename detached_promise_for<last_type_t<Args...>>::type; }
 	struct coroutine_traits<void, Args...> {
-		using promise_type = detached_coroutine_promise;
+		using promise_type = typename detached_promise_for<last_type_t<Args...>>::type;
 	};
 
 	template<typename X, typename... Args>
-	requires (std::is_same_v<last_type_t<Args...>, enable_detached_coroutine>)
+	requires requires { typename detached_promise_for<last_type_t<Args...>>::type; }
 	struct coroutine_traits<void, X, Args...> {
-		using promise_type = detached_coroutine_promise;
+		using promise_type = typename detached_promise_for<last_type_t<Args...>>::type;
 	};
 }
 
