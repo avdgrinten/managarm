@@ -249,6 +249,10 @@ VirtualSpace::~VirtualSpace() {
 	assert(rss_.load(std::memory_order_relaxed) == 0);
 }
 
+void VirtualSpace::dispose() {
+	retire();
+}
+
 void VirtualSpace::retire() {
 	if(logCleanup)
 		debugLogger() << "thor: VirtualSpace is cleared" << frg::endlog;
@@ -1346,10 +1350,6 @@ AddressSpace::AddressSpace(CtorToken)
 : VirtualSpace{&ops_}, ops_{this} { }
 
 AddressSpace::~AddressSpace() { }
-
-void AddressSpace::dispose() {
-	retire();
-}
 
 // --------------------------------------------------------
 // MemoryViewLockHandle.

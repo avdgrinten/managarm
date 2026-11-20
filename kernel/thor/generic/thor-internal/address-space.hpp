@@ -782,9 +782,21 @@ public:
 		kFaultSynchronous = (1 << 3)
 	};
 
+	template<typename T>
+	static smarter::shared_ptr<T, BindableHandle>
+	constructHandle(smarter::shared_ptr<T> ptr) {
+		auto space = ptr.get();
+		space->_bindableCtr.setup(smarter::adopt_rc, 1);
+		ptr.release();
+		return smarter::shared_ptr<T, BindableHandle>{smarter::adopt_rc, space, BindableHandle{space}};
+	}
+
 	VirtualSpace(VirtualOperations *ops);
 
 	~VirtualSpace();
+
+	// Called when the BindableHandle refcount becomes zero.
+	void dispose();
 
 	void retire();
 
@@ -896,6 +908,8 @@ public:
 	// ----------------------------------------------------------------------------------
 
 	smarter::borrowed_ptr<VirtualSpace> selfPtr;
+
+	smarter::counter _bindableCtr;
 
 private:
 	// Allocates a new mapping of the given length somewhere in the address space.
@@ -1034,14 +1048,6 @@ public:
 	};
 
 public:
-	static smarter::shared_ptr<AddressSpace, BindableHandle>
-	constructHandle(smarter::shared_ptr<AddressSpace> ptr) {
-		auto space = ptr.get();
-		space->_bindableCtr.setup(smarter::adopt_rc, 1);
-		ptr.release();
-		return smarter::shared_ptr<AddressSpace, BindableHandle>{smarter::adopt_rc, space, BindableHandle{space}};
-	}
-
 	static std::expected<smarter::shared_ptr<AddressSpace, BindableHandle>, Error> create() {
 		// Note: RCU also ensures that freeing happens on a work queue even though
 		//       the refcount may be decremented in IRQ context.
@@ -1058,22 +1064,17 @@ public:
 
 	~AddressSpace();
 
-	// Called when the BindableHandle refcount becomes zero.
-	void dispose();
-
 	FutexRealm localFutexRealm;
 
 	bool updatePageAccess(VirtualAddr address, PageFlags flags) {
 		return pageSpace_.updatePageAccess(address, flags);
 	}
 
-	smarter::counter _bindableCtr;
-
 private:
 	Operations ops_;
 	ClientPageSpace pageSpace_;
 };
-// Assert that AddressSpace::dispose() does not count as a dispose() hook for allocate_rcu_shared().
+// Assert that VirtualSpace::dispose() does not count as a dispose() hook for allocate_rcu_shared().
 static_assert(!HasDispose<AddressSpace>);
 
 struct MemoryViewLockHandle {

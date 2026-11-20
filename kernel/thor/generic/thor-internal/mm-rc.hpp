@@ -6,12 +6,12 @@
 namespace thor {
 
 struct Thread;
-struct AddressSpace;
+struct VirtualSpace;
 
 struct BindableHandle {
 	BindableHandle() = default;
 
-	explicit BindableHandle(AddressSpace *space)
+	explicit BindableHandle(VirtualSpace *space)
 	: _space{space} { }
 
 	explicit operator bool() const {
@@ -22,7 +22,7 @@ struct BindableHandle {
 	void decrement() const;
 
 private:
-	AddressSpace *_space{nullptr};
+	VirtualSpace *_space{nullptr};
 };
 static_assert(smarter::rc_policy<BindableHandle>);
 
