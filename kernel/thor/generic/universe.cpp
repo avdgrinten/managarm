@@ -41,6 +41,21 @@ AnyDescriptor AnyDescriptor::make<DescriptorType::addressSpace>(
 	return descriptor;
 }
 
+template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::virtualizedSpace>(
+		smarter::shared_ptr<VirtualizedPageSpace, BindableHandle> ptr, uint32_t rights) {
+	static_assert(IsRcuProtected<VirtualizedPageSpace>);
+	assert(ptr);
+
+	AnyDescriptor descriptor;
+	descriptor.type_ = DescriptorType::virtualizedSpace;
+	descriptor.rights_ = rights;
+	descriptor.object_ = ptr.get();
+	descriptor.ctr_ = &ptr->_bindableCtr;
+	ptr.release();
+	return descriptor;
+}
+
 void AnyDescriptor::releaseOnZero_() {
 	switch(type_) {
 	case DescriptorType::thread: {
@@ -51,6 +66,12 @@ void AnyDescriptor::releaseOnZero_() {
 	}
 	case DescriptorType::addressSpace: {
 		auto space = static_cast<AddressSpace *>(object_);
+		space->dispose();
+		space->selfPtr.policy().decrement();
+		break;
+	}
+	case DescriptorType::virtualizedSpace: {
+		auto space = static_cast<VirtualizedPageSpace *>(object_);
 		space->dispose();
 		space->selfPtr.policy().decrement();
 		break;

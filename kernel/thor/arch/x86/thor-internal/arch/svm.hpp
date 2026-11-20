@@ -252,12 +252,12 @@ namespace thor::svm {
 
 	public:
 		static std::expected<smarter::shared_ptr<Vcpu>, Error> create(
-				smarter::shared_ptr<NptSpace> npt) {
+				smarter::shared_ptr<NptSpace, BindableHandle> npt) {
 			auto ptr = allocate_rcu_shared<Vcpu>(Allocator{}, CtorToken{}, std::move(npt));
 			return ptr;
 		}
 
-		Vcpu(CtorToken, smarter::shared_ptr<NptSpace> npt);
+		Vcpu(CtorToken, smarter::shared_ptr<NptSpace, BindableHandle> npt);
 		~Vcpu();
 		
 		Vcpu(const Vcpu &) = delete;
@@ -289,7 +289,7 @@ namespace thor::svm {
 
 		uint8_t *host_fpu_state, *guest_fpu_state;
 
-		smarter::shared_ptr<NptSpace> space;
+		smarter::shared_ptr<NptSpace, BindableHandle> space;
 
 		uint64_t guestXcr0_{x86_virt::XCR0_X87};
 

@@ -104,7 +104,7 @@ public:
 
 	EptSpace& operator=(const EptSpace &) = delete;
 
-	static std::expected<smarter::shared_ptr<EptSpace>, Error> create() {
+	static std::expected<smarter::shared_ptr<EptSpace, BindableHandle>, Error> create() {
 		PhysicalAddr root = physicalAllocator->allocate(kPageSize);
 		if(root == static_cast<PhysicalAddr>(-1))
 			return std::unexpected{Error::noMemory};
@@ -114,7 +114,8 @@ public:
 		auto ptr = allocate_rcu_shared<EptSpace>(Allocator{}, CtorToken{}, root);
 		ptr->selfPtr = ptr;
 		ptr->setupInitialHole(0, 0x7ffffff00000);
-		return ptr;
+		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		return constructHandle(std::move(ptr));
 	}
 
 	PhysicalAddr rootTable() {

@@ -79,7 +79,7 @@ namespace thor::svm {
 		return true;
 	}
 
-	Vcpu::Vcpu(CtorToken, smarter::shared_ptr<NptSpace> npt) : space{npt} {
+	Vcpu::Vcpu(CtorToken, smarter::shared_ptr<NptSpace, BindableHandle> npt) : space{npt} {
 		vmcb_region = physicalAllocator->allocateInfallible(PhysicalKind::pinned);
 		host_additional_save_region = physicalAllocator->allocateInfallible(PhysicalKind::pinned);
 		PageAccessor regionAccessor{vmcb_region};

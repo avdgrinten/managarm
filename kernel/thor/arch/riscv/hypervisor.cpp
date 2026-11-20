@@ -105,7 +105,8 @@ void init() {
 	}
 }
 
-Vcpu::Vcpu(CtorToken, smarter::shared_ptr<HypervisorSpace> space) : space_{std::move(space)} {
+Vcpu::Vcpu(CtorToken, smarter::shared_ptr<HypervisorSpace, BindableHandle> space)
+: space_{std::move(space)} {
 	state_.kernelMode = true;
 }
 

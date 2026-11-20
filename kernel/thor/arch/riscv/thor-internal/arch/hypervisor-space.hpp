@@ -74,7 +74,7 @@ public:
 	HypervisorSpace(const HypervisorSpace &) = delete;
 	HypervisorSpace &operator=(const HypervisorSpace &) = delete;
 
-	static std::expected<smarter::shared_ptr<HypervisorSpace>, Error> create() {
+	static std::expected<smarter::shared_ptr<HypervisorSpace, BindableHandle>, Error> create() {
 		PhysicalAddr root = physicalAllocator->allocate(0x4000);
 		if (root == static_cast<PhysicalAddr>(-1))
 			return std::unexpected{Error::noMemory};
@@ -86,7 +86,8 @@ public:
 		// TODO: This could be bigger on sv48/sv57 or when taking advantage of the bigger level 0
 		// table, it's unlikely to be an issue in practice though.
 		ptr->setupInitialHole(0, 0x8000000000);
-		return ptr;
+		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		return constructHandle(std::move(ptr));
 	}
 
 	PhysicalAddr rootTable() { return pageSpace_.rootTable(); }
