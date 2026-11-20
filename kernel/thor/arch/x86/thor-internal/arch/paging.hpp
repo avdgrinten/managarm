@@ -26,12 +26,40 @@ constexpr uint64_t ptePat = 0x80;
 // Same bit as ptePat, but in entries above the last level.
 constexpr uint64_t ptePageSize = 0x80;
 constexpr uint64_t pteGlobal = 0x100;
-constexpr uint64_t pteAgeMask = UINT64_C(3) << pteAgeShift;
 constexpr uint64_t pteXd = 0x8000000000000000;
 constexpr uint64_t pteAddress = 0x000F'FFFF'FFFF'F000;
 
 inline int getLowerHalfBits() {
 	return 47;
+}
+
+template<uint64_t Present, uint64_t Accessed, int AgeShift>
+inline std::pair<uint64_t, bool> agePte(uint64_t *ptePtr, bool vacate) {
+	constexpr uint64_t ageMask = UINT64_C(3) << AgeShift;
+
+	uint64_t oldPte = __atomic_load_n(ptePtr, __ATOMIC_RELAXED);
+	while(true) {
+		if(!(oldPte & Present))
+			return {oldPte, false};
+		uint64_t newPte;
+		bool unmapped = false;
+		if(oldPte & Accessed) {
+			newPte = oldPte & ~(Accessed | ageMask);
+		} else {
+			uint64_t age = (oldPte & ageMask) >> AgeShift;
+			if(age < 3) {
+				newPte = (oldPte & ~ageMask) | ((age + 1) << AgeShift);
+			} else {
+				if (!vacate)
+					return {oldPte, false};
+				newPte = 0;
+				unmapped = true;
+			}
+		}
+		if(__atomic_compare_exchange_n(ptePtr, &oldPte, newPte, false,
+				__ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			return {oldPte, unmapped};
+	}
 }
 
 template <bool Kernel>
@@ -108,29 +136,7 @@ struct X86CursorPolicy {
 	}
 
 	static std::pair<uint64_t, bool> pteAge(uint64_t *ptePtr, bool vacate) {
-		uint64_t oldPte = __atomic_load_n(ptePtr, __ATOMIC_RELAXED);
-		while(true) {
-			if(!(oldPte & ptePresent))
-				return {oldPte, false};
-			uint64_t newPte;
-			bool unmapped = false;
-			if(oldPte & pteAccessed) {
-				newPte = oldPte & ~(pteAccessed | pteAgeMask);
-			} else {
-				uint64_t age = (oldPte & pteAgeMask) >> pteAgeShift;
-				if(age < 3) {
-					newPte = (oldPte & ~pteAgeMask) | ((age + 1) << pteAgeShift);
-				} else {
-					if (!vacate)
-						return {oldPte, false};
-					newPte = 0;
-					unmapped = true;
-				}
-			}
-			if(__atomic_compare_exchange_n(ptePtr, &oldPte, newPte, false,
-					__ATOMIC_RELAXED, __ATOMIC_RELAXED))
-				return {oldPte, unmapped};
-		}
+		return agePte<ptePresent, pteAccessed, pteAgeShift>(ptePtr, vacate);
 	}
 
 	static constexpr void pteWriteBarrier(uint64_t *) { }
