@@ -7,6 +7,7 @@
 #include <string.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <asm-generic/socket.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <sys/ioctl.h>
@@ -380,6 +381,14 @@ DEFINE_TEST(socket_connect_dgram, ([] {
 
 	ret = connect(client_fd, (struct sockaddr *) &server_addr, sizeof(server_addr));
 	assert(ret == 0);
+
+#ifdef SO_PEERPIDFD
+	int peerPidfd = -1;
+	socklen_t peerPidfdSize = sizeof(peerPidfd);
+	ret = getsockopt(client_fd, SOL_SOCKET, SO_PEERPIDFD, &peerPidfd, &peerPidfdSize);
+	// Managarm currently encodes ENODATA in the option value.
+	assert(ret == -1 ? errno == ENODATA : ret == 0 && peerPidfd == -ENODATA);
+#endif
 
 	struct sockaddr_un peer_addr;
 	socklen_t peer_addr_len = sizeof(struct sockaddr_un);

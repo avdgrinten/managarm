@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/eventfd.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -19,6 +20,20 @@ extern "C" {
 #endif
 
 #include "testsuite.hpp"
+
+DEFINE_TEST(pidfd_stat_mode, ([] {
+	int pidfd = pidfd_open(getpid(), 0);
+	assert(pidfd >= 0);
+	struct stat st;
+	assert(fstat(pidfd, &st) == 0);
+	close(pidfd);
+#if defined(__linux__)
+	// Linux before pidfs used mode 0600; early pidfs exposed S_IFREG.
+	if(st.st_mode == 0600 || st.st_mode == (S_IFREG | 0700))
+		skip_test("kernel uses legacy pidfd modes");
+#endif
+	assert(st.st_mode == 0700);
+}))
 
 DEFINE_TEST(pidfd_poll, ([] {
 	int child = fork();

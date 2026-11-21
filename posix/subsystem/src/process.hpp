@@ -235,6 +235,11 @@ public:
 	// Returns a copy of the file table.
 	std::unordered_map<int, FileDescriptor> snapshotFileTable();
 
+	size_t countOpenDescriptors() {
+		std::lock_guard lock{_mutex};
+		return _fileTable.size();
+	}
+
 	void setFdLimit(uint64_t limit) {
 		std::lock_guard lock{_mutex};
 		// TODO: increase the limit once we allow more than one shared fd -> HelHandle mapping page
@@ -911,6 +916,11 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 
 	async::result<void> terminateGroup(TerminationState state);
 
+	bool isReaped() const {
+		std::shared_lock lock{processGraphMutex};
+		return !leader_;
+	}
+
 	// Implements setpgid() for a thread of this group.
 	Error setProcessGroupOf(pid_t pid, pid_t pgid);
 
@@ -946,7 +956,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 		}
 		std::lock_guard lock{credentialsMutex_};
 		if(isRootLocked_() || euid == _uid) {
-			_euid = euid;
+			setEffectiveUidLocked_(euid);
 			return Error::success;
 		}
 		return Error::accessDenied;
@@ -987,7 +997,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 		}
 		std::lock_guard lock{credentialsMutex_};
 		if(isRootLocked_() || _gid == egid || _egid == egid) {
-			_egid = egid;
+			setEffectiveGidLocked_(egid);
 			return Error::success;
 		}
 		return Error::accessDenied;
@@ -1001,6 +1011,16 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	std::pair<uid_t, gid_t> effectiveIds() {
 		std::lock_guard lock{credentialsMutex_};
 		return {_euid, _egid};
+	}
+
+	std::pair<uid_t, bool> effectiveUidAndSetgidPermission(gid_t gid) {
+		std::lock_guard lock{credentialsMutex_};
+		if(_euid == 0 || _egid == gid)
+			return {_euid, true};
+		for(auto supplementary : supplementaryGids_)
+			if(supplementary == gid)
+				return {_euid, true};
+		return {_euid, false};
 	}
 
 	Error setSgid(gid_t sgid) {
@@ -1038,11 +1058,12 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 		return Error::success;
 	}
 
-	// Copies the user and group IDs (but not the supplementary groups) of another group.
+	// Copies credentials and dumpability from the parent thread group.
 	void inheritCredentials(ThreadGroup *other);
 
-	// Sets the IDs that exec() of a set-user-ID or set-group-ID binary changes.
-	void setExecCredentials(uid_t euid, gid_t egid, uid_t suid, gid_t sgid);
+	// Updates credentials and dumpability when committing exec().
+	void setExecCredentials(uid_t euid, gid_t egid, uid_t suid, gid_t sgid,
+			const FileStats &executable, const std::optional<FileStats> &interpreter);
 
 	ResourceUsage selfUsage() {
 		std::lock_guard lock{usageMutex_};
@@ -1065,7 +1086,19 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	}
 
 	void setDumpable(bool dumpable) {
+		std::lock_guard lock{credentialsMutex_};
 		dumpable_ = dumpable;
+	}
+
+	std::pair<uid_t, gid_t> procfsOwnerIds(bool publicDirectory) {
+		std::lock_guard lock{credentialsMutex_};
+		if(publicDirectory || dumpable_)
+			return {_euid, _egid};
+		return {0, 0};
+	}
+
+	std::shared_ptr<const std::atomic<procfs::DirectoryOwner>> procfsDirectoryOwner() const {
+		return procfsDirectoryOwner_;
 	}
 
 	bool getDumpable() const {
@@ -1202,6 +1235,25 @@ private:
 	// Protected by processGraphMutex.
 	frg::default_list_hook<ThreadGroup> pgHook_;
 
+	// Publish dumpability before the new effective IDs, as Linux commit_creds does.
+	void setEffectiveUidLocked_(uid_t uid) {
+		if(_euid != uid)
+			dumpable_ = false;
+		_euid = uid;
+		updateProcfsDirectoryOwnerLocked_();
+	}
+
+	void setEffectiveGidLocked_(gid_t gid) {
+		if(_egid != gid)
+			dumpable_ = false;
+		_egid = gid;
+		updateProcfsDirectoryOwnerLocked_();
+	}
+
+	void updateProcfsDirectoryOwnerLocked_() {
+		procfsDirectoryOwner_->store({_euid, _egid}, std::memory_order_relaxed);
+	}
+
 	bool isRootLocked_() {
 		return _uid == 0 || _euid == 0;
 	}
@@ -1257,6 +1309,9 @@ private:
 	async::recurring_event _notifyBell;
 
 	smarter::shared_ptr<procfs::Link, LinkRc> procfsLink_;
+	// Public procfs directories can outlive the thread group.
+	const std::shared_ptr<std::atomic<procfs::DirectoryOwner>> procfsDirectoryOwner_ =
+			std::make_shared<std::atomic<procfs::DirectoryOwner>>();
 
 	// Leaf lock; the signal bells are raised after releasing it.
 	std::mutex signalMutex_;

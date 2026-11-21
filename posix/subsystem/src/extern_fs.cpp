@@ -754,11 +754,11 @@ private:
 
 	async::result<std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error>>
 	getLinkOrCreate(FsLink *parent, Process *process, std::string name, mode_t mode,
-			bool exclusive) override {
+			bool exclusive, mode_t umask) override {
 		assert(this->getType() == VfsType::directory);
 
 		managarm::fs::GetLinkOrCreateRequest req;
-		req.set_mode(mode);
+		req.set_mode(mode & ~umask);
 		req.set_exclusive(exclusive);
 		req.set_name(name);
 		req.set_uid(process->threadGroup()->uid());
@@ -996,7 +996,7 @@ private:
 	}
 
 	async::result<std::variant<Error, smarter::shared_ptr<FsLink, LinkRc>>>
-	symlink(FsLink *parent, std::string name, std::string path) override {
+	symlink(FsLink *parent, Process *, std::string name, std::string path) override {
 		managarm::fs::CntRequest req;
 		req.set_req_type(managarm::fs::CntReqType::NODE_SYMLINK);
 		req.set_name_length(name.size());
