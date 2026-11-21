@@ -21,7 +21,7 @@ HandleRequest::operator()(managarm::posix::RebootRequest &&req,
 
 	logRequest(logRequests, self, "REBOOT", "command={}", req.cmd());
 
-	if(self->threadGroup()->uid() != 0) {
+	if(!self->threadGroup()->isRoot()) {
 		co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION);
 		co_return {};
 	}
@@ -159,7 +159,7 @@ HandleRequest::operator()(managarm::posix::SwaponRequest &&req,
 	// Swap priorities and discard flags have no effect yet.
 	logRequest(logRequests, self, "SWAPON", "path={} flags={:#x}", req.path(), req.flags());
 
-	if(self->threadGroup()->uid() != 0) {
+	if(!self->threadGroup()->isRoot()) {
 		co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION);
 		co_return {};
 	}
