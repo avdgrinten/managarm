@@ -2,6 +2,7 @@
 //!
 //! The server publishes an mbus entity that the devserver's kvm subsystem turns into /dev/kvm.
 
+mod memory;
 mod system;
 mod vm;
 

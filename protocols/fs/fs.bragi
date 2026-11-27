@@ -1147,3 +1147,14 @@ message KvmCreateVmRequest 83 {
 head(128):
 	uint64 machine_type;
 }
+
+// KVM_SET_USER_MEMORY_REGION on the VM fd.
+// The client imbues its credentials such that the server can look up the memory at `userspace_addr`.
+message KvmSetUserMemoryRegionRequest 84 {
+head(128):
+	uint32 slot;
+	uint32 flags;
+	uint64 guest_phys_addr;
+	uint64 memory_size;
+	uint64 userspace_addr;
+}

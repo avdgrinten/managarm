@@ -5,8 +5,10 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
+async-lock = "3"
 async-trait = "0.1"
 bragi = "0.3"
+kvm-bindings = "0.14"
 hel.workspace = true
 hel-sys.workspace = true
 managarm.workspace = true
