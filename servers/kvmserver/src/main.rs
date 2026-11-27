@@ -3,7 +3,9 @@
 //! The server publishes an mbus entity that the devserver's kvm subsystem turns into /dev/kvm.
 
 mod memory;
+mod regs;
 mod system;
+mod vcpu;
 mod vm;
 
 use std::sync::Arc;

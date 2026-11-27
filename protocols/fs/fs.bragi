@@ -1121,6 +1121,12 @@ head(128):
 // Messages for the KVM ioctls.
 // Requests are sent after the IoctlRequest; the server replies with a KvmResponse.
 
+// vCPU state that is transferred as the corresponding struct from <linux/kvm.h>.
+enum KvmVcpuState {
+	REGS = 0, // struct kvm_regs
+	SREGS = 1 // struct kvm_sregs
+}
+
 message KvmResponse 80 {
 head(128):
 	Errors error;
@@ -1157,4 +1163,32 @@ head(128):
 	uint64 guest_phys_addr;
 	uint64 memory_size;
 	uint64 userspace_addr;
+}
+
+// KVM_ENABLE_CAP on the VM fd.
+message KvmEnableCapRequest 85 {
+head(128):
+	uint32 cap;
+	uint32 flags;
+}
+
+// KVM_CREATE_VCPU on the VM fd.
+// The client imbues its credentials, the VM fd is installed into the process with these credentials.
+// KvmResponse.value is the vCPU fd; mapping that fd yields struct kvm_run.
+message KvmCreateVcpuRequest 86 {
+head(128):
+	uint64 vcpu_id;
+}
+
+// KVM_GET_* on the vCPU fd.
+// On success, the KvmResponse is followed by the corresponding struct.
+message KvmGetVcpuStateRequest 87 {
+head(128):
+	KvmVcpuState state;
+}
+
+// KVM_SET_* on the vCPU fd, followed by the corresponding struct.
+message KvmSetVcpuStateRequest 88 {
+head(128):
+	KvmVcpuState state;
 }
