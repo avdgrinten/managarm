@@ -245,6 +245,26 @@ inline constexpr FetchFlags fetchDisallowBacking = 2;
 // instead of using the memory object's allocation policy.
 inline constexpr FetchFlags fetchSynchronous = 4;
 
+// The first waiting allocation if the reclaimer stalled on it (i.e., out of memory).
+struct MemoryPressureStatus {
+	// AllocationPolicy::floor of the waiting allocation.
+	size_t floor = 0;
+	// Pinnable pages that the waiting allocation lacks.
+	size_t shortfall = 0;
+	// Time for which the allocation waited without the reclaimer evicting any pages.
+	uint64_t stalledNanos = 0;
+};
+
+// Returns the first waiter if the reclaimer stalled on it and its floor is at most maxFloor.
+// Waiters with higher floors do not affect allocations at maxFloor.
+frg::optional<MemoryPressureStatus> queryMemoryPressure(size_t maxFloor);
+
+// Completes once the reclaimer stalled on a first waiter whose floor is at most maxFloor,
+// unless the given sequence already refers to that stall.
+// Returns the sequence of the stall or Error::cancelled.
+coroutine<std::expected<uint64_t, Error>>
+awaitMemoryPressure(size_t maxFloor, uint64_t sequence, async::cancellation_token ct);
+
 using CachingFlags = uint32_t;
 inline constexpr CachingFlags cacheWriteCombine = 1;
 

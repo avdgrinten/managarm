@@ -254,6 +254,8 @@ struct ReclaimDemand {
 	frg::optional<ReclaimTarget> background;
 	// pinnablePages_() at the time the targets were checked; shortfalls are goal - pinnable.
 	size_t pinnable = 0;
+	// getClockNanos() at which the first waiter started to wait. Only valid if waiter is set.
+	uint64_t waiterSince = 0;
 
 	explicit operator bool () const {
 		return waiter || background;
@@ -283,6 +285,8 @@ class PhysicalChunkAllocator {
 		size_t floor;
 		// Arrival order among nodes of equal floor. Set by startWait_().
 		uint64_t seq = 0;
+		// getClockNanos() at which the node was queued. Set by startWait_().
+		uint64_t since = 0;
 		// Protected by _mutex.
 		bool queued = false;
 		// Hooks the node into waitTree_. Protected by _mutex.

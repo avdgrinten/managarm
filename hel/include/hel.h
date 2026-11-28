@@ -284,6 +284,7 @@ static const HelRights kHelRightSignal = UINT32_C(1) << 12;
 // - IRQ pin: required to configure the IRQ.
 // - IRQ pin: required to obtain MSI address and data words.
 // - Hierarchy: required to query its statistics.
+// - Hierarchy: required to await memory pressure.
 static const HelRights kHelRightManage = UINT32_C(1) << 13;
 // All rights (even unspecified ones). Easier to recognize in code than a literal.
 static const HelRights kHelRightsMax = ~UINT32_C(0);
@@ -816,6 +817,15 @@ struct HelHierarchyStats {
 	size_t chargedMemory;
 	//! Swap slots that are held by memory views of the node, in bytes.
 	size_t chargedSwap;
+	//! Bytes that the first waiting allocation lacks. Zero unless reclaim stalled on that
+	//! allocation and it waits at or below the effective memory floor of the node,
+	//! i.e., unless allocations of the node cannot make progress either.
+	size_t stalledShortfall;
+	//! Memory floor of the stalled allocation, in bytes. Only valid if stalledShortfall is non-zero.
+	size_t stalledFloor;
+	//! Time for which the stalled allocation waited without reclaim evicting memory.
+	//! Only valid if stalledShortfall is non-zero.
+	uint64_t stalledNanos;
 };
 
 //! Set in userNotify after kernel has written progress.
@@ -906,6 +916,8 @@ static const uint32_t kHelSubmitUnbindDmaDevice = 20;
 static const uint32_t kHelSubmitActivateIommu = 21;
 //! SQ opcode: set the capacity of a swap region.
 static const uint32_t kHelSubmitSetSwapRegion = 23;
+//! SQ opcode: wait until reclaim stalls on an allocation that blocks a hierarchy.
+static const uint32_t kHelSubmitAwaitPressure = 24;
 
 //! In-memory kernel/user-space queue.
 struct HelQueue {
@@ -989,6 +1001,22 @@ struct HelSqAwaitEvent {
 	//! Handle to the event descriptor.
 	HelHandle handle;
 	//! Previous sequence number.
+	uint64_t sequence;
+	//! Tag to cancel this operation.
+	uint64_t cancellationTag;
+};
+
+//! SQ data for kHelSubmitAwaitPressure.
+//!
+//! Reclaim stalls on a waiting allocation if it cannot provide memory for it. The kernel reports
+//! each such allocation once if it waits at or below the effective memory floor of the hierarchy.
+//! Userspace is expected to check HelHierarchyStats::stalledShortfall (repeatedly, if necessary)
+//! and to free memory if the stall persists, e.g., by terminating threads.
+//! Completes once the sequence number of the last report differs from sequence.
+struct HelSqAwaitPressure {
+	//! Handle to the hierarchy. Requires kHelRightManage.
+	HelHandle hierarchyHandle;
+	//! Previous sequence number (zero before the first report).
 	uint64_t sequence;
 	//! Tag to cancel this operation.
 	uint64_t cancellationTag;
@@ -1252,6 +1280,13 @@ struct HelPointerResult {
 struct HelEventResult {
 	HelError error;
 	uint32_t bitset;
+	uint64_t sequence;
+};
+
+struct HelPressureResult {
+	HelError error;
+	int reserved;
+	//! New sequence number.
 	uint64_t sequence;
 };
 

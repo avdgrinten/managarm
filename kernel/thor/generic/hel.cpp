@@ -1219,6 +1219,11 @@ HelError helQueryHierarchy(HelHandle hierarchyHandle, HelHierarchyStats *statsPt
 	HelHierarchyStats stats{};
 	stats.chargedMemory = hierarchy->chargedMemory();
 	stats.chargedSwap = hierarchy->chargedSwap();
+	if(auto pressure = queryMemoryPressure(hierarchy->memoryFloor())) {
+		stats.stalledFloor = pressure->floor << kPageShift;
+		stats.stalledShortfall = pressure->shortfall << kPageShift;
+		stats.stalledNanos = pressure->stalledNanos;
+	}
 	if(!writeUserObject(statsPtr, stats))
 		return kHelErrFault;
 
@@ -4399,6 +4404,43 @@ HelError helAcknowledgeIrq(HelHandle handle, uint32_t flags, uint64_t sequence) 
 	}
 }
 
+HelError doSubmitAwaitPressure(HelHandle hierarchyHandle, smarter::shared_ptr<IpcQueue> queue,
+		uint64_t sequence, uintptr_t context, uint64_t cancellationTag) {
+	auto this_thread = getCurrentThread();
+	auto this_universe = this_thread->getUniverse();
+
+	auto hierarchyOutcome = this_universe->resolveObject<DescriptorType::hierarchy>(
+			hierarchyHandle, kHelRightManage);
+	if(!hierarchyOutcome)
+		return translateError(hierarchyOutcome.error());
+	auto maxFloor = (*hierarchyOutcome)->memoryFloor();
+
+	if(!queue->validSize(ipcSourceSize(sizeof(HelPressureResult))))
+		return kHelErrQueueTooSmall;
+
+	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
+	auto cg = queue->registerTag(cancellationTag);
+
+	[](size_t maxFloor, smarter::shared_ptr<IpcQueue> queue, uint64_t sequence,
+			uintptr_t context, CancelGuard cg, enable_detached_coroutine) -> void {
+		auto newSequence = co_await awaitMemoryPressure(maxFloor, sequence, cg.token());
+
+		queue->unregisterTag(std::move(cg));
+
+		HelPressureResult helResult{.error = kHelErrNone};
+		if(newSequence) {
+			helResult.sequence = *newSequence;
+		}else{
+			helResult.error = translateError(newSequence.error());
+		}
+		QueueSource ipcSource{&helResult, sizeof(HelPressureResult), nullptr};
+		co_await queue->submit(&ipcSource, context);
+	}(maxFloor, std::move(queue), sequence, context, std::move(cg),
+		enable_detached_coroutine{getCurrentThread()->mainWorkQueue().lock()});
+
+	return kHelErrNone;
+}
+
 HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queue,
 		uint64_t sequence, uintptr_t context,
 		CancelGuard cg) {
@@ -4912,6 +4954,18 @@ void thor::submitFromSq(smarter::shared_ptr<IpcQueue> queue, uint32_t opcode,
 		memcpy(&sqData, sqSpan.data(), sizeof(sqData));
 		auto cg = queue->registerTag(sqData.cancellationTag);
 		error = doSubmitAwaitEvent(sqData.handle, queue, sqData.sequence, context, std::move(cg));
+		break;
+	}
+	case kHelSubmitAwaitPressure: {
+		if(sqSpan.size() < sizeof(HelSqAwaitPressure)) {
+			infoLogger() << "Bad length for kHelSubmitAwaitPressure" << frg::endlog;
+			error = kHelErrBufferTooSmall;
+			break;
+		}
+		HelSqAwaitPressure sqData;
+		memcpy(&sqData, sqSpan.data(), sizeof(sqData));
+		error = doSubmitAwaitPressure(sqData.hierarchyHandle, queue, sqData.sequence, context,
+				sqData.cancellationTag);
 		break;
 	}
 	case kHelSubmitProtectMemory: {

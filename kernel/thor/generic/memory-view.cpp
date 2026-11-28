@@ -321,6 +321,43 @@ struct MemoryReclaimer {
 		resolveOutstanding_(numEvicted + numAverted);
 	}
 
+	frg::optional<MemoryPressureStatus> queryPressure(size_t maxFloor) {
+		auto demand = physicalAllocator->reclaimDemand();
+		if(!demand.waiter || demand.waiter->floor > maxFloor)
+			return frg::null_opt;
+		// We may still evict pages for waiters that we did not stall on.
+		auto stall = loadPressureStall_();
+		if(!stall.sequence || stall.floor != demand.waiter->floor
+				|| stall.since != demand.waiterSince)
+			return frg::null_opt;
+
+		auto progress = frg::max(demand.waiterSince,
+				lastEvictionNs_.load(std::memory_order_relaxed));
+		return MemoryPressureStatus{
+			.floor = demand.waiter->floor,
+			.shortfall = demand.waiter->goal - demand.pinnable,
+			.stalledNanos = getClockNanos() - progress
+		};
+	}
+
+	coroutine<std::expected<uint64_t, Error>>
+	awaitPressure(size_t maxFloor, uint64_t sequence, async::cancellation_token ct) {
+		while(true) {
+			// The first waiter has the lowest floor, so a stall above maxFloor implies that
+			// no allocation waits at or below maxFloor.
+			auto pending = [&] {
+				auto stall = loadPressureStall_();
+				return stall.sequence == sequence || stall.floor > maxFloor;
+			};
+			auto outcome = co_await pressureEvent_.async_wait_if(pending, ct);
+			if(!outcome)
+				co_return std::unexpected{Error::cancelled};
+			auto stall = loadPressureStall_();
+			if(stall.sequence != sequence && stall.floor <= maxFloor)
+				co_return stall.sequence;
+		}
+	}
+
 	void runReclaimFiber() {
 		KernelFiber::run([this] {
 			if (disableUncaching)
@@ -355,6 +392,7 @@ struct MemoryReclaimer {
 				auto demand = physicalAllocator->reclaimDemand();
 				auto stall = stallFloor_.load(std::memory_order_relaxed);
 				logStall_(demand, stall);
+				reportPressure_(demand, stall);
 				if(auto round = pickRound_(demand, stall)) {
 					runRound_(*round);
 					continue;
@@ -430,7 +468,7 @@ private:
 		lastStallLogBackgroundFloor_ = backgroundFloor;
 		lastStallLogNs_ = now;
 
-		// TODO: Report the same data (i.e., floor and shortfall both for waiters and background) to userspace.
+		// TODO: Also report stalled background targets to userspace (see reportPressure_()).
 		//       A stalled waiter means that an allocation cannot make progress (OOM)
 		//       while a stalled background target only indicates memory pressure.
 		// Stalled targets share stallFloor_, so they are reported together.
@@ -443,6 +481,42 @@ private:
 			logger << ". Background at floor " << ((stalledBackground->floor << kPageShift) >> 10)
 					<< " KiB is " << (stalledBackground->goal - demand.pinnable) << " pages short";
 		logger << frg::endlog;
+	}
+
+	// Reports to userspace that the first waiter is stalled (see stallFloor_).
+	// Each waiter is only reported once: userspace decides whether it is starved and for how
+	// long to wait for its reaction (see queryPressure()), such that we do not need timers here.
+	void reportPressure_(ReclaimDemand demand, size_t stall) {
+		if(!demand.waiter || demand.waiter->floor < stall)
+			return;
+
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&pressureMutex_);
+			// The retry timer clears stalls, so we stall on the same waiter repeatedly.
+			if(pressureStall_.sequence && pressureStall_.floor == demand.waiter->floor
+					&& pressureStall_.since == demand.waiterSince)
+				return;
+			pressureStall_.sequence++;
+			pressureStall_.floor = demand.waiter->floor;
+			pressureStall_.since = demand.waiterSince;
+		}
+		pressureEvent_.raise();
+	}
+
+	// First waiter that reportPressure_() last reported.
+	struct PressureStall {
+		// Bumped on every report; zero if there was no report yet.
+		uint64_t sequence = 0;
+		// ReclaimTarget::floor and ReclaimDemand::waiterSince of the waiter.
+		size_t floor = 0;
+		uint64_t since = 0;
+	};
+
+	PressureStall loadPressureStall_() {
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&pressureMutex_);
+		return pressureStall_;
 	}
 
 	struct Round {
@@ -517,6 +591,7 @@ private:
 		if(numEvicted_.load(std::memory_order_relaxed) != evictedBefore) {
 			roundsWithoutProgress_ = 0;
 			retryDelayNs_ = minRetryDelayNs;
+			lastEvictionNs_.store(getClockNanos(), std::memory_order_relaxed);
 		}else if(++roundsWithoutProgress_ >= maxRoundsWithoutProgress) {
 			stallContended_(round.floor);
 		}
@@ -823,6 +898,15 @@ private:
 	size_t lastStallLogBackgroundFloor_ = noStall;
 	uint64_t lastStallLogNs_ = 0;
 
+	// Time of the last round that evicted pages (or zero). Written by the reclaimer fiber.
+	std::atomic<uint64_t> lastEvictionNs_{0};
+
+	frg::ticket_spinlock pressureMutex_;
+	// Protected by pressureMutex_. Written by the reclaimer fiber.
+	PressureStall pressureStall_;
+	// Raised when pressureStall_ changes.
+	async::recurring_event pressureEvent_;
+
 	// Protected against modification by mutex_.
 	frg::intrusive_rcu_list<
 		CacheBundle,
@@ -865,6 +949,15 @@ void handleReclaimPressure() {
 	if(!globalReclaimerReady.load(std::memory_order_acquire))
 		return;
 	globalReclaimer->handlePressure();
+}
+
+frg::optional<MemoryPressureStatus> queryMemoryPressure(size_t maxFloor) {
+	return globalReclaimer->queryPressure(maxFloor);
+}
+
+coroutine<std::expected<uint64_t, Error>>
+awaitMemoryPressure(size_t maxFloor, uint64_t sequence, async::cancellation_token ct) {
+	return globalReclaimer->awaitPressure(maxFloor, sequence, ct);
 }
 
 // --------------------------------------------------------

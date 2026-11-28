@@ -1194,6 +1194,83 @@ inline auto awaitEvent(BorrowedDescriptor event, uint64_t sequence, async::cance
 }
 
 // --------------------------------------------------------------------
+// AwaitPressure
+// --------------------------------------------------------------------
+
+template <typename Receiver>
+struct AwaitPressureOperation final : private CancellableContext {
+	AwaitPressureOperation(BorrowedDescriptor hierarchy, uint64_t sequence, async::cancellation_token ct, Receiver receiver)
+	: hierarchy_{std::move(hierarchy)}, sequence_{sequence}, ct_{ct}, receiver_{std::move(receiver)} { }
+
+	void start() {
+		auto &dispatcher = Dispatcher::global();
+		auto asyncId = dispatcher.makeAsyncId();
+
+		HelSqAwaitPressure header;
+		header.hierarchyHandle = hierarchy_.getHandle();
+		header.sequence = sequence_;
+		header.cancellationTag = asyncId;
+
+		std::array segments{
+			std::as_bytes(std::span{&header, 1})
+		};
+
+		auto context = static_cast<Context *>(this);
+		dispatcher.pushSq(kHelSubmitAwaitPressure,
+				reinterpret_cast<uintptr_t>(context), segments);
+
+		listen_(dispatcher, asyncId, ct_);
+	}
+
+private:
+	void complete(ElementHandle element) override {
+		void *ptr = element.data();
+		result_.parse(ptr, element);
+		completed_();
+	}
+
+	void finish_() override {
+		async::execution::set_value(receiver_, std::move(result_));
+	}
+
+	BorrowedDescriptor hierarchy_;
+	uint64_t sequence_;
+	async::cancellation_token ct_;
+	AwaitPressureResult result_;
+	Receiver receiver_;
+};
+
+struct [[nodiscard]] AwaitPressureSender {
+	using value_type = AwaitPressureResult;
+
+	AwaitPressureSender(BorrowedDescriptor hierarchy, uint64_t sequence, async::cancellation_token ct)
+	: hierarchy_{std::move(hierarchy)}, sequence_{sequence}, ct_{ct} { }
+
+	template<typename Receiver>
+	AwaitPressureOperation<Receiver> connect(Receiver receiver) {
+		return {std::move(hierarchy_), sequence_, ct_, std::move(receiver)};
+	}
+
+private:
+	BorrowedDescriptor hierarchy_;
+	uint64_t sequence_;
+	async::cancellation_token ct_;
+};
+
+inline async::sender_awaiter<AwaitPressureSender, AwaitPressureResult>
+operator co_await (AwaitPressureSender sender) {
+	return {std::move(sender)};
+}
+
+inline auto awaitPressure(BorrowedDescriptor hierarchy, uint64_t sequence, async::cancellation_token ct = {}) {
+	return AwaitPressureSender{
+		std::move(hierarchy),
+		sequence,
+		ct
+	};
+}
+
+// --------------------------------------------------------------------
 // AwaitClock
 // --------------------------------------------------------------------
 
