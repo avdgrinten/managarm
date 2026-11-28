@@ -18,7 +18,7 @@
 
 enum {
 	// largest system call number plus 1
-	kHelNumCalls = 113,
+	kHelNumCalls = 114,
 
 	kHelCallLog = 1,
 	kHelCallPanic = 10,
@@ -123,6 +123,7 @@ enum {
 	kHelCallCreateToken = 104,
 
 	kHelCallExtendHierarchy = 7,
+	kHelCallQueryHierarchy = 8,
 
 	kHelCallSuper = 0x80000000
 };
@@ -282,6 +283,7 @@ static const HelRights kHelRightSignal = UINT32_C(1) << 12;
 // - Thread: required to kill.
 // - IRQ pin: required to configure the IRQ.
 // - IRQ pin: required to obtain MSI address and data words.
+// - Hierarchy: required to query its statistics.
 static const HelRights kHelRightManage = UINT32_C(1) << 13;
 // All rights (even unspecified ones). Easier to recognize in code than a literal.
 static const HelRights kHelRightsMax = ~UINT32_C(0);
@@ -806,6 +808,14 @@ struct HelHierarchyParameters {
 	// This keeps memory available to hierarchies with lower floors.
 	// The effective floor is the maximum over this floor and any parent floor.
 	size_t memoryFloor;
+};
+
+//! Statistics of a hierarchy node (see ::helQueryHierarchy).
+struct HelHierarchyStats {
+	//! Physical memory that is charged to the node, in bytes.
+	size_t chargedMemory;
+	//! Swap slots that are held by memory views of the node, in bytes.
+	size_t chargedSwap;
 };
 
 //! Set in userNotify after kernel has written progress.
@@ -1431,6 +1441,14 @@ HEL_C_LINKAGE HelError helSubmitAsyncNop(HelHandle queueHandle, uintptr_t contex
 //!     Handle to the new child hierarchy capability.
 HEL_C_LINKAGE HelError helExtendHierarchy(HelHandle hierarchyHandle,
 		const struct HelHierarchyParameters *params, HelHandle *handle);
+
+//! Retrieves the statistics of a hierarchy node.
+//! @param[in] hierarchyHandle
+//!     Handle to the hierarchy node. Requires kHelRightManage.
+//! @param[out] stats
+//!     Receives the statistics.
+HEL_C_LINKAGE HelError helQueryHierarchy(HelHandle hierarchyHandle,
+		struct HelHierarchyStats *stats);
 
 //! @}
 //! @name Management of Descriptors and Universes

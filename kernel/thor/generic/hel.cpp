@@ -1199,9 +1199,28 @@ HelError helExtendHierarchy(HelHandle hierarchyHandle,
 	*handle = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::hierarchy>(
 			std::move(*childOutcome),
-			kHelRightDerive | kHelRightProvision
+			kHelRightDerive | kHelRightProvision | kHelRightManage
 		)
 	);
+
+	return kHelErrNone;
+}
+
+HelError helQueryHierarchy(HelHandle hierarchyHandle, HelHierarchyStats *statsPtr) {
+	auto this_thread = getCurrentThread();
+	auto this_universe = this_thread->getUniverse();
+
+	auto hierarchyOutcome = this_universe->resolveObject<DescriptorType::hierarchy>(
+			hierarchyHandle, kHelRightManage);
+	if(!hierarchyOutcome)
+		return translateError(hierarchyOutcome.error());
+	auto hierarchy = std::move(*hierarchyOutcome);
+
+	HelHierarchyStats stats{};
+	stats.chargedMemory = hierarchy->chargedMemory();
+	stats.chargedSwap = hierarchy->chargedSwap();
+	if(!writeUserObject(statsPtr, stats))
+		return kHelErrFault;
 
 	return kHelErrNone;
 }
