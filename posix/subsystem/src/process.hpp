@@ -918,6 +918,8 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	std::vector<std::shared_ptr<Process>> threads();
 
 	static std::shared_ptr<ThreadGroup> findThreadGroup(ProcessId pid);
+	// Returns all thread groups, including those that are terminating.
+	static std::vector<std::shared_ptr<ThreadGroup>> allThreadGroups();
 	std::shared_ptr<Process> findThread(pid_t tid);
 
 	Error setUid(uid_t uid);

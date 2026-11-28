@@ -36,6 +36,7 @@ src = [
 	'src/netlink/nlctrl.cpp',
 	'src/netlink/uevent.cpp',
 	'src/observations.cpp',
+	'src/oom.cpp',
 	'src/ostrace.cpp',
 	'src/pidfd.cpp',
 	'src/process.cpp',
