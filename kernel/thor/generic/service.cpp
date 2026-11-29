@@ -203,7 +203,8 @@ namespace initrd {
 				}
 
 				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc,
-						frg::min(req->size(), file->module->size() - file->offset)};
+						frg::min(req->size(), file->offset < file->module->size()
+							? file->module->size() - file->offset : size_t{0})};
 				auto copyOutcome = co_await file->module->getMemory()->copyFrom(file->offset,
 					dataBuffer.data(), dataBuffer.size(), fetchNone, {});
 				assert(copyOutcome);
