@@ -710,6 +710,7 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 	if(req.flags() & ~AT_REMOVEDIR) {
 		std::cout << "posix: UNLINKAT flag handling unimplemented with unknown flag: " << req.flags() << std::endl;
 		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		co_return {};
 	}
 
 	if(req.fd() == AT_FDCWD) {
