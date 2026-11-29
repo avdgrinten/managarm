@@ -24,7 +24,8 @@ struct Socket : File {
 	async::result<frg::expected<Error, PollStatusResult>>
 	pollStatus(Process *) override {
 		auto resultOrError = co_await _file.pollStatus();
-		assert(resultOrError);
+		if(!resultOrError)
+			co_return resultOrError.error() | toPosixError;
 		co_return resultOrError.value();
 	}
 
