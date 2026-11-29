@@ -32,11 +32,15 @@ HandleRequest::operator()(managarm::posix::GetPpidRequest &&req,
 	id = preamble.id();
 	logBragiRequest(req);
 
-	logRequest(logRequests, self, "GET_PPID", "ppid={}", self->getParent()->pid());
+	// Like Linux, processes without a parent (i.e. init) report a ppid of 0.
+	auto parent = self->getParent();
+	auto ppid = parent ? parent->pid() : 0;
+
+	logRequest(logRequests, self, "GET_PPID", "ppid={}", ppid);
 
 	managarm::posix::GetPpidResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);
-	resp.set_pid(self->getParent()->pid());
+	resp.set_pid(ppid);
 
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(
 		conversation,

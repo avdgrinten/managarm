@@ -301,14 +301,18 @@ async::result<RingPointer> ProducerRing::pushTrbs(const std::vector<RawTrb> &trb
 }
 
 void ProducerRing::retire(RingPointer newDequeue) {
-	std::unique_lock lock{_mutex};
+	{
+		std::unique_lock lock{_mutex};
 
-	// Make sure we don't accidentally rewind the dequeue.
-	assert(newDequeue.cycle != _dequeue.cycle || newDequeue.index >= _dequeue.index);
-	// Make sure the dequeue is at or before enqueue.
-	assert(newDequeue.cycle != _enqueue.cycle || newDequeue.index <= _enqueue.index);
+		// Make sure we don't accidentally rewind the dequeue.
+		assert(newDequeue.cycle != _dequeue.cycle || newDequeue.index >= _dequeue.index);
+		// Make sure the dequeue is at or before enqueue.
+		assert(newDequeue.cycle != _enqueue.cycle || newDequeue.index <= _enqueue.index);
 
-	_dequeue = newDequeue;
+		_dequeue = newDequeue;
+	}
+
+	// raise() resumes waiters inline and their predicates take _mutex.
 	_progressEvent.raise();
 }
 

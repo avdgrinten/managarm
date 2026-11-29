@@ -262,9 +262,10 @@ async::result<std::expected<void, blockfs::Error>> Controller::issueWrite(unsign
 async::result<std::expected<void, blockfs::Error>> Controller::flush() {
 	if (_writeCacheKnownDisabled)
 		co_return {};
+	// Like AHCI, there is nothing we can do if the device cannot flush its cache.
 	if (!_flushCommand) {
 		std::cout << "block/ata: Device does not support cache flush" << std::endl;
-		abort();
+		co_return {};
 	}
 
 	Request request{};

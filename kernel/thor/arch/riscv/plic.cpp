@@ -89,13 +89,14 @@ struct Plic : dt::IrqController {
 		}
 		space_ = arch::mem_space{ptr};
 
-		irqs_ = {numIrqs, *kernelAlloc};
+		// Sources are numbered 1 to numIrqs; source 0 does not exist.
+		irqs_ = {numIrqs + 1, *kernelAlloc};
 		irqs_[0] = nullptr;
-		for (size_t i = 1; i < numIrqs; ++i)
+		for (size_t i = 1; i <= numIrqs; ++i)
 			irqs_[i] = createIrqPin<Irq>(this, i);
 
 		// Set all IRQs to the highest priority.
-		for (size_t i = 1; i < numIrqs; ++i)
+		for (size_t i = 1; i <= numIrqs; ++i)
 			space_.store(plicPriorityRegister(i), 0xFFFF'FFFF);
 
 		// Accept IRQs of any priority.

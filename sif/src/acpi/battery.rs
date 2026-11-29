@@ -159,7 +159,8 @@ impl BatteryState {
             (Some(PowerUnit::Milliwatt), Some(rate)) => {
                 let rate = rate as u32;
                 self.rate_milliwatt = Some(rate);
-                self.rate_milliampere = self.voltage.map(|voltage| rate / voltage);
+                // Firmware may report a voltage of zero; treat the current as unknown then.
+                self.rate_milliampere = self.voltage.and_then(|voltage| rate.checked_div(voltage));
             }
             _ => {
                 self.rate_milliwatt = None;

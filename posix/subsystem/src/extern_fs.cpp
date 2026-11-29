@@ -1038,15 +1038,6 @@ private:
 		}
 	}
 
-	async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> mkdev(FsLink *parent, std::string name, VfsType type, DeviceId id) override {
-		(void)parent;
-		(void)name;
-		(void)type;
-		(void)id;
-		assert(!"mkdev is not implemented for extern_fs");
-		__builtin_unreachable();
-	}
-
 	async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>>
 			getLink(FsLink *parent, std::string name) override {
 		if(auto cached = lookupCache(name)) {

@@ -3423,9 +3423,12 @@ HelError helGetClock(uint64_t *counter) {
 }
 
 HelError doSubmitAwaitClock(smarter::shared_ptr<IpcQueue> queue, uint64_t counter,
-		uintptr_t context, CancelGuard cg) {
+		uintptr_t context, uint64_t cancellationTag) {
 	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
 		return kHelErrQueueTooSmall;
+
+	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
+	auto cg = queue->registerTag(cancellationTag);
 
 	[](smarter::shared_ptr<IpcQueue> queue, uint64_t counter, uintptr_t context,
 			CancelGuard cg,
@@ -3473,7 +3476,7 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 	if(!count)
 		return kHelErrIllegalArgs;
 
-	if(payloadSpan.size() < count * sizeof(HelAction)) {
+	if(count > payloadSpan.size() / sizeof(HelAction)) {
 		infoLogger() << "Bad length for kSubmitExchangeMsgs payload" << frg::endlog;
 		return kHelErrBufferTooSmall;
 	}
@@ -4443,7 +4446,7 @@ HelError doSubmitAwaitPressure(HelHandle hierarchyHandle, smarter::shared_ptr<Ip
 
 HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queue,
 		uint64_t sequence, uintptr_t context,
-		CancelGuard cg) {
+		uint64_t cancellationTag) {
 	auto this_thread = getCurrentThread();
 	auto this_universe = this_thread->getUniverse();
 
@@ -4483,6 +4486,9 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 
 	if(!queue->validSize(ipcSourceSize(sizeof(HelEventResult))))
 		return kHelErrQueueTooSmall;
+
+	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
+	auto cg = queue->registerTag(cancellationTag);
 
 	if(irq) {
 		[](smarter::shared_ptr<IrqObject> irq, uint64_t sequence,
@@ -4940,8 +4946,7 @@ void thor::submitFromSq(smarter::shared_ptr<IpcQueue> queue, uint32_t opcode,
 		}
 		HelSqAwaitClock sqData;
 		memcpy(&sqData, sqSpan.data(), sizeof(sqData));
-		auto cg = queue->registerTag(sqData.cancellationTag);
-		error = doSubmitAwaitClock(queue, sqData.counter, context, std::move(cg));
+		error = doSubmitAwaitClock(queue, sqData.counter, context, sqData.cancellationTag);
 		break;
 	}
 	case kHelSubmitAwaitEvent: {
@@ -4952,8 +4957,7 @@ void thor::submitFromSq(smarter::shared_ptr<IpcQueue> queue, uint32_t opcode,
 		}
 		HelSqAwaitEvent sqData;
 		memcpy(&sqData, sqSpan.data(), sizeof(sqData));
-		auto cg = queue->registerTag(sqData.cancellationTag);
-		error = doSubmitAwaitEvent(sqData.handle, queue, sqData.sequence, context, std::move(cg));
+		error = doSubmitAwaitEvent(sqData.handle, queue, sqData.sequence, context, sqData.cancellationTag);
 		break;
 	}
 	case kHelSubmitAwaitPressure: {

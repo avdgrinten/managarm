@@ -84,8 +84,9 @@ async::detached issueReset() {
 	auto ok = resp.decode_tail(reader);
 	assert(ok);
 
-	assert(resp.error() == managarm::hw::Errors::SUCCESS);
-	throw std::runtime_error("Return from PM_RESET request");
+	// The pm-interface only replies if the reset failed.
+	std::cout << "libevbackend: Reset failed with error "
+			<< static_cast<int>(resp.error()) << std::endl;
 }
 
 } // anonymous namespace

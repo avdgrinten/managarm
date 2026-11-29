@@ -135,10 +135,9 @@ OpenFile::readSome(Process *, void *data, size_t max_length, async::cancellation
 		{
 			std::lock_guard lock{_mutex};
 			if(!_recvQueue.empty()) {
-				// TODO: Truncate packets (for SOCK_DGRAM) here.
+				// Like Linux, the excess bytes of a packet that does not fit are discarded.
 				auto packet = &_recvQueue.front();
-				auto size = packet->buffer.size();
-				assert(max_length >= size);
+				auto size = std::min(packet->buffer.size(), max_length);
 				memcpy(data, packet->buffer.data(), size);
 				_recvQueue.pop_front();
 				co_return size;
@@ -160,31 +159,9 @@ OpenFile::readSome(Process *, void *data, size_t max_length, async::cancellation
 	}
 }
 
-async::result<frg::expected<Error, size_t>>
-OpenFile::writeAll(Process *, const void *data, size_t length) {
-	(void) data;
-	(void) length;
-
-	throw std::runtime_error("posix: Fix netlink send()");
-/*
-	if(logSockets)
-		std::cout << "posix: Write to socket " << this << std::endl;
-
-	Packet packet;
-	packet.buffer.resize(length);
-	memcpy(packet.buffer.data(), data, length);
-
-	_remote->deliver(std::move(packet));
-*/
-
-	co_return {};
-}
-
 async::result<protocols::fs::RecvResult>
 OpenFile::recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 		void *addr_ptr, size_t max_addr_length, size_t max_ctrl_length) {
-	(void) max_addr_length;
-
 	using namespace protocols::fs;
 	if(logSockets)
 		std::cout << "posix: Recv from socket \e[1;34m" << structName() << "\e[0m" << std::endl;
@@ -229,7 +206,7 @@ OpenFile::recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 		sa.nl_family = AF_NETLINK;
 		sa.nl_pid = packet->senderPort;
 		sa.nl_groups = packet->group ? (1 << (packet->group - 1)) : 0;
-		memcpy(addr_ptr, &sa, sizeof(struct sockaddr_nl));
+		memcpy(addr_ptr, &sa, std::min(sizeof(struct sockaddr_nl), max_addr_length));
 	}
 
 	protocols::fs::CtrlBuilder ctrl{max_ctrl_length};
@@ -375,7 +352,7 @@ async::result<protocols::fs::Error> OpenFile::bind(Process *,
 		co_return protocols::fs::Error::illegalArguments;
 
 	struct sockaddr_nl sa;
-	memcpy(&sa, addr_ptr, addr_length);
+	memcpy(&sa, addr_ptr, sizeof(struct sockaddr_nl));
 
 	std::lock_guard lock{globalMutex};
 	// handleClose() takes globalMutex after isOpen() turns false, so it undoes what we do here.
@@ -474,7 +451,10 @@ async::result<frg::expected<protocols::fs::Error>> OpenFile::setSocketOption(int
 			joinedGroups_ |= 1 << (val - 1);
 		}
 	} else if(layer == SOL_NETLINK && number == NETLINK_PKTINFO) {
-		auto val = *reinterpret_cast<int *>(optbuf.data());
+		// Like Linux, a short option value counts as zero.
+		int val = 0;
+		if(optbuf.size() >= sizeof(int))
+			memcpy(&val, optbuf.data(), sizeof(int));
 		std::lock_guard lock{_mutex};
 		pktinfo_ = (val != 0);
 	} else if(layer == SOL_SOCKET && number == SO_PASSCRED) {

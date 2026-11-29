@@ -210,7 +210,8 @@ namespace initrd {
 				}
 
 				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc,
-						frg::min(req->size(), file->module->size() - file->offset)};
+						frg::min(req->size(), file->offset < file->module->size()
+							? file->module->size() - file->offset : size_t{0})};
 				auto copyOutcome = co_await file->module->getMemory()->copyFrom(file->offset,
 					dataBuffer.data(), dataBuffer.size(), fetchNone, {});
 				assert(copyOutcome);
@@ -415,7 +416,9 @@ namespace urandom {
 					co_return;
 				}
 
-				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, req->size()};
+				// Short reads are legal; this bounds the allocation and is always filled completely.
+				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc,
+						frg::min(req->size(), size_t{4096})};
 				generateRandomBytes(dataBuffer.data(), dataBuffer.size());
 
 				managarm::fs::SvrResponse<KernelAlloc> resp(*kernelAlloc);

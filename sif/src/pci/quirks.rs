@@ -191,6 +191,10 @@ fn enable_nvidia_hda(dev: &'static PciDevice) {
     }
 
     let bus = dev.entity.parent_bus;
+    // Register 0x488 lies in extended config space, which legacy config mechanisms cannot reach.
+    if !bus.io.supports_4k_config_space() {
+        return;
+    }
     // This register is specific to NVIDIA GPUs.
     let v = unsafe { bus.read_config_word(dev.entity.slot, 0, 0x488) };
     if v & (1 << 25) != 0 {

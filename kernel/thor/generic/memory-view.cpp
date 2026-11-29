@@ -3869,7 +3869,7 @@ Error SwappableMemory::lockRange(uintptr_t offset, size_t size) {
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_space->mutex);
 
-		if(offset + size > _length)
+		if(offset > _length || size > _length - offset)
 			return Error::bufferTooSmall;
 
 		for(size_t pg = 0; pg < size; pg += kPageSize) {
@@ -4033,6 +4033,9 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 // --------------------------------------------------------
 
 std::expected<smarter::shared_ptr<IndirectMemory>, Error> IndirectMemory::create(size_t numSlots) {
+	// Bounds the eagerly allocated slot table; getLength() also requires numSlots < 2^32.
+	if(numSlots > 4096)
+		return std::unexpected{Error::illegalArgs};
 	auto ptr = allocate_rcu_shared<IndirectMemory>(*kernelAlloc, CtorToken{}, numSlots);
 	return ptr;
 }
@@ -4504,6 +4507,9 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 }
 
 Error CopyOnWriteMemory::lockRange(uintptr_t offset, size_t size) {
+	if(offset > _length || size > _length - offset)
+		return Error::bufferTooSmall;
+
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 

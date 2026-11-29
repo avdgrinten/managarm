@@ -434,6 +434,8 @@ bool Vcpu::assertInterrupt(uint64_t number, bool level) {
 	if (number != 2 && number != 6 && number != 10)
 		return false;
 
+	// run() takes irqInjectionMutex_ with IRQs disabled, so we must disable them as well.
+	auto irqLock = frg::guard(&irqMutex());
 	frg::unique_lock lock{irqInjectionMutex_};
 
 	if (level)

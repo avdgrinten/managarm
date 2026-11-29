@@ -79,8 +79,8 @@ private:
 	ReceiveBudget rcvBudget_;
 
 	async::recurring_event _statusBell;
-	uint64_t _currentSeq;
-	uint64_t _inSeq;
+	uint64_t _currentSeq = 0;
+	uint64_t _inSeq = 0;
 };
 
 Raw &raw();

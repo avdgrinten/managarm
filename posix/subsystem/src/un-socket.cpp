@@ -229,8 +229,8 @@ public:
 						}
 					} else {
 						assert(!packet->offset);
-						length = packet->buffer.size();
-						assert(max_length >= *length);
+						// Like Linux, the excess bytes of a packet that does not fit are discarded.
+						length = std::min(packet->buffer.size(), max_length);
 						memcpy(data, packet->buffer.data(), *length);
 						consumed = std::move(*packet);
 						_recvQueue.pop_front();
@@ -292,6 +292,8 @@ public:
 
 		Packet packet;
 		packet.senderPid = process->pid();
+		packet.senderUid = process->threadGroup()->uid();
+		packet.senderGid = process->threadGroup()->gid();
 		packet.buffer.resize(length);
 		memcpy(packet.buffer.data(), data, length);
 		packet.offset = 0;
@@ -850,7 +852,7 @@ public:
 
 	async::result<protocols::fs::Error>
 	connect(Process *process, const void *addr_ptr, size_t addr_length) override {
-		if (addr_length > sizeof(struct sockaddr_un))
+		if (addr_length > sizeof(struct sockaddr_un) || addr_length < sizeof(sa_family_t))
 			co_return protocols::fs::Error::illegalArguments;
 
 		// Resolve the socket node in the FS.
