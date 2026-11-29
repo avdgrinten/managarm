@@ -50,9 +50,6 @@ public:
 	async::result<std::expected<size_t, Error>>
 	readSome(Process *, void *data, size_t max_length, async::cancellation_token ce) override;
 
-	async::result<frg::expected<Error, size_t>>
-	writeAll(Process *, const void *data, size_t length) override;
-
 	async::result<protocols::fs::RecvResult>
 	recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 			void *addr_ptr, size_t max_addr_length, size_t max_ctrl_length) override;

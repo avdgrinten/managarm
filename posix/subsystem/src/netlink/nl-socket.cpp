@@ -159,26 +159,6 @@ OpenFile::readSome(Process *, void *data, size_t max_length, async::cancellation
 	}
 }
 
-async::result<frg::expected<Error, size_t>>
-OpenFile::writeAll(Process *, const void *data, size_t length) {
-	(void) data;
-	(void) length;
-
-	throw std::runtime_error("posix: Fix netlink send()");
-/*
-	if(logSockets)
-		std::cout << "posix: Write to socket " << this << std::endl;
-
-	Packet packet;
-	packet.buffer.resize(length);
-	memcpy(packet.buffer.data(), data, length);
-
-	_remote->deliver(std::move(packet));
-*/
-
-	co_return {};
-}
-
 async::result<protocols::fs::RecvResult>
 OpenFile::recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 		void *addr_ptr, size_t max_addr_length, size_t max_ctrl_length) {
