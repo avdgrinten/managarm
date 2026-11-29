@@ -183,8 +183,6 @@ OpenFile::writeAll(Process *, const void *data, size_t length) {
 async::result<protocols::fs::RecvResult>
 OpenFile::recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 		void *addr_ptr, size_t max_addr_length, size_t max_ctrl_length) {
-	(void) max_addr_length;
-
 	using namespace protocols::fs;
 	if(logSockets)
 		std::cout << "posix: Recv from socket \e[1;34m" << structName() << "\e[0m" << std::endl;
@@ -229,7 +227,7 @@ OpenFile::recvMsg(Process *, uint32_t flags, void *data, size_t max_length,
 		sa.nl_family = AF_NETLINK;
 		sa.nl_pid = packet->senderPort;
 		sa.nl_groups = packet->group ? (1 << (packet->group - 1)) : 0;
-		memcpy(addr_ptr, &sa, sizeof(struct sockaddr_nl));
+		memcpy(addr_ptr, &sa, std::min(sizeof(struct sockaddr_nl), max_addr_length));
 	}
 
 	protocols::fs::CtrlBuilder ctrl{max_ctrl_length};
