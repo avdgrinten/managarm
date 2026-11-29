@@ -1,4 +1,5 @@
 #include <async/cancellation.hpp>
+#include <charconv>
 #include <functional>
 #include <linux/magic.h>
 #include <print>
@@ -1508,7 +1509,10 @@ async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> FdInfoD
 	if (!p)
 		co_return Error::noSuchProcess;
 
-	auto nameNum = std::stoi(name);
+	int nameNum;
+	auto [end, ec] = std::from_chars(name.data(), name.data() + name.size(), nameNum);
+	if(ec != std::errc{} || end != name.data() + name.size())
+		co_return Error::noSuchFile;
 	auto fileContext = p->fileContext();
 	if(!fileContext)
 		co_return Error::noSuchFile;
