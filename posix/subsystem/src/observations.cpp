@@ -675,7 +675,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			gprs[kHelRegOut0] = EAGAIN;
 			gprs[kHelRegOut1] = 0;
 
-			auto check = co_await self->fetchSignal(mask, true);
+			// fetchSignal() dequeues the item, so we own it.
+			std::unique_ptr<SignalItem> check{co_await self->fetchSignal(mask, true)};
 			if(check) {
 				if(infoPtr) {
 					siginfo_t siginfo{};
@@ -690,7 +691,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				gprs[kHelRegOut0] = 0;
 				gprs[kHelRegOut1] = check->signalNumber;
 			} else if(timeout) {
-				SignalItem *item = nullptr;
+				std::unique_ptr<SignalItem> item;
 
 				co_await async::race_and_cancel(
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
@@ -701,7 +702,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						}
 					}),
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
-						item = co_await self->fetchSignal(mask, false, c);
+						item.reset(co_await self->fetchSignal(mask, false, c));
 					}),
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
 						co_await async::suspend_indefinitely(c, generation->cancelServe);

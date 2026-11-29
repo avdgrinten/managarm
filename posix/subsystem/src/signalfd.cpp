@@ -30,7 +30,8 @@ OpenFile::readSome(Process *process, void *data, size_t maxLength, async::cancel
 	if(maxLength < sizeof(struct signalfd_siginfo))
 		co_return std::unexpected{Error::illegalArguments};
 
-	auto active = co_await process->fetchSignal(_mask, _nonBlock, ce);
+	// fetchSignal() dequeues the item, so we own it.
+	std::unique_ptr<SignalItem> active{co_await process->fetchSignal(_mask, _nonBlock, ce)};
 	if (!active && _nonBlock)
 		co_return std::unexpected{Error::wouldBlock};
 	if (!active && !_nonBlock)
