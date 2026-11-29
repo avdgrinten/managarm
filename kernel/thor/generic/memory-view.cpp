@@ -3869,7 +3869,7 @@ Error SwappableMemory::lockRange(uintptr_t offset, size_t size) {
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_space->mutex);
 
-		if(offset + size > _length)
+		if(offset > _length || size > _length - offset)
 			return Error::bufferTooSmall;
 
 		for(size_t pg = 0; pg < size; pg += kPageSize) {
