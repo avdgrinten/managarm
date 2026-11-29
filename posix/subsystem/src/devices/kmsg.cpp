@@ -60,15 +60,15 @@ private:
 			co_return std::unexpected{Error::brokenPipe};
 		}
 
-		int ret_len = snprintf(reinterpret_cast<char *>(data), length,
-			"%s", reinterpret_cast<char *>(buffer.data()));
-
-		if(ret_len < 0)
-			co_return std::unexpected{Error::ioError};
+		// Like Linux, fail without consuming the record if it does not fit.
+		auto len = strnlen(buffer.data(), buffer.size());
+		if(len > length)
+			co_return std::unexpected{Error::illegalArguments};
+		memcpy(data, buffer.data(), len);
 
 		offset_ = resp.new_dequeue();
 
-		co_return static_cast<size_t>(ret_len);
+		co_return len;
 	}
 
 	async::result<frg::expected<Error, size_t>> writeAll(Process *, const void *data, size_t length) override {
@@ -108,7 +108,7 @@ private:
 			}
 		}
 
-		auto line_len = frg::min(length, strlen(msg));
+		auto line_len = msg ? strnlen(msg, length) : 0;
 		if (line_len && msg[line_len - 1] == '\n')
 			line_len--;
 
