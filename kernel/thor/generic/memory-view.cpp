@@ -4504,6 +4504,9 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 }
 
 Error CopyOnWriteMemory::lockRange(uintptr_t offset, size_t size) {
+	if(offset > _length || size > _length - offset)
+		return Error::bufferTooSmall;
+
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 
