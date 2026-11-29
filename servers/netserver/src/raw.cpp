@@ -228,7 +228,8 @@ async::result<frg::expected<protocols::fs::Error>> RawSocket::setSocketOption(vo
 async::result<frg::expected<protocols::fs::Error, protocols::fs::PollWaitResult>> RawSocket::pollWait(
 		void *obj, uint64_t past_seq, int mask, async::cancellation_token cancellation) {
 	auto self = static_cast<RawSocket *>(obj);
-	assert(past_seq <= self->_currentSeq);
+	if(past_seq > self->_currentSeq)
+		co_return protocols::fs::Error::illegalArguments;
 	int edges = 0;
 
 	while(true) {
