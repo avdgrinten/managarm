@@ -852,7 +852,7 @@ public:
 
 	async::result<protocols::fs::Error>
 	connect(Process *process, const void *addr_ptr, size_t addr_length) override {
-		if (addr_length > sizeof(struct sockaddr_un))
+		if (addr_length > sizeof(struct sockaddr_un) || addr_length < sizeof(sa_family_t))
 			co_return protocols::fs::Error::illegalArguments;
 
 		// Resolve the socket node in the FS.
