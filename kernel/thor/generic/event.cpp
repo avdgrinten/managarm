@@ -39,7 +39,13 @@ void OneshotEvent::submitAwait(AwaitEventNode<OneshotEvent> *node, uint64_t sequ
 	auto irq_lock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 
-	assert(sequence <= 1); // TODO: Return an error.
+	if(sequence > 1) {
+		node->error_ = Error::illegalArgs;
+		node->sequence_ = 0;
+		node->bitset_ = 0;
+		node->wq_->post(node->awaited_);
+		return;
+	}
 
 	if(_triggered) {
 		node->error_ = Error::success;
@@ -118,7 +124,14 @@ void BitsetEvent::submitAwait(AwaitEventNode<BitsetEvent> *node, uint64_t sequen
 	auto irq_lock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 
-	assert(sequence <= _currentSequence);
+	if(sequence > _currentSequence) {
+		node->error_ = Error::illegalArgs;
+		node->sequence_ = 0;
+		node->bitset_ = 0;
+		node->wq_->post(node->awaited_);
+		return;
+	}
+
 	if(sequence < _currentSequence) {
 		uint32_t bits = 0;
 		for(int i = 0; i < 32; i++)
