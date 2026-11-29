@@ -63,7 +63,9 @@ void BootScreen::Formatter::print(const char *c, size_t n) {
 				_modeStack[_modeCount] += *c - '0';
 				c++;
 			}else if(*c == ';') {
-				_modeCount++;
+				// Fold excess parameters into the last slot of _modeStack.
+				if(_modeCount < 3)
+					_modeCount++;
 				c++;
 			}else{
 				if(*c == 'm') {
