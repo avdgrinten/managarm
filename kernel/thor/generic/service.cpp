@@ -409,7 +409,9 @@ namespace urandom {
 					co_return;
 				}
 
-				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, req->size()};
+				// Short reads are legal; this bounds the allocation and is always filled completely.
+				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc,
+						frg::min(req->size(), size_t{4096})};
 				generateRandomBytes(dataBuffer.data(), dataBuffer.size());
 
 				managarm::fs::SvrResponse<KernelAlloc> resp(*kernelAlloc);
