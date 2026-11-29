@@ -210,9 +210,10 @@ public:
 			if (edges & mask)
 				break;
 
+			// Only EPOLLIN can ever become ready; without it in mask, wait for cancellation.
 			auto result = co_await _statusBell.async_wait_if([&] {
 				std::lock_guard lock{mutex_};
-				return _inSeq <= sequence;
+				return !(mask & (EPOLLIN | EPOLLRDNORM)) || _inSeq <= sequence;
 			}, cancellation);
 			if (!result)
 				break;
