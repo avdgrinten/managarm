@@ -1,6 +1,7 @@
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use thiserror::Error;
@@ -29,11 +30,17 @@ const QR_EC: u8 = 0x84;
 
 const BURST_ACK: u8 = 0x90;
 
+// Same bound as Linux's ACPI_EC_DELAY; a hung EC must not make sif spin forever.
+const EC_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Reasons why a transaction with the EC fails.
 #[derive(Debug, Error)]
 enum EcError {
     #[error("the EC answered a burst enable with {0:#04x}")]
     BurstNotAcknowledged(u8),
+
+    #[error("the EC timed out waiting for status bit {bit:#04x} to become {value}")]
+    Timeout { bit: u8, value: bool },
 
     #[error(transparent)]
     Acpi(#[from] uacpi::Error),
@@ -43,7 +50,9 @@ impl From<EcError> for RegionError {
     fn from(err: EcError) -> RegionError {
         match err {
             // An EC that does not grant burst mode is as unresponsive as one that times out.
-            EcError::BurstNotAcknowledged(_) => RegionError::HardwareTimeout,
+            EcError::BurstNotAcknowledged(_) | EcError::Timeout { .. } => {
+                RegionError::HardwareTimeout
+            }
             EcError::Acpi(_) => RegionError::Internal,
         }
     }
@@ -71,7 +80,12 @@ impl EcDevice {
     }
 
     fn wait_for_bit(&self, register: &MappedGas, bit: u8, value: bool) -> Result<(), EcError> {
-        while (register.read()? as u8 & bit != 0) != value {}
+        let deadline = Instant::now() + EC_TIMEOUT;
+        while (register.read()? as u8 & bit != 0) != value {
+            if Instant::now() >= deadline {
+                return Err(EcError::Timeout { bit, value });
+            }
+        }
         Ok(())
     }
 
