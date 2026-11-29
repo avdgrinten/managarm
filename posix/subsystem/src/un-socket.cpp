@@ -229,8 +229,8 @@ public:
 						}
 					} else {
 						assert(!packet->offset);
-						length = packet->buffer.size();
-						assert(max_length >= *length);
+						// Like Linux, the excess bytes of a packet that does not fit are discarded.
+						length = std::min(packet->buffer.size(), max_length);
 						memcpy(data, packet->buffer.data(), *length);
 						consumed = std::move(*packet);
 						_recvQueue.pop_front();

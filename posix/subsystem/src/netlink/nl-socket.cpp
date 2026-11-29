@@ -135,10 +135,9 @@ OpenFile::readSome(Process *, void *data, size_t max_length, async::cancellation
 		{
 			std::lock_guard lock{_mutex};
 			if(!_recvQueue.empty()) {
-				// TODO: Truncate packets (for SOCK_DGRAM) here.
+				// Like Linux, the excess bytes of a packet that does not fit are discarded.
 				auto packet = &_recvQueue.front();
-				auto size = packet->buffer.size();
-				assert(max_length >= size);
+				auto size = std::min(packet->buffer.size(), max_length);
 				memcpy(data, packet->buffer.data(), size);
 				_recvQueue.pop_front();
 				co_return size;
