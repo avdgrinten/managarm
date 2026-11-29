@@ -375,7 +375,7 @@ async::result<protocols::fs::Error> OpenFile::bind(Process *,
 		co_return protocols::fs::Error::illegalArguments;
 
 	struct sockaddr_nl sa;
-	memcpy(&sa, addr_ptr, addr_length);
+	memcpy(&sa, addr_ptr, sizeof(struct sockaddr_nl));
 
 	std::lock_guard lock{globalMutex};
 	// handleClose() takes globalMutex after isOpen() turns false, so it undoes what we do here.
