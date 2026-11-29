@@ -331,7 +331,8 @@ bool Controller::processData(int irqPort) {
 		if (logPackets)
 			printf("ps2-hid: received byte 0x%02x on port %d!\n", val, port);
 
-		if (_ports[port]->isDead()) {
+		// The second port is only constructed after its IRQ handler is already running.
+		if (!_ports[port] || _ports[port]->isDead()) {
 			printf("ps2-hid: received irq for non-existent device!\n");
 		} else {
 			_ports[port]->pushByte(val);
