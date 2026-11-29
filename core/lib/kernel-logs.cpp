@@ -43,7 +43,7 @@ async::result<size_t> KernelLogs::getMessage(std::span<uint8_t> buffer) {
 	recvResp.reset();
 	assert(resp.error() == managarm::kerncfg::Error::SUCCESS);
 
-	assert(offset_ == resp.effective_dequeue());
+	// The kernel skips records that were overwritten before we read them; just continue after them.
 	offset_ = resp.new_dequeue();
 
 	co_return strnlen(reinterpret_cast<char *>(buffer.data()), req.size());
