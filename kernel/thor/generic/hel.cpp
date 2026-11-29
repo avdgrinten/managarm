@@ -3473,7 +3473,7 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 	if(!count)
 		return kHelErrIllegalArgs;
 
-	if(payloadSpan.size() < count * sizeof(HelAction)) {
+	if(count > payloadSpan.size() / sizeof(HelAction)) {
 		infoLogger() << "Bad length for kSubmitExchangeMsgs payload" << frg::endlog;
 		return kHelErrBufferTooSmall;
 	}
