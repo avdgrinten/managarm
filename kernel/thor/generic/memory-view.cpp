@@ -4033,6 +4033,9 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 // --------------------------------------------------------
 
 std::expected<smarter::shared_ptr<IndirectMemory>, Error> IndirectMemory::create(size_t numSlots) {
+	// Bounds the eagerly allocated slot table; getLength() also requires numSlots < 2^32.
+	if(numSlots > 4096)
+		return std::unexpected{Error::illegalArgs};
 	auto ptr = allocate_rcu_shared<IndirectMemory>(*kernelAlloc, CtorToken{}, numSlots);
 	return ptr;
 }
