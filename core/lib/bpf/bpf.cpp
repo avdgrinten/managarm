@@ -1,5 +1,6 @@
 #include <arch/bit.hpp>
 #include <core/bpf.hpp>
+#include <optional>
 
 bool Bpf::validate() {
 	if (prog_.empty())
@@ -64,12 +65,10 @@ uint32_t Bpf::run(arch::dma_buffer_view buffer) {
 	for(pc = 0; pc < prog_.size(); pc++) {
 		auto inst = prog_[pc];
 
-		auto load = [&buffer]<typename T>(size_t offset) -> T {
-			if(!(offset + sizeof(T) <= buffer.size())) {
-				printf("core/bpf: read of size 0x%zx at offset 0x%zx would be out of bounds (buffer size 0x%zx)",
-					sizeof(T), offset, buffer.size());
-				assert(offset + sizeof(T) <= buffer.size());
-			}
+		// Like Linux, an out-of-bounds load makes the filter drop the packet (i.e., return 0).
+		auto load = [&buffer]<typename T>(size_t offset) -> std::optional<T> {
+			if(offset + sizeof(T) > buffer.size())
+				return std::nullopt;
 			return arch::convert_endian<arch::endian::big>(*reinterpret_cast<T *>(buffer.subview(offset, sizeof(T)).data()));
 		};
 
@@ -108,32 +107,42 @@ uint32_t Bpf::run(arch::dma_buffer_view buffer) {
 			}
 			case Op::LD_B_IND: {
 				auto val = load.template operator()<uint8_t>(X + inst.k);
-				bpf_log_op("A <- P[X+k:1 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, val);
-				A = val;
+				if(!val)
+					return 0;
+				bpf_log_op("A <- P[X+k:1 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, *val);
+				A = *val;
 				break;
 			}
 			case Op::LD_H_ABS: {
 				auto val = load.template operator()<uint16_t>(inst.k);
-				bpf_log_op("A <- P[k:2 (0x%02x)] = 0x%hx", inst.k, val);
-				A = val;
+				if(!val)
+					return 0;
+				bpf_log_op("A <- P[k:2 (0x%02x)] = 0x%hx", inst.k, *val);
+				A = *val;
 				break;
 			}
 			case Op::LD_H_IND: {
 				auto val = load.template operator()<uint16_t>(X + inst.k);
-				bpf_log_op("A <- P[X+k:2 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, val);
-				A = val;
+				if(!val)
+					return 0;
+				bpf_log_op("A <- P[X+k:2 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, *val);
+				A = *val;
 				break;
 			}
 			case Op::LD_W_ABS: {
 				auto val = load.template operator()<uint32_t>(inst.k);
-				bpf_log_op("A <- P[k:4 (0x%04x)] = 0x%x", inst.k, val);
-				A = val;
+				if(!val)
+					return 0;
+				bpf_log_op("A <- P[k:4 (0x%04x)] = 0x%x", inst.k, *val);
+				A = *val;
 				break;
 			}
 			case Op::LD_W_IND: {
 				auto val = load.template operator()<uint32_t>(X + inst.k);
-				bpf_log_op("A <- P[X+k:4 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, val);
-				A = val;
+				if(!val)
+					return 0;
+				bpf_log_op("A <- P[X+k:4 (0x%02x + 0x%02x)] (0x%hx)", X, inst.k, *val);
+				A = *val;
 				break;
 			}
 			case Op::MISC_TAX: {
