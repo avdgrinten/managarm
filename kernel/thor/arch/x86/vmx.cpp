@@ -1355,5 +1355,8 @@ namespace thor::vmx {
 		assert(!activeCpu_);
 		physicalAllocator->free((size_t)region, kPageSize);
 		physicalAllocator->free(msrArea_, kPageSize);
+
+		kernelAlloc->free(guestFstate);
+		kernelAlloc->free(hostFstate);
 	}
 }
