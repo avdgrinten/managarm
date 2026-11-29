@@ -737,6 +737,9 @@ void handleSyscall(SyscallImageAccessor image) {
 		);
 		*image.out0() = handle;
 	} break;
+	case kHelCallQueryHierarchy: {
+		*image.error() = helQueryHierarchy((HelHandle)arg0, (HelHierarchyStats *)arg1);
+	} break;
 	case kHelCallCreateDmaSpace: {
 		HelHandle handle;
 		*image.error() = helCreateDmaSpace((HelHandle)arg0,

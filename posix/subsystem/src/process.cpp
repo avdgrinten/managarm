@@ -1384,6 +1384,17 @@ std::shared_ptr<ThreadGroup> ThreadGroup::findThreadGroup(ProcessId pid) {
 	return it->second->threadGroup_.lock();
 }
 
+std::vector<std::shared_ptr<ThreadGroup>> ThreadGroup::allThreadGroups() {
+	std::vector<std::shared_ptr<ThreadGroup>> groups;
+	std::lock_guard lock{pidMapMutex};
+	for(auto [pid, hull] : globalPidMap) {
+		// The hulls of secondary threads do not point to a thread group.
+		if(auto group = hull->threadGroup_.lock())
+			groups.push_back(std::move(group));
+	}
+	return groups;
+}
+
 std::shared_ptr<Process> Process::findProcess(ProcessId pid) {
 	std::lock_guard lock{pidMapMutex};
 	auto it = globalPidMap.find(pid);

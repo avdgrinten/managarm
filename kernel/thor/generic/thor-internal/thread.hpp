@@ -584,6 +584,8 @@ public:
 	LbThreadState _lbState;
 
 private:
+	// Reset on termination. Only accessed by the thread itself and by holders of an ActiveHandle
+	// (the thread only terminates after the last ActiveHandle is dropped).
 	smarter::shared_ptr<Universe> _universe;
 	smarter::shared_ptr<AddressSpace, BindableHandle> _addressSpace;
 	// Kept alive by the HierarchyAllocator that allocated this Thread.

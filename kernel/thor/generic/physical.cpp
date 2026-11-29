@@ -9,6 +9,7 @@
 #include <thor-internal/fiber.hpp>
 #include <thor-internal/physical.hpp>
 #include <thor-internal/thread.hpp>
+#include <thor-internal/timer.hpp>
 
 namespace thor {
 
@@ -390,6 +391,7 @@ void PhysicalChunkAllocator::startWait_(WaitNode *node) {
 		node->floor += floorFor_(node->cls);
 		if(!canAllocateFungible_(node->numPages, effectiveFloor_(node->floor))) {
 			node->seq = nextSeq_++;
+			node->since = getClockNanos();
 			node->queued = true;
 			waitTree_.insert(node);
 			if(waitTree_.first() == node)
@@ -484,8 +486,10 @@ ReclaimDemand PhysicalChunkAllocator::demand_() {
 	if(auto first = waitTree_.first()) {
 		auto floor = first->floor - floorFor_(first->cls);
 		auto goal = first->floor + first->numPages;
-		if(demand.pinnable < goal)
+		if(demand.pinnable < goal) {
 			demand.waiter = ReclaimTarget{.goal = goal, .floor = floor};
+			demand.waiterSince = first->since;
+		}
 	}
 	return demand;
 }

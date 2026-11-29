@@ -877,6 +877,33 @@ private:
 	HelError _error;
 };
 
+struct AwaitPressureResult {
+	AwaitPressureResult() :valid_{false} {}
+
+	HelError error() {
+		FRG_ASSERT(valid_);
+		return error_;
+	}
+
+	uint64_t sequence() {
+		FRG_ASSERT(valid_);
+		return sequence_;
+	}
+
+	void parse(void *&ptr, ElementHandle) {
+		auto result = reinterpret_cast<HelPressureResult *>(ptr);
+		error_ = result->error;
+		sequence_ = result->sequence;
+		ptr = (char *)ptr + sizeof(HelPressureResult);
+		valid_ = true;
+	}
+
+private:
+	bool valid_;
+	HelError error_;
+	uint64_t sequence_;
+};
+
 struct AwaitEventResult {
 	AwaitEventResult() :valid_{false} {}
 

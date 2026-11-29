@@ -28,6 +28,7 @@
 #include "pts.hpp"
 #include "requests.hpp"
 #include "observations.hpp"
+#include "oom.hpp"
 #include "ostrace.hpp"
 #include "swap.hpp"
 #include "vsock.hpp"
@@ -230,6 +231,7 @@ async::detached runInit() {
 	async::detach(net::enumerateNetserver());
 	async::detach(vsock::enumerateServer());
 	co_await populateRootView();
+	serveMemoryPressure();
 	co_await Process::init("usr/bin/posix-init");
 }
 

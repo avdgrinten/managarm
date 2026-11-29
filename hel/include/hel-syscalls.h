@@ -38,6 +38,11 @@ extern inline __attribute__ (( always_inline )) HelError helExtendHierarchy(HelH
 	return error;
 };
 
+extern inline __attribute__ (( always_inline )) HelError helQueryHierarchy(
+		HelHandle hierarchyHandle, struct HelHierarchyStats *stats) {
+	return helSyscall2(kHelCallQueryHierarchy, (HelWord)hierarchyHandle, (HelWord)stats);
+};
+
 extern inline __attribute__ (( always_inline )) HelError helCreateUniverse(HelHandle *handle) {
 	HelWord handle_word;
 	HelError error = helSyscall0_1(kHelCallCreateUniverse, &handle_word);
