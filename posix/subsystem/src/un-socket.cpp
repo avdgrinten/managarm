@@ -292,6 +292,8 @@ public:
 
 		Packet packet;
 		packet.senderPid = process->pid();
+		packet.senderUid = process->threadGroup()->uid();
+		packet.senderGid = process->threadGroup()->gid();
 		packet.buffer.resize(length);
 		memcpy(packet.buffer.data(), data, length);
 		packet.offset = 0;
