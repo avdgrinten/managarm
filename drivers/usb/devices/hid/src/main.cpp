@@ -624,13 +624,21 @@ void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit)
 async::detached HidDevice::run(proto::Device device, int config_num, int intf_num) {
 	auto devdesc_data = (co_await device.deviceDescriptor()).unwrap();
 	auto devdesc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(devdesc_data.data());
-	auto manufacturer = (co_await device.getString(devdesc->manufacturer)).unwrap();
-	auto product = (co_await device.getString(devdesc->product)).unwrap();
+	auto manufacturer = co_await device.getString(devdesc->manufacturer);
+	auto product = co_await device.getString(devdesc->product);
 
 	_vendorId = devdesc->idVendor;
 	_deviceId = devdesc->idProduct;
 
-	_eventDev = std::make_shared<EventDevice>(std::format("{} {}", manufacturer, product),
+	// String descriptors are optional; fall back to the IDs if the device lacks them.
+	std::string name;
+	if(manufacturer && product) {
+		name = std::format("{} {}", manufacturer.value(), product.value());
+	}else{
+		name = std::format("USB HID {:04x}:{:04x}", devdesc->idVendor, devdesc->idProduct);
+	}
+
+	_eventDev = std::make_shared<EventDevice>(name,
 		devdesc->idVendor, devdesc->idProduct);
 
 	auto descriptor = (co_await device.configurationDescriptor(0)).unwrap();
