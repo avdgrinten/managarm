@@ -211,10 +211,14 @@ async::result<void> VirtioNic::send(const arch::dma_buffer_view payload) {
 	co_await space.ensure_mapped(header.view_buffer());
 	co_await space.ensure_mapped(payloadView);
 
+	// Obtain both descriptors at once; obtaining them one by one deadlocks concurrent senders.
+	virtio_core::Handle handles[2];
+	co_await transmitVq_->obtainDescriptors(handles);
+
 	virtio_core::Chain chain;
-	chain.append(co_await transmitVq_->obtainDescriptor());
+	chain.append(handles[0]);
 	chain.setupBuffer(virtio_core::hostToDevice, header.view_buffer().subview(0, headerSize_));
-	chain.append(co_await transmitVq_->obtainDescriptor());
+	chain.append(handles[1]);
 	chain.setupBuffer(virtio_core::hostToDevice, payloadView);
 
 	if(logFrames) {
