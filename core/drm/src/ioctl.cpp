@@ -696,7 +696,10 @@ struct drm_core::File::HandleIoctl {
 			auto config = self->_device->createConfiguration();
 			auto state = self->_device->atomicState();
 			auto valid = config->capture(assignments, state);
-			assert(valid);
+			if(!valid) {
+				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
 			config->commit(std::move(state));
 
 			co_await config->waitForCompletion();
@@ -738,7 +741,10 @@ struct drm_core::File::HandleIoctl {
 			auto config = self->_device->createConfiguration();
 			auto state = self->_device->atomicState();
 			auto valid = config->capture(assignments, state);
-			assert(valid);
+			if(!valid) {
+				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
 			config->commit(std::move(state));
 
 			if(req.drm_flags() & DRM_MODE_PAGE_FLIP_EVENT)
@@ -841,7 +847,10 @@ struct drm_core::File::HandleIoctl {
 			auto config = self->_device->createConfiguration();
 			auto state = self->_device->atomicState();
 			auto valid = config->capture(assignments, state);
-			assert(valid);
+			if(!valid) {
+				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
 			config->commit(std::move(state));
 
 			co_await config->waitForCompletion();
@@ -909,7 +918,10 @@ struct drm_core::File::HandleIoctl {
 			auto config = self->_device->createConfiguration();
 			auto state = self->_device->atomicState();
 			auto valid = config->capture(assignments, state);
-			assert(valid);
+			if(!valid) {
+				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
 			config->commit(std::move(state));
 
 			co_await config->waitForCompletion();
@@ -1113,7 +1125,10 @@ struct drm_core::File::HandleIoctl {
 			}
 
 			auto valid = config->capture(assignments, state);
-			assert(valid);
+			if(!valid) {
+				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
 
 			config->commit(std::move(state));
 			co_await config->waitForCompletion();
@@ -1308,7 +1323,10 @@ struct drm_core::File::HandleIoctl {
 
 			{
 				auto valid = config->capture(assignments, state);
-				assert(valid);
+				if(!valid) {
+					co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+					co_return {};
+				}
 			}
 
 			if(!(req.drm_flags() & DRM_MODE_ATOMIC_TEST_ONLY)) {
