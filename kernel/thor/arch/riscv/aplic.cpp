@@ -112,7 +112,8 @@ void enumerateImsic(DeviceTreeNode *imsicNode) {
 
 	auto *bspContext = frg::construct<ImsicContext>(*kernelAlloc);
 	bspContext->hartIndex = bspIdx;
-	bspContext->irqs = {numIds, *kernelAlloc};
+	// Identities are numbered 1 to numIds; identity 0 does not exist.
+	bspContext->irqs = {numIds + 1, *kernelAlloc};
 	imsic->bspContext = bspContext;
 
 	phandleToImsic->insert(imsicNode->phandle(), imsic);
@@ -287,9 +288,10 @@ struct Aplic : dt::IrqController {
 		}
 		space_ = arch::mem_space{ptr};
 
-		irqs_ = {numIrqs, *kernelAlloc};
+		// Sources are numbered 1 to numIrqs; source 0 does not exist.
+		irqs_ = {numIrqs + 1, *kernelAlloc};
 		irqs_[0] = nullptr;
-		for (size_t i = 1; i < numIrqs; ++i)
+		for (size_t i = 1; i <= numIrqs; ++i)
 			irqs_[i] = createIrqPin<Irq>(this, i);
 
 		// This should set BE = 0 and IE = 0.
@@ -301,7 +303,7 @@ struct Aplic : dt::IrqController {
 			panicLogger() << "APLIC is big-endian" << frg::endlog;
 
 		// Disable all sources.
-		for (size_t i = 1; i < numIrqs; ++i)
+		for (size_t i = 1; i <= numIrqs; ++i)
 			space_.store(aplicSourcecfgRegister(i), 0);
 
 		// TODO: Move this to a per-CPU AplicContext class.
