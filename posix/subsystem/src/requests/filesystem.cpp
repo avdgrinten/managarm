@@ -601,8 +601,11 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		co_return std::unexpected(tailRes.error());
 	logBragiRequest(req);
 
-	if(req.flags())
-		std::cout << "posix: RENAMEAT flags are ignored" << std::endl;
+	// RENAME_NOREPLACE etc. are not implemented; callers fall back to plain rename() on EINVAL.
+	if(req.flags()) {
+		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		co_return {};
+	}
 
 	ViewPath relative_to;
 	smarter::shared_ptr<File, FileHandle> file;
