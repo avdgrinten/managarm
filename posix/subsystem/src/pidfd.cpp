@@ -52,7 +52,8 @@ OpenFile::pollWait(Process *, uint64_t inSeq, int pollMask,
 		}
 	}
 
-	co_return PollWaitResult(1, (p->notifyType() == NotifyType::terminated ? EPOLLIN | EPOLLRDNORM : 0) & pollMask);
+	// p is null if the process was already reaped and pollMask lacks EPOLLIN.
+	co_return PollWaitResult(1, (p && p->notifyType() == NotifyType::terminated ? EPOLLIN | EPOLLRDNORM : 0) & pollMask);
 }
 
 async::result<frg::expected<Error, PollStatusResult>>
