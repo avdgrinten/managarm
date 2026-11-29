@@ -472,7 +472,10 @@ async::result<frg::expected<protocols::fs::Error>> OpenFile::setSocketOption(int
 			joinedGroups_ |= 1 << (val - 1);
 		}
 	} else if(layer == SOL_NETLINK && number == NETLINK_PKTINFO) {
-		auto val = *reinterpret_cast<int *>(optbuf.data());
+		// Like Linux, a short option value counts as zero.
+		int val = 0;
+		if(optbuf.size() >= sizeof(int))
+			memcpy(&val, optbuf.data(), sizeof(int));
 		std::lock_guard lock{_mutex};
 		pktinfo_ = (val != 0);
 	} else if(layer == SOL_SOCKET && number == SO_PASSCRED) {
