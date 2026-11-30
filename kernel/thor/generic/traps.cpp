@@ -1,4 +1,5 @@
 #include <thor-internal/cpu-data.hpp>
+#include <thor-internal/executor-context.hpp>
 #include <thor-internal/traps.hpp>
 
 namespace thor {
@@ -7,7 +8,10 @@ bool handleUserAccessFault(uintptr_t address, bool write, FaultImageAccessor acc
 	if(inHigherHalf(address))
 		return false;
 
-	auto uar = getCpuData()->activeExecutor->currentUar();
+	auto context = currentExecutorContext();
+	if(!context)
+		return false;
+	auto uar = context->uar;
 	if(!uar)
 		return false;
 

@@ -11,7 +11,9 @@
 
 // Executor offsets.
 #define THOR_EXECUTOR_IMAGE 0x0
-#define THOR_EXECUTOR_UAR 0x10
+
+// ExecutorContext (= AssemblyExecutorContext) offsets.
+#define THOR_EXECUTOR_CONTEXT_UAR 0x0
 
 // Trap frame offsets.
 #define THOR_FRAME_X0 0x0 // x1-x30 follows

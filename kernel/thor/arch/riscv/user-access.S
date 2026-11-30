@@ -25,8 +25,8 @@
 .p2align 2
 doCopyFromUser:
 	la t0, 1b
-	ld t1, THOR_TP_EXECUTOR(tp)
-	sd t0, THOR_EXECUTOR_UAR(t1) # Setup the UAR.
+	ld t1, THOR_TP_EXECUTOR_CONTEXT(tp)
+	sd t0, THOR_EXECUTOR_CONTEXT_UAR(t1) # Setup the UAR.
 
 2:
 	# TODO: It would be easy to improve this to not do a byte-wise copy.
@@ -39,12 +39,12 @@ doCopyFromUser:
 	j 2b
 
 3:
-	sd zero, THOR_EXECUTOR_UAR(t1) # Clean up the UAR.
+	sd zero, THOR_EXECUTOR_CONTEXT_UAR(t1) # Clean up the UAR.
 	li a0, 0
 	ret
 
 4:
-	sd zero, THOR_EXECUTOR_UAR(t1) # Clean up the UAR.
+	sd zero, THOR_EXECUTOR_CONTEXT_UAR(t1) # Clean up the UAR.
 	li a0, 1
 	ret
 
@@ -68,8 +68,8 @@ doCopyFromUser:
 .p2align 2
 doCopyToUser:
 	la t0, 1b
-	ld t1, THOR_TP_EXECUTOR(tp)
-	sd t0, THOR_EXECUTOR_UAR(t1) # Setup the UAR.
+	ld t1, THOR_TP_EXECUTOR_CONTEXT(tp)
+	sd t0, THOR_EXECUTOR_CONTEXT_UAR(t1) # Setup the UAR.
 
 2:
 	# TODO: It would be easy to improve this to not do a byte-wise copy.
@@ -82,12 +82,12 @@ doCopyToUser:
 	j 2b
 
 3:
-	sd zero, THOR_EXECUTOR_UAR(t1) # Clean up the UAR.
+	sd zero, THOR_EXECUTOR_CONTEXT_UAR(t1) # Clean up the UAR.
 	li a0, 0
 	ret
 
 4:
-	sd zero, THOR_EXECUTOR_UAR(t1) # Clean up the UAR.
+	sd zero, THOR_EXECUTOR_CONTEXT_UAR(t1) # Clean up the UAR.
 	li a0, 1
 	ret
 

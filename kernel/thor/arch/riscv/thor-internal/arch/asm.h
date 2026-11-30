@@ -14,4 +14,5 @@
 #define THOR_TP_HSCRATCH_SP 0x38
 #define THOR_TP_EXECUTOR_CONTEXT 0x40
 
-#define THOR_EXECUTOR_UAR 0x10
+// ExecutorContext (= AssemblyExecutorContext) offsets.
+#define THOR_EXECUTOR_CONTEXT_UAR 0x0

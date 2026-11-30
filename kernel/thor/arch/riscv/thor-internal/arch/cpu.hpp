@@ -224,19 +224,9 @@ public:
 
 	void *fpRegisters() { return _pointer + fsOffset(); }
 
-	UserAccessRegion *currentUar() { return _uar; }
-
 private:
-	// Private function only used for the static_assert check.
-	//
-	// We can't put the static_assert outside because the members are private
-	// and we can't put it at the end of the struct body because the type
-	// is incomplete at that point.
-	static void staticChecks() { static_assert(offsetof(Executor, _uar) == THOR_EXECUTOR_UAR); }
-
 	char *_pointer{nullptr};
 	void *_exceptionStack{nullptr};
-	UserAccessRegion *_uar{nullptr};
 };
 
 // Determine whether this address belongs to the higher half.
