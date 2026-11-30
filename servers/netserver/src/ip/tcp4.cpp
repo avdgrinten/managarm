@@ -778,7 +778,9 @@ private:
 		uint32_t sequence;
 	};
 
-	async::result<void> handleIncomingConnection(PendingConnection c);
+	smarter::shared_ptr<Tcp4Socket> acceptIncomingConnection(PendingConnection c);
+
+	async::result<void> handleIncomingConnection(smarter::shared_ptr<Tcp4Socket> sock);
 
 	// All segments of a connection must carry the same source address, even if the route's
 	// preferred source changes (e.g., when DHCP adds a second address to the link).
@@ -1058,7 +1060,7 @@ async::result<void> Tcp4Socket::runEmitter_(smarter::shared_ptr<Tcp4Socket>) {
 	emitterActive_ = false;
 }
 
-async::result<void> Tcp4Socket::handleIncomingConnection(PendingConnection c) {
+smarter::shared_ptr<Tcp4Socket> Tcp4Socket::acceptIncomingConnection(PendingConnection c) {
 	auto sock = Tcp4Socket::makeSocket(this->parent_, 0);
 
 	sock->remoteEp_.ipAddress = c.remoteIp;
@@ -1071,7 +1073,7 @@ async::result<void> Tcp4Socket::handleIncomingConnection(PendingConnection c) {
 
 	if(!this->parent_->tryBind(sock, false, ep)) {
 		std::println("netserver: No source port in accept");
-		co_return;
+		return nullptr;
 	}
 
 	// Obtain a new random sequence number.
@@ -1083,7 +1085,10 @@ async::result<void> Tcp4Socket::handleIncomingConnection(PendingConnection c) {
 	sock->connectState_ = ConnectState::sendSynAck;
 	sock->remoteAckedSn_ = c.sequence + 1;
 	sock->remoteKnownSn_ = c.sequence + 1;
+	return sock;
+}
 
+async::result<void> Tcp4Socket::handleIncomingConnection(smarter::shared_ptr<Tcp4Socket> sock) {
 	// TODO: Tear down the half-open connection.
 	if(auto sent = co_await sock->emitSegment_(); !sent)
 		co_return;
@@ -1119,12 +1124,15 @@ void Tcp4Socket::handleInPacket_(TcpPacket packet) {
 				}
 			}
 
-			async::detach(handleIncomingConnection({
+			// Bind the child synchronously so that a retransmitted SYN reaches it, not us.
+			auto sock = acceptIncomingConnection({
 				.localIp = localIp,
 				.remoteIp = ip,
 				.remotePort = port,
 				.sequence = packet.header.seqNumber.load()
-			}));
+			});
+			if(sock)
+				async::detach(handleIncomingConnection(std::move(sock)));
 		}else {
 			std::cout << "netserver: Rejecting packet on listening socket"
 					<< std::endl;
