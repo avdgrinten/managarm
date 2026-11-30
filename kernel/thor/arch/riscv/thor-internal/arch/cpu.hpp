@@ -157,8 +157,14 @@ struct UserContext {
 	// Migrates this UserContext to a different CPU.
 	void migrate(CpuData *cpuData);
 
+	// 32 FP registers (32 * 8 bytes) + FCSR (8 bytes).
+	// TODO: This hardcodes the size of the FP state (RISC-V allows 32/64/128 bit).
+	constexpr static size_t fpStateSize = 32 * sizeof(uint64_t) + sizeof(uint64_t);
+
 	// TODO: This should be private.
 	UniqueKernelStack kernelStack;
+	// f0-f31 and fcsr (in this order). U-mode FP state exists once per thread.
+	alignas(8) char fpState[fpStateSize]{};
 };
 
 struct FiberContext {
@@ -180,9 +186,7 @@ struct Executor;
 [[noreturn]] void restoreExecutor(Executor *executor);
 
 struct Executor {
-	// 32 FP registers (32 * 8 bytes) + FCSR (8 bytes).
-	// TODO: This hardcodes the size of the FP state (RISC-V allows 32/64/128 bit).
-	constexpr static size_t fpStateSize = 32 * sizeof(uint64_t) + sizeof(uint64_t);
+	constexpr static size_t fpStateSize = UserContext::fpStateSize;
 
 	friend void saveExecutor(Executor *executor, FaultImageAccessor accessor);
 	friend void saveExecutor(Executor *executor, IrqImageAccessor accessor);
@@ -190,9 +194,7 @@ struct Executor {
 	friend void saveCurrentSimdState(Executor *executor);
 	friend void restoreExecutor(Executor *executor);
 
-	static size_t determineSize() { return sizeof(Frame) + fpStateSize; }
-	// Offset (relative to _pointer) of f0-f31 and fcsr (in this order).
-	static size_t fsOffset() { return sizeof(Frame); }
+	static size_t determineSize() { return sizeof(Frame); }
 
 private:
 	explicit Executor(UserContext *context);
@@ -222,11 +224,16 @@ public:
 
 	void *getExceptionStack() { return _exceptionStack; }
 
-	void *fpRegisters() { return _pointer + fsOffset(); }
+	// FP state of the thread that this executor belongs to; fibers do not have FP state.
+	void *fpRegisters() {
+		assert(_userContext);
+		return _userContext->fpState;
+	}
 
 private:
 	char *_pointer{nullptr};
 	void *_exceptionStack{nullptr};
+	UserContext *_userContext{nullptr};
 };
 
 // Determine whether this address belongs to the higher half.

@@ -8,7 +8,6 @@ namespace thor {
 
 struct IseqContext;
 struct UserAccessRegion;
-struct Executor;
 struct ExecutorContext;
 
 // Note: This struct is accessed from assembly.
@@ -16,24 +15,22 @@ struct ExecutorContext;
 struct AssemblyCpuData {
 	AssemblyCpuData *selfPointer;
 	uint64_t currentDomain;
-	Executor *activeExecutor{nullptr};
+	ExecutorContext *executorContext{nullptr};
 	void *exceptionStackPtr;
 	void *irqStackPtr;
 	uint64_t scratchSp;
 	IseqContext *iseqPtr;
 	uint64_t hscratchSp;
-	ExecutorContext *executorContext{nullptr};
 };
 
 static_assert(offsetof(AssemblyCpuData, selfPointer) == THOR_TP_SELF);
 static_assert(offsetof(AssemblyCpuData, currentDomain) == THOR_TP_DOMAIN);
-static_assert(offsetof(AssemblyCpuData, activeExecutor) == THOR_TP_EXECUTOR);
+static_assert(offsetof(AssemblyCpuData, executorContext) == THOR_TP_EXECUTOR_CONTEXT);
 static_assert(offsetof(AssemblyCpuData, exceptionStackPtr) == THOR_TP_EXCEPTION_STACK);
 static_assert(offsetof(AssemblyCpuData, irqStackPtr) == THOR_TP_IRQ_STACK);
 static_assert(offsetof(AssemblyCpuData, scratchSp) == THOR_TP_SCRATCH_SP);
 static_assert(offsetof(AssemblyCpuData, hscratchSp) == THOR_TP_HSCRATCH_SP);
 static_assert(offsetof(AssemblyCpuData, iseqPtr) == THOR_TP_ISEQ_PTR);
-static_assert(offsetof(AssemblyCpuData, executorContext) == THOR_TP_EXECUTOR_CONTEXT);
 
 // Always inline as this might be called from code that disables coverage
 [[gnu::always_inline]] inline void writeToTp(AssemblyCpuData *context) {
@@ -54,7 +51,7 @@ struct PlatformCpuData : public AssemblyCpuData {
 
 	// Actual value of the FS field in sstatus before it was cleared in the kernel.
 	// Zero (= extOff) indicates that the current register state cannot be relied upon
-	// (i.e., it has been saved to the executor or it is in control of U-mode).
+	// (i.e., it has been saved to the UserContext or it is in control of U-mode).
 	uint8_t stashedFs{0};
 
 	std::atomic<uint64_t> pendingIpis;
