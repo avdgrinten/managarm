@@ -77,7 +77,7 @@ struct GicV3 : public Gic {
 	CpuIrq getIrq();
 	void eoi(uint32_t cpuId, uint32_t id);
 
-	smarter::shared_ptr<Pin> setupIrq(uint32_t irq, TriggerMode trigger) override;
+	std::expected<smarter::shared_ptr<Pin>, Error> setupIrq(uint32_t irq, TriggerMode trigger) override;
 	smarter::shared_ptr<Pin> getPin(uint32_t irq) override;
 	uint32_t irqCount() override;
 

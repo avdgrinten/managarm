@@ -651,10 +651,11 @@ smarter::shared_ptr<MsiPin> allocateApicMsi(frg::string<KernelAlloc> name) {
 	// Create an IRQ pin for the MSI.
 	auto pin = createIrqPin<ApicMsiPin>(std::move(name), irqSlotVectorBase + slotIndex,
 			getCpuData(cpu)->localApicId);
-	pin->configure(IrqConfiguration{
+	[[maybe_unused]] auto configured = pin->configure(IrqConfiguration{
 		.trigger = TriggerMode::edge,
 		.polarity = Polarity::high
 	});
+	assert(configured);
 
 	infoLogger() << "thor: Allocating IRQ slot " << slotIndex << " on CPU #" << cpu
 			<< " to " << pin->name() << frg::endlog;

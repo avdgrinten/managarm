@@ -185,7 +185,7 @@ public:
 		return _hash;
 	}
 
-	void configure(IrqConfiguration cfg);
+	std::expected<void, Error> configure(IrqConfiguration cfg);
 
 	// This function is called from handleIrq().
 	void raise();

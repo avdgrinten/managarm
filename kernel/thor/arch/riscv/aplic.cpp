@@ -355,7 +355,8 @@ struct Aplic : dt::IrqController {
 		}
 
 		auto pin = getIrq(idx);
-		pin->configure(cfg);
+		if (!pin->configure(cfg))
+			panicLogger() << "Failed to configure APLIC interrupt " << idx << frg::endlog;
 		return pin;
 	}
 

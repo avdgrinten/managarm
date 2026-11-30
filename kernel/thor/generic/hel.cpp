@@ -4344,7 +4344,8 @@ HelError helConfigureIrq(HelHandle pinHandle, uint32_t trigger, uint32_t polarit
 	if(!pinOutcome)
 		return translateError(pinOutcome.error());
 
-	(*pinOutcome)->configure(IrqConfiguration{triggerMode, irqPolarity});
+	if(auto e = (*pinOutcome)->configure(IrqConfiguration{triggerMode, irqPolarity}); !e)
+		return translateError(e.error());
 
 	return kHelErrNone;
 }

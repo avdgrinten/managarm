@@ -120,7 +120,8 @@ struct Plic : dt::IrqController {
 
 		auto pin = getIrq(idx);
 		// PLIC does not care about trigger mode / polarity.
-		pin->configure({TriggerMode::null, Polarity::null});
+		if (!pin->configure({TriggerMode::null, Polarity::null}))
+			panicLogger() << "Failed to configure PLIC interrupt " << idx << frg::endlog;
 		return pin;
 	}
 

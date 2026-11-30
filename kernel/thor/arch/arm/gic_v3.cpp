@@ -543,12 +543,13 @@ void GicV3::eoi(uint32_t, uint32_t id) {
 	asm volatile("msr icc_dir_el1, %0" : : "r"(uint64_t {id}));
 }
 
-smarter::shared_ptr<Gic::Pin> GicV3::setupIrq(uint32_t irq, TriggerMode trigger) {
+std::expected<smarter::shared_ptr<Gic::Pin>, Error> GicV3::setupIrq(uint32_t irq, TriggerMode trigger) {
 	auto pin = getPin(irq);
 	if (!pin)
-		return nullptr;
+		return std::unexpected{Error::outOfBounds};
 
-	pin->configure({trigger, Polarity::null});
+	if (auto e = pin->configure({trigger, Polarity::null}); !e)
+		return std::unexpected{e.error()};
 
 	return pin;
 }
