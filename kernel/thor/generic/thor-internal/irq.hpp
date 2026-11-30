@@ -185,7 +185,7 @@ public:
 		return _hash;
 	}
 
-	void configure(IrqConfiguration cfg);
+	std::expected<void, Error> configure(IrqConfiguration cfg);
 
 	// This function is called from handleIrq().
 	void raise();
@@ -208,7 +208,7 @@ public:
 	virtual MsiPin *asMsiPin() { return nullptr; }
 
 protected:
-	virtual IrqStrategy program(TriggerMode mode, Polarity polarity) = 0;
+	virtual std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) = 0;
 
 	virtual void mask() = 0;
 	virtual void unmask() = 0;

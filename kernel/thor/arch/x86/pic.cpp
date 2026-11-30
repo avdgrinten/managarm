@@ -611,8 +611,9 @@ namespace {
 		ApicMsiPin(frg::string<KernelAlloc> name, unsigned int vector, uint32_t apicId)
 		: MsiPin{std::move(name)}, vector_{vector}, apicId_{apicId} { }
 
-		IrqStrategy program(TriggerMode mode, Polarity) override {
-			assert(mode == TriggerMode::edge);
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity) override {
+			if(mode != TriggerMode::edge)
+				return std::unexpected{Error::illegalArgs};
 			return irq_strategy::endOfInterrupt;
 		}
 
@@ -651,10 +652,11 @@ smarter::shared_ptr<MsiPin> allocateApicMsi(frg::string<KernelAlloc> name) {
 	// Create an IRQ pin for the MSI.
 	auto pin = createIrqPin<ApicMsiPin>(std::move(name), irqSlotVectorBase + slotIndex,
 			getCpuData(cpu)->localApicId);
-	pin->configure(IrqConfiguration{
+	[[maybe_unused]] auto configured = pin->configure(IrqConfiguration{
 		.trigger = TriggerMode::edge,
 		.polarity = Polarity::high
 	});
+	assert(configured);
 
 	infoLogger() << "thor: Allocating IRQ slot " << slotIndex << " on CPU #" << cpu
 			<< " to " << pin->name() << frg::endlog;
@@ -702,7 +704,7 @@ namespace {
 			Pin(IoApic *chip, unsigned int index);
 
 			void dumpHardwareState() override;
-			IrqStrategy program(TriggerMode mode, Polarity polarity) override;
+			std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override;
 			void mask() override;
 			void unmask() override;
 			void endOfInterrupt() override;
@@ -785,7 +787,10 @@ namespace {
 				<< frg::endlog;
 	}
 
-	IrqStrategy IoApic::Pin::program(TriggerMode mode, Polarity polarity) {
+	std::expected<IrqStrategy, Error> IoApic::Pin::program(TriggerMode mode, Polarity polarity) {
+		if(mode == TriggerMode::null || polarity == Polarity::null)
+			return std::unexpected{Error::illegalArgs};
+
 		IrqStrategy strategy;
 		{
 			auto irqLock = frg::guard(&irqMutex());

@@ -149,12 +149,14 @@ auto GicDistributorV2::getPin(uint32_t irq) -> smarter::shared_ptr<Pin> {
 	return irqPins_[irq];
 }
 
-auto GicDistributorV2::setupIrq(uint32_t irq, TriggerMode trigger) -> smarter::shared_ptr<Pin> {
+auto GicDistributorV2::setupIrq(uint32_t irq, TriggerMode trigger)
+		-> std::expected<smarter::shared_ptr<Pin>, Error> {
 	auto pin = getPin(irq);
 	if (!pin)
-		return nullptr;
+		return std::unexpected{Error::outOfBounds};
 
-	pin->configure({trigger, Polarity::null});
+	if (auto e = pin->configure({trigger, Polarity::null}); !e)
+		return std::unexpected{e.error()};
 
 	return pin;
 }
@@ -163,9 +165,9 @@ uint32_t GicDistributorV2::irqCount() const {
 	return irqPins_.size();
 }
 
-IrqStrategy GicDistributorV2::Pin::program(TriggerMode mode, Polarity) {
-	bool success = setMode(mode);
-	assert(success);
+std::expected<IrqStrategy, Error> GicDistributorV2::Pin::program(TriggerMode mode, Polarity) {
+	if (!setMode(mode))
+		return std::unexpected{Error::illegalArgs};
 
 	if (irq_ >= 32)
 		setAffinity_(getCpuData()->gicCpuInterfaceV2->interfaceNumber());
@@ -492,7 +494,7 @@ void GicV2::eoi(uint32_t cpuId, uint32_t id) {
 	getCpuData()->gicCpuInterfaceV2->eoi(cpuId, id);
 }
 
-smarter::shared_ptr<Gic::Pin> GicV2::setupIrq(uint32_t irq, TriggerMode trigger) {
+std::expected<smarter::shared_ptr<Gic::Pin>, Error> GicV2::setupIrq(uint32_t irq, TriggerMode trigger) {
 	return dist->setupIrq(irq, trigger);
 }
 

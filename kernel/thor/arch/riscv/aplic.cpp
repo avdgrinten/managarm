@@ -188,7 +188,10 @@ struct Aplic : dt::IrqController {
 		Irq(const Irq &) = delete;
 		Irq &operator=(const Irq &) = delete;
 
-		IrqStrategy program(TriggerMode trigger, Polarity polarity) override {
+		std::expected<IrqStrategy, Error> program(TriggerMode trigger, Polarity polarity) override {
+			if (trigger == TriggerMode::null || polarity == Polarity::null)
+				return std::unexpected{Error::illegalArgs};
+
 			uint32_t mode; // Source mode as defined by the APLIC spec.
 			IrqStrategy strategy;
 			if (trigger == TriggerMode::edge) {
@@ -214,9 +217,12 @@ struct Aplic : dt::IrqController {
 			infoLogger() << "Programming APLIC source " << name() << " to source mode " << mode
 			             << frg::endlog;
 			aplic_->space_.store(aplicSourcecfgRegister(idx_), mode);
-			if (aplic_->space_.load(aplicSourcecfgRegister(idx_)) != mode)
-				panicLogger() << "APLIC source " << name() << " does not support source mode "
-				              << mode << frg::endlog;
+			if (aplic_->space_.load(aplicSourcecfgRegister(idx_)) != mode) {
+				warningLogger() << "APLIC source " << name() << " does not support source mode "
+				                << mode << frg::endlog;
+				aplic_->space_.store(aplicSourcecfgRegister(idx_), 0);
+				return std::unexpected{Error::noHardwareSupport};
+			}
 
 			if (aplic_->imsic_) {
 				auto *ctx = aplic_->imsic_->bspContext;
@@ -355,7 +361,8 @@ struct Aplic : dt::IrqController {
 		}
 
 		auto pin = getIrq(idx);
-		pin->configure(cfg);
+		if (!pin->configure(cfg))
+			panicLogger() << "Failed to configure APLIC interrupt " << idx << frg::endlog;
 		return pin;
 	}
 

@@ -170,7 +170,7 @@ IrqPin::IrqPin(frg::string<KernelAlloc> name)
 	}(this, enable_detached_coroutine{WorkQueue::criticalQueue().lock()});
 }
 
-void IrqPin::configure(IrqConfiguration desired) {
+std::expected<void, Error> IrqPin::configure(IrqConfiguration desired) {
 	auto irq_lock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 
@@ -178,7 +178,12 @@ void IrqPin::configure(IrqConfiguration desired) {
 		infoLogger() << "thor: Configuring IRQ " << _name
 				<< " to trigger mode: " << static_cast<int>(desired.trigger)
 				<< ", polarity: " << static_cast<int>(desired.polarity) << frg::endlog;
-		_strategy = program(desired.trigger, desired.polarity);
+		auto strategy = program(desired.trigger, desired.polarity);
+		if(!strategy) {
+			warningLogger() << "thor: Failed to program IRQ " << _name << frg::endlog;
+			return std::unexpected{strategy.error()};
+		}
+		_strategy = *strategy;
 		// suppressMaskInService and maskInService are contradictory.
 		assert(!((_strategy & irq_strategy::maskInService)
 				&& (_strategy & irq_strategy::suppressMaskInService)));
@@ -188,9 +193,13 @@ void IrqPin::configure(IrqConfiguration desired) {
 		_inService = false;
 		_dueSinks = 0;
 		_maskState = 0;
-	}else{
-		assert(_activeCfg.compatible(desired));
+	}else if(!_activeCfg.compatible(desired)) {
+		warningLogger() << "thor: Refusing to reconfigure IRQ " << _name
+				<< " to trigger mode: " << static_cast<int>(desired.trigger)
+				<< ", polarity: " << static_cast<int>(desired.polarity) << frg::endlog;
+		return std::unexpected{Error::illegalArgs};
 	}
+	return {};
 }
 
 void IrqPin::raise() {

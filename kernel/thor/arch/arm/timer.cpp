@@ -143,7 +143,9 @@ smarter::shared_ptr<IrqPin> setupAcpiTimerIrq() {
 		        if (!pin)
 			        panicLogger() << "thor: GTDT timer GSI " << acpiTimerIrq.gsi
 			                      << " has no GIC pin" << frg::endlog;
-		        pin->configure(acpiTimerIrq.configuration);
+		        if (!pin->configure(acpiTimerIrq.configuration))
+			        panicLogger() << "thor: Failed to configure GTDT timer GSI "
+			                      << acpiTimerIrq.gsi << frg::endlog;
 		        return pin;
 	        },
 	        [](GicV3 *gic) -> smarter::shared_ptr<IrqPin> {
@@ -151,7 +153,9 @@ smarter::shared_ptr<IrqPin> setupAcpiTimerIrq() {
 		        if (!pin)
 			        panicLogger() << "thor: GTDT timer GSI " << acpiTimerIrq.gsi
 			                      << " has no GIC pin" << frg::endlog;
-		        pin->configure(acpiTimerIrq.configuration);
+		        if (!pin->configure(acpiTimerIrq.configuration))
+			        panicLogger() << "thor: Failed to configure GTDT timer GSI "
+			                      << acpiTimerIrq.gsi << frg::endlog;
 		        return pin;
 	        },
 	        [](auto &&) -> smarter::shared_ptr<IrqPin> {

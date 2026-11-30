@@ -52,7 +52,7 @@ struct Plic : dt::IrqController {
 		Irq(const Irq &) = delete;
 		Irq &operator=(const Irq &) = delete;
 
-		IrqStrategy program(TriggerMode mode, Polarity polarity) override {
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override {
 			unmask();
 			// A claimed source is not re-raised until completed, and masking it while in service
 			// would only drop the completion (ignored for a disabled source); rely on
@@ -120,7 +120,8 @@ struct Plic : dt::IrqController {
 
 		auto pin = getIrq(idx);
 		// PLIC does not care about trigger mode / polarity.
-		pin->configure({TriggerMode::null, Polarity::null});
+		if (!pin->configure({TriggerMode::null, Polarity::null}))
+			panicLogger() << "Failed to configure PLIC interrupt " << idx << frg::endlog;
 		return pin;
 	}
 

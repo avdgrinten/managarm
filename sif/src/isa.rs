@@ -1,10 +1,10 @@
 use std::sync::OnceLock;
 
 use hel::{IrqPolarity, IrqTrigger};
-use managarm::svrctl::hardware_access_handle;
 use uacpi_sys::acpi_madt_interrupt_source_override;
 use zerocopy::FromBytes;
 
+use crate::irq::system_irq;
 use crate::uacpi::table::Table;
 
 /// Number of IRQs of the ISA bus.
@@ -113,17 +113,7 @@ pub fn configure_isa_irqs() {
     println!("sif: Configuring ISA IRQs");
     for irq in PRECONFIGURED_ISA_IRQS {
         let line = resolve_isa_irq(irq);
-        let pin = match hel::access_irq_by_gsi(hardware_access_handle(), line.gsi as u64) {
-            Ok(pin) => pin,
-            Err(err) => {
-                println!(
-                    "sif: Failed to access ISA IRQ {irq} (GSI {}): {err}",
-                    line.gsi
-                );
-                continue;
-            }
-        };
-        if let Err(err) = hel::configure_irq(&pin, Some(line.trigger), Some(line.polarity)) {
+        if let Err(err) = system_irq(line.gsi, line.trigger, line.polarity) {
             println!(
                 "sif: Failed to configure ISA IRQ {irq} (GSI {}): {err}",
                 line.gsi

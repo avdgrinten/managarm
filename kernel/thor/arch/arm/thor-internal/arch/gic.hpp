@@ -23,7 +23,7 @@ struct Gic : dt::IrqController {
 
 		virtual bool setMode(TriggerMode trigger) = 0;
 
-		IrqStrategy program(TriggerMode mode, Polarity polarity) override = 0;
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override = 0;
 
 		void mask() override = 0;
 		void unmask() override = 0;
@@ -31,7 +31,7 @@ struct Gic : dt::IrqController {
 		void endOfInterrupt() override = 0;
 	};
 
-	virtual smarter::shared_ptr<Pin> setupIrq(uint32_t irq, TriggerMode trigger) = 0;
+	virtual std::expected<smarter::shared_ptr<Pin>, Error> setupIrq(uint32_t irq, TriggerMode trigger) = 0;
 	virtual smarter::shared_ptr<Pin> getPin(uint32_t irq) = 0;
 	virtual uint32_t irqCount() = 0;
 
@@ -88,7 +88,9 @@ struct Gic : dt::IrqController {
 		// programs the pin with Polarity::null.
 		(void)polarity;
 		auto pin = setupIrq(irq, trigger);
-		return pin;
+		if (!pin)
+			panicLogger() << "thor: Failed to set up GIC IRQ " << irq << frg::endlog;
+		return std::move(*pin);
 	}
 
 	smarter::shared_ptr<IrqPin> resolveIrqIndex(uint64_t index) override {
