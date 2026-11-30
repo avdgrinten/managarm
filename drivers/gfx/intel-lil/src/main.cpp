@@ -143,6 +143,8 @@ static constexpr protocols::svrctl::ControlOperations controlOps = {
 int main() {
 	std::cout << "gfx/intel-lil: starting Intel (lil) graphics driver" << std::endl;
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	async::detach(protocols::svrctl::serveControl(&controlOps));
 	async::run_forever(helix::currentDispatcher);
 }

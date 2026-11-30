@@ -1378,6 +1378,8 @@ int main() {
 	// (since the buffer size of the controller is quite small).
 	HEL_CHECK(helSetPriority(kHelThisThread, 1));
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeControllers();
 
 	async::run_forever(helix::currentDispatcher);

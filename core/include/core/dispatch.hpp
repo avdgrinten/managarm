@@ -56,7 +56,7 @@ doDispatchDetach_(helix::UniqueDescriptor conversation, Message message,
 
 // Helper function for the DetachHandlers overload of dispatchRequest().
 template <typename Message, typename Visitor, typename ...Args>
-DispatchError
+async::result<DispatchError>
 doDispatchDetach(helix_ng::RecvInlineResult &recvHead,
                  helix::UniqueDescriptor conversation,
                  bragi::preamble preamble, Visitor &&visitor, Args &&...args) {
@@ -64,11 +64,17 @@ doDispatchDetach(helix_ng::RecvInlineResult &recvHead,
 	auto maybeMessage = bragi::parse_head_only<Message>(recvHead);
 	recvHead.reset();
 	if (!maybeMessage)
-		return DispatchError::malformedMessage;
+		co_return DispatchError::malformedMessage;
+	if constexpr (requires { visitor.admit(*maybeMessage, helix::BorrowedDescriptor{conversation}, preamble); }) {
+		auto admitted = co_await visitor.admit(*maybeMessage, helix::BorrowedDescriptor{conversation},
+				preamble);
+		if (!admitted)
+			co_return admitted.error();
+	}
 	doDispatchDetach_<Message>(std::move(conversation), std::move(*maybeMessage),
 	                           preamble, std::forward<Visitor>(visitor),
 	                           std::forward<Args>(args)...);
-	return DispatchError::none;
+	co_return DispatchError::none;
 }
 
 //! Receive and dispatch the incoming message to the provided handler.
@@ -143,6 +149,11 @@ dispatchRequest(helix::BorrowedLane lane, Visitor &&visitor, Args &&...args) {
 //! Ownership of the accepted conversation lane is transferred to the detached
 //! handler. The visitor and extra arguments must be move-constructible.
 //!
+//! If the visitor has an admit(Message &, helix::BorrowedDescriptor, bragi::preamble)
+//! member that returns an awaitable std::expected<void, DispatchError>, it is awaited
+//! before the handler is detached, i.e., before the next request is accepted.
+//! The handler then runs on the (moved) visitor that admit() was called on.
+//!
 //! @param[in] lane
 //! Lane on which to accept.
 //! @param[in] visitor
@@ -180,7 +191,7 @@ dispatchRequest(helix::BorrowedLane lane, DetachHandlers, Visitor visitor, Args 
 	bool found = (
 		(
 			preamble.id() == bragi::message_id<Messages>
-			? (err = doDispatchDetach<Messages>(recvHead, std::move(conversation), preamble,
+			? (err = co_await doDispatchDetach<Messages>(recvHead, std::move(conversation), preamble,
 				std::move(visitor), std::move(args)...), true)
 			: false
 		) || ...

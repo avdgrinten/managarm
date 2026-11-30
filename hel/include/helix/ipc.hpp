@@ -242,6 +242,9 @@ public:
 		return _nextAsyncId++;
 	}
 
+	// Resumes completions in completion queue order and drains the run queue in between;
+	// posix-subsystem relies on this to register cancellation tags before handling superCancel.
+	// TODO: Avoid the need for this guarantee by always cancelling on the same lane.
 	void wait() {
 		assert(_onOwnerThread());
 

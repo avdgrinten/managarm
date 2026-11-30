@@ -83,6 +83,8 @@ async::detached observeControllers() {
 int main() {
 	std::cout << "block/ahci: Starting driver\n";
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeControllers();
 	// This driver is not thread-safe yet; run the pool single threaded.
 	helix::DispatcherPool::global().setThreadCount(1);

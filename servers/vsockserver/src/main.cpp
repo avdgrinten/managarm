@@ -145,6 +145,8 @@ constexpr protocols::svrctl::ControlOperations controlOps = {
 int main() {
 	std::println("vsock: Starting driver");
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	async::detach(protocols::svrctl::serveControl(&controlOps));
 	// The server is thread-safe, but a single thread suffices for now.
 	helix::DispatcherPool::global().setThreadCount(1);

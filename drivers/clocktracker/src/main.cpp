@@ -158,6 +158,8 @@ async::detached initializeDriver() {
 int main() {
 	std::cout << "drivers/clocktracker: Starting driver" << std::endl;
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	{
 		initializeDriver();
 	}
