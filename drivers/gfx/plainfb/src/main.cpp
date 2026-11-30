@@ -411,6 +411,8 @@ async::detached observeControllers() {
 int main() {
 	std::cout << "gfx/plainfb: Starting driver" << std::endl;
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeControllers();
 	async::run_forever(helix::currentDispatcher);
 }

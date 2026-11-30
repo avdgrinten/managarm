@@ -482,6 +482,8 @@ async::detached observeControllers() {
 int main() {
 	printf("gfx/bochs: Starting driver\n");
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeControllers();
 	async::run_forever(helix::currentDispatcher);
 }

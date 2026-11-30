@@ -77,6 +77,8 @@ int main() {
 
 //	HEL_CHECK(helSetPriority(kHelThisThread, 3));
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeDevices();
 	helix::DispatcherPool::global().blockOn(
 			async::suspend_indefinitely(async::cancellation_token{}));

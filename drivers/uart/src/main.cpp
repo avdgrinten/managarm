@@ -419,6 +419,8 @@ int main() {
 			| line_control::parityBits(Parity::none)
 			| line_control::dlab(false));
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	handleIrqs();
 	runTerminal();
 	async::run_forever(helix::currentDispatcher);

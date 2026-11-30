@@ -950,6 +950,8 @@ int main() {
 
 	handlers.push_back(new handler::multitouch::MultitouchHandler);
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeDevices();
 	async::run_forever(helix::currentDispatcher);
 }

@@ -1193,6 +1193,8 @@ int main() {
 
 //	HEL_CHECK(helSetPriority(kHelThisThread, 2));
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeControllers();
 	async::run_forever(helix::currentDispatcher);
 }

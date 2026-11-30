@@ -530,6 +530,8 @@ int main() {
 	if(peekauxval(AT_XPIPE, &xpipe))
 		throw std::runtime_error("No AT_XPIPE specified");
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	serve(helix::UniqueLane(xpipe));
 	async::run_forever(helix::currentDispatcher);
 }

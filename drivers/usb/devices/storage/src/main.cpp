@@ -293,6 +293,8 @@ async::detached observeDevices() {
 int main() {
 	std::cout << "block-usb: Starting driver" << std::endl;
 
+	// Create this thread's run queue before starting coroutines on it.
+	helix::Dispatcher::global();
 	observeDevices();
 	// This driver is not thread-safe yet; run the pool single threaded.
 	helix::DispatcherPool::global().setThreadCount(1);
