@@ -52,7 +52,7 @@ struct Plic : dt::IrqController {
 		Irq(const Irq &) = delete;
 		Irq &operator=(const Irq &) = delete;
 
-		IrqStrategy program(TriggerMode mode, Polarity polarity) override {
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override {
 			unmask();
 			// A claimed source is not re-raised until completed, and masking it while in service
 			// would only drop the completion (ignored for a disabled source); rely on

@@ -165,9 +165,9 @@ uint32_t GicDistributorV2::irqCount() const {
 	return irqPins_.size();
 }
 
-IrqStrategy GicDistributorV2::Pin::program(TriggerMode mode, Polarity) {
-	bool success = setMode(mode);
-	assert(success);
+std::expected<IrqStrategy, Error> GicDistributorV2::Pin::program(TriggerMode mode, Polarity) {
+	if (!setMode(mode))
+		return std::unexpected{Error::illegalArgs};
 
 	if (irq_ >= 32)
 		setAffinity_(getCpuData()->gicCpuInterfaceV2->interfaceNumber());

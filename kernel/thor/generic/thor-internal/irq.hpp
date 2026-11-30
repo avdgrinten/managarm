@@ -208,7 +208,7 @@ public:
 	virtual MsiPin *asMsiPin() { return nullptr; }
 
 protected:
-	virtual IrqStrategy program(TriggerMode mode, Polarity polarity) = 0;
+	virtual std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) = 0;
 
 	virtual void mask() = 0;
 	virtual void unmask() = 0;

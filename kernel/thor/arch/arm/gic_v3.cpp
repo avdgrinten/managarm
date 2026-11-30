@@ -202,9 +202,9 @@ bool GicPinV3::setMode(TriggerMode trigger) {
 	return true;
 }
 
-IrqStrategy GicPinV3::program(TriggerMode mode, Polarity) {
-	bool success = setMode(mode);
-	assert(success);
+std::expected<IrqStrategy, Error> GicPinV3::program(TriggerMode mode, Polarity) {
+	if(!setMode(mode))
+		return std::unexpected{Error::illegalArgs};
 
 	if(irq_ >= 32)
 		setAffinity_(getCpuData()->affinity);

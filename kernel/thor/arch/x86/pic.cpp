@@ -611,8 +611,9 @@ namespace {
 		ApicMsiPin(frg::string<KernelAlloc> name, unsigned int vector, uint32_t apicId)
 		: MsiPin{std::move(name)}, vector_{vector}, apicId_{apicId} { }
 
-		IrqStrategy program(TriggerMode mode, Polarity) override {
-			assert(mode == TriggerMode::edge);
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity) override {
+			if(mode != TriggerMode::edge)
+				return std::unexpected{Error::illegalArgs};
 			return irq_strategy::endOfInterrupt;
 		}
 
@@ -703,7 +704,7 @@ namespace {
 			Pin(IoApic *chip, unsigned int index);
 
 			void dumpHardwareState() override;
-			IrqStrategy program(TriggerMode mode, Polarity polarity) override;
+			std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override;
 			void mask() override;
 			void unmask() override;
 			void endOfInterrupt() override;
@@ -786,7 +787,10 @@ namespace {
 				<< frg::endlog;
 	}
 
-	IrqStrategy IoApic::Pin::program(TriggerMode mode, Polarity polarity) {
+	std::expected<IrqStrategy, Error> IoApic::Pin::program(TriggerMode mode, Polarity polarity) {
+		if(mode == TriggerMode::null || polarity == Polarity::null)
+			return std::unexpected{Error::illegalArgs};
+
 		IrqStrategy strategy;
 		{
 			auto irqLock = frg::guard(&irqMutex());

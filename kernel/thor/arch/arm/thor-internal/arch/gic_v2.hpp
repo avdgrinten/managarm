@@ -30,7 +30,7 @@ struct GicDistributorV2 {
 		Pin(GicDistributorV2 *parent, uint32_t irq)
 		: Gic::Pin{parent->buildPinName(irq)}, parent_{parent}, irq_{irq} {}
 
-		IrqStrategy program(TriggerMode mode, Polarity polarity) override;
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override;
 		void mask() override;
 		void unmask() override;
 		void endOfInterrupt() override;

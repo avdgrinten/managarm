@@ -23,7 +23,7 @@ struct Gic : dt::IrqController {
 
 		virtual bool setMode(TriggerMode trigger) = 0;
 
-		IrqStrategy program(TriggerMode mode, Polarity polarity) override = 0;
+		std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override = 0;
 
 		void mask() override = 0;
 		void unmask() override = 0;

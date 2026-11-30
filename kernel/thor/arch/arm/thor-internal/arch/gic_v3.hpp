@@ -49,7 +49,7 @@ struct GicPinV3 : public Gic::Pin {
 
 	bool setMode(TriggerMode trigger) override;
 
-	IrqStrategy program(TriggerMode mode, Polarity polarity) override;
+	std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override;
 
 	void mask() override;
 	void unmask() override;

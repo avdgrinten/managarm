@@ -178,7 +178,12 @@ std::expected<void, Error> IrqPin::configure(IrqConfiguration desired) {
 		infoLogger() << "thor: Configuring IRQ " << _name
 				<< " to trigger mode: " << static_cast<int>(desired.trigger)
 				<< ", polarity: " << static_cast<int>(desired.polarity) << frg::endlog;
-		_strategy = program(desired.trigger, desired.polarity);
+		auto strategy = program(desired.trigger, desired.polarity);
+		if(!strategy) {
+			warningLogger() << "thor: Failed to program IRQ " << _name << frg::endlog;
+			return std::unexpected{strategy.error()};
+		}
+		_strategy = *strategy;
 		// suppressMaskInService and maskInService are contradictory.
 		assert(!((_strategy & irq_strategy::maskInService)
 				&& (_strategy & irq_strategy::suppressMaskInService)));
