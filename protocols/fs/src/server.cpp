@@ -3,6 +3,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <concepts>
 #include <iostream>
 #include <memory>
 #include <print>
@@ -60,6 +61,48 @@ struct HandleFileRequest {
 	uint64_t id = 0;
 	timespec requestTimestamp = {};
 	std::shared_ptr<CancelEventRegistry> cancellationEvents;
+	// Set by admit().
+	helix_ng::Credentials creds;
+	CancelEventRegistry::CancelEventGuard cancelEvent;
+
+	// admit() runs before the next request on the lane is accepted. Registering and cancelling
+	// tags here guarantees that a CancelOperation sees the tag of every request before it.
+	template <typename Message>
+	requires std::same_as<Message, managarm::fs::ReadRequest>
+			|| std::same_as<Message, managarm::fs::FilePollRequest>
+	async::result<std::expected<void, DispatchError>>
+	admit(Message &req, helix::BorrowedDescriptor conversation, bragi::preamble preamble) {
+		id = preamble.id();
+		logBragiRequest(req);
+
+		auto [extract_creds] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::extractCredentials()
+		);
+		HEL_CHECK(extract_creds.error());
+
+		creds = extract_creds.credentials();
+		cancelEvent = cancellationEvents->event(creds, req.cancellation_id());
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>>
+	admit(managarm::fs::CancelOperation &req, helix::BorrowedDescriptor conversation,
+			bragi::preamble preamble) {
+		id = preamble.id();
+		logBragiRequest(req);
+
+		auto cancellationId = req.cancellation_id();
+
+		auto [extract_creds] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::extractCredentials()
+		);
+		HEL_CHECK(extract_creds.error());
+
+		cancellationEvents->cancel(extract_creds.credentials(), cancellationId);
+		co_return {};
+	}
 
 	template <typename T>
 	void logBragiRequest(T &req) {
@@ -1077,37 +1120,17 @@ struct HandleFileRequest {
 	}
 
 	async::result<std::expected<void, DispatchError>>
-	operator()(managarm::fs::CancelOperation &&req, helix::BorrowedDescriptor conversation,
-			bragi::preamble preamble, smarter::shared_ptr<void>,
+	operator()(managarm::fs::CancelOperation &&, helix::BorrowedDescriptor,
+			bragi::preamble, smarter::shared_ptr<void>,
 			const FileOperations *) {
-		id = preamble.id();
-		logBragiRequest(req);
-
-		auto cancellationId = req.cancellation_id();
-
-		auto [extract_creds] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::extractCredentials()
-		);
-		HEL_CHECK(extract_creds.error());
-
-		cancellationEvents->cancel(extract_creds.credentials(), cancellationId);
+		// Handled entirely by admit().
 		co_return {};
 	}
 
 	async::result<std::expected<void, DispatchError>>
 	operator()(managarm::fs::FilePollRequest &&req, helix::BorrowedDescriptor conversation,
-			bragi::preamble preamble, smarter::shared_ptr<void> file,
+			bragi::preamble, smarter::shared_ptr<void> file,
 			const FileOperations *file_ops) {
-		id = preamble.id();
-		logBragiRequest(req);
-
-		auto [extract_creds] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::extractCredentials()
-		);
-		HEL_CHECK(extract_creds.error());
-
 		if(!file_ops->pollWait) {
 			managarm::fs::SvrResponse resp;
 			resp.set_error(managarm::fs::Errors::ILLEGAL_OPERATION_TARGET);
@@ -1122,13 +1145,8 @@ struct HandleFileRequest {
 			co_return {};
 		}
 
-		frg::expected<Error, PollWaitResult> resultOrError = Error::internalError;
-
-		{
-			auto cancelEvent = cancellationEvents->event(extract_creds.credentials(), req.cancellation_id());
-			resultOrError = co_await file_ops->pollWait(file.get(),
-				req.sequence(), req.event_mask(), cancelEvent);
-		}
+		auto resultOrError = co_await file_ops->pollWait(file.get(),
+			req.sequence(), req.event_mask(), cancelEvent);
 
 		if(!resultOrError) {
 			managarm::fs::SvrResponse resp;
@@ -1217,17 +1235,8 @@ struct HandleFileRequest {
 
 	async::result<std::expected<void, DispatchError>>
 	operator()(managarm::fs::ReadRequest &&req, helix::BorrowedDescriptor conversation,
-			bragi::preamble preamble, smarter::shared_ptr<void> file,
+			bragi::preamble, smarter::shared_ptr<void> file,
 			const FileOperations *file_ops) {
-		id = preamble.id();
-		logBragiRequest(req);
-
-		auto [extract_creds] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::extractCredentials()
-		);
-		HEL_CHECK(extract_creds.error());
-
 		if(!file_ops->read) {
 			managarm::fs::SvrResponse resp;
 			resp.set_error(managarm::fs::Errors::ILLEGAL_OPERATION_TARGET);
@@ -1244,18 +1253,13 @@ struct HandleFileRequest {
 
 		std::string data;
 		data.resize(req.size());
-		ReadResult res = std::unexpected{Error::internalError};
-
-		{
-			auto cancelEvent = cancellationEvents->event(extract_creds.credentials(), req.cancellation_id());
-			res = co_await file_ops->read(
-				file.get(),
-				extract_creds.credentials(),
-				data.data(),
-				req.size(),
-				cancelEvent
-			);
-		}
+		auto res = co_await file_ops->read(
+			file.get(),
+			creds,
+			data.data(),
+			req.size(),
+			cancelEvent
+		);
 
 		managarm::fs::SvrResponse resp;
 		size_t size = 0;
