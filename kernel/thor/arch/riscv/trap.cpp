@@ -78,7 +78,8 @@ Word codeToPageFaultFlags(uint64_t code) {
 }
 
 // Modifies frame->sstatus. Must be called *before* sstatus is restored.
-void restoreStaleExtendedState(Executor *executor, Frame *frame) {
+// userContext may be null if the frame does not return to U-mode.
+void restoreStaleExtendedState(UserContext *userContext, Frame *frame) {
 	auto cpuData = getCpuData();
 
 	// Load floating point state.
@@ -91,7 +92,8 @@ void restoreStaleExtendedState(Executor *executor, Frame *frame) {
 			    riscv::sstatus::extDirty << riscv::sstatus::fsShift
 			);
 
-			auto fs = reinterpret_cast<uint64_t *>(executor->fpRegisters());
+			assert(userContext);
+			auto fs = reinterpret_cast<uint64_t *>(userContext->fpState);
 			riscv::writeCsr<riscv::Csr::fcsr>(fs[32]);
 			restoreFpRegisters(fs);
 
@@ -413,7 +415,10 @@ extern "C" void thorHandleException(Frame *frame) {
 		frame->tp() = reinterpret_cast<uintptr_t>(cpuData);
 
 	// Now perform the trap exit.
-	restoreStaleExtendedState(cpuData->activeExecutor, frame);
+	UserContext *userContext = nullptr;
+	if (frame->umode())
+		userContext = &cpuData->activeThread->getContext();
+	restoreStaleExtendedState(userContext, frame);
 	writeSretCsrs(frame);
 }
 
@@ -422,11 +427,10 @@ void restoreExecutor(Executor *executor) {
 	auto *frame = executor->general();
 
 	// TODO: This should probably be done in some activateExectutor() function.
-	cpuData->activeExecutor = executor;
 	cpuData->exceptionStackPtr = executor->_exceptionStack;
 
 	assert(!cpuData->stashedFs);
-	restoreStaleExtendedState(executor, frame);
+	restoreStaleExtendedState(executor->_userContext, frame);
 
 	iplLeaveContext(executor->general()->iplState);
 

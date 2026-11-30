@@ -16,8 +16,8 @@
 .text
 doCopyFromUser:
 	mov $1b, %rax
-	mov %gs:THOR_GS_EXECUTOR, %r8
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Setup the UAR.
+	mov %gs:THOR_GS_EXECUTOR_CONTEXT, %r8
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Setup the UAR.
 	mov %rdx, %rcx
 
 2:
@@ -26,12 +26,12 @@ doCopyFromUser:
 
 3:
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	ret
 
 4:
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	mov $1, %rax
 	ret
 
@@ -48,8 +48,8 @@ doCopyFromUser:
 .text
 doCopyToUser:
 	mov $1b, %rax
-	mov %gs:THOR_GS_EXECUTOR, %r8
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Setup the UAR.
+	mov %gs:THOR_GS_EXECUTOR_CONTEXT, %r8
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Setup the UAR.
 	mov %rdx, %rcx
 
 2:
@@ -58,12 +58,12 @@ doCopyToUser:
 
 3:
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	ret
 
 4:
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	mov $1, %rax
 	ret
 
@@ -80,8 +80,8 @@ doCopyToUser:
 .text
 doAtomicUserLoad:
 	mov $1b, %rax
-	mov %gs:THOR_GS_EXECUTOR, %r8
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Setup the UAR.
+	mov %gs:THOR_GS_EXECUTOR_CONTEXT, %r8
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Setup the UAR.
 
 2:
 	mov (%rsi), %r11
@@ -89,12 +89,12 @@ doAtomicUserLoad:
 3:
 	mov %r11, (%rdi)
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	ret
 
 4:
 	xor %rax, %rax
-	mov %rax, THOR_EXECUTOR_UAR(%r8) # Clean up the UAR.
+	mov %rax, THOR_EXECUTOR_CONTEXT_UAR(%r8) # Clean up the UAR.
 	mov $1, %rax
 	ret
 

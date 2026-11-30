@@ -5,12 +5,14 @@
 
 // TPIDR_EL1 (= AssemblyCpuData) offsets.
 #define THOR_TP_SELF 0x0
-#define THOR_TP_EXECUTOR 0x8
+#define THOR_TP_EXECUTOR_CONTEXT 0x8
 #define THOR_TP_ISEQ_PTR 0x10
 
 // Executor offsets.
 #define THOR_EXECUTOR_IMAGE 0x0
-#define THOR_EXECUTOR_UAR 0x10
+
+// ExecutorContext (= AssemblyExecutorContext) offsets.
+#define THOR_EXECUTOR_CONTEXT_UAR 0x0
 
 // Trap frame offsets.
 #define THOR_FRAME_X0 0x0 // x1-x30 follows

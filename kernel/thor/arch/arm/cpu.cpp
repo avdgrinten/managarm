@@ -36,7 +36,6 @@ FiberContext::FiberContext(UniqueKernelStack stack)
 extern "C" [[ noreturn ]] void _restoreExecutorRegisters(void *pointer, void *el1Stack);
 
 [[noreturn]] void restoreExecutor(Executor *executor) {
-	getCpuData()->activeExecutor = executor;
 	restoreFpSimdRegisters(executor->fp());
 
 	iplLeaveContext(executor->general()->iplState);

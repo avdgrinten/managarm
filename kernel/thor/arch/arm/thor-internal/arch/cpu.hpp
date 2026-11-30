@@ -266,10 +266,6 @@ public:
 		return _exceptionStack;
 	}
 
-	UserAccessRegion *currentUar() {
-		return _uar;
-	}
-
 private:
 	// Private function only used for the static_assert check.
 	//
@@ -278,12 +274,10 @@ private:
 	// is incomplete at that point.
 	static void staticChecks() {
 		static_assert(offsetof(Executor, _pointer) == THOR_EXECUTOR_IMAGE);
-		static_assert(offsetof(Executor, _uar) == THOR_EXECUTOR_UAR);
 	}
 
 	char *_pointer;
 	void *_exceptionStack;
-	UserAccessRegion *_uar{nullptr};
 };
 
 // Determine whether this address belongs to the higher half.

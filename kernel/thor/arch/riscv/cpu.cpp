@@ -67,6 +67,7 @@ Executor::Executor(UserContext *context) {
 	memset(_pointer, 0, size);
 
 	_exceptionStack = context->kernelStack.basePtr();
+	_userContext = context;
 }
 
 Executor::Executor(UserContext *context, void (*launch)()) : Executor{context} {
@@ -145,7 +146,7 @@ void saveCurrentSimdState(Executor *executor) {
 	assert((sstatus & riscv::sstatus::sumBit) == 0);
 
 	if (cpuData->stashedFs == riscv::sstatus::extDirty) {
-		auto fs = reinterpret_cast<uint64_t *>(executor->_pointer + Executor::fsOffset());
+		auto fs = reinterpret_cast<uint64_t *>(executor->fpRegisters());
 		riscv::setCsrBits<riscv::Csr::sstatus>(riscv::sstatus::extDirty << riscv::sstatus::fsShift);
 		fs[32] = riscv::readCsr<riscv::Csr::fcsr>();
 		saveFpRegisters(fs);

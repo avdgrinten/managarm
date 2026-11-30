@@ -5,7 +5,7 @@
 
 namespace thor {
 
-struct Executor;
+struct ExecutorContext;
 struct IseqContext;
 struct UserAccessRegion;
 
@@ -13,14 +13,14 @@ struct UserAccessRegion;
 // Do not change the field offsets!
 struct AssemblyCpuData {
 	AssemblyCpuData *selfPointer;
-	Executor *activeExecutor{nullptr};
+	ExecutorContext *executorContext{nullptr};
 	// TODO: This is unused for now but required to be in PlatformCpuData by generic code.
 	// 		 We need to make use of this once we use NMIs on ARM.
 	IseqContext *iseqPtr{nullptr};
 };
 
 static_assert(offsetof(AssemblyCpuData, selfPointer) == THOR_TP_SELF);
-static_assert(offsetof(AssemblyCpuData, activeExecutor) == THOR_TP_EXECUTOR);
+static_assert(offsetof(AssemblyCpuData, executorContext) == THOR_TP_EXECUTOR_CONTEXT);
 static_assert(offsetof(AssemblyCpuData, iseqPtr) == THOR_TP_ISEQ_PTR);
 
 struct GicCpuInterfaceV2;
