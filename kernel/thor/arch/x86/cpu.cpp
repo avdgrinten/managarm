@@ -251,7 +251,6 @@ extern "C" bool thorFredEnabled;
 		activateTss(&cpuDescriptorTables.get().tss);
 	}
 
-	getCpuData()->activeExecutor = executor;
 	getCpuData()->syscallStack = executor->_syscallStack;
 
 	// ensure FRED RSP0 is in sync with the syscall stack

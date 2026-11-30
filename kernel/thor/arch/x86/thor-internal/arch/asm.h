@@ -5,10 +5,9 @@
 
 // GS segment (= AssemblyCpuData) offsets.
 #define THOR_GS_SELF 0x0
-#define THOR_GS_EXECUTOR 0x8
+#define THOR_GS_EXECUTOR_CONTEXT 0x8
 #define THOR_GS_SYSCALL_STACK 0x10
 #define THOR_GS_ISEQ_PTR 0x18
-#define THOR_GS_EXECUTOR_CONTEXT 0x20
 
 // ExecutorContext (= AssemblyExecutorContext) offsets.
 #define THOR_EXECUTOR_CONTEXT_UAR 0x0
