@@ -7,6 +7,7 @@
 #define THOR_TP_SELF 0x0
 #define THOR_TP_EXECUTOR 0x8
 #define THOR_TP_ISEQ_PTR 0x10
+#define THOR_TP_EXECUTOR_CONTEXT 0x18
 
 // Executor offsets.
 #define THOR_EXECUTOR_IMAGE 0x0

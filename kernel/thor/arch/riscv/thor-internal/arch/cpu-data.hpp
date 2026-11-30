@@ -9,6 +9,7 @@ namespace thor {
 struct IseqContext;
 struct UserAccessRegion;
 struct Executor;
+struct ExecutorContext;
 
 // Note: This struct is accessed from assembly.
 // Do not change the field offsets!
@@ -21,6 +22,7 @@ struct AssemblyCpuData {
 	uint64_t scratchSp;
 	IseqContext *iseqPtr;
 	uint64_t hscratchSp;
+	ExecutorContext *executorContext{nullptr};
 };
 
 static_assert(offsetof(AssemblyCpuData, selfPointer) == THOR_TP_SELF);
@@ -31,6 +33,7 @@ static_assert(offsetof(AssemblyCpuData, irqStackPtr) == THOR_TP_IRQ_STACK);
 static_assert(offsetof(AssemblyCpuData, scratchSp) == THOR_TP_SCRATCH_SP);
 static_assert(offsetof(AssemblyCpuData, hscratchSp) == THOR_TP_HSCRATCH_SP);
 static_assert(offsetof(AssemblyCpuData, iseqPtr) == THOR_TP_ISEQ_PTR);
+static_assert(offsetof(AssemblyCpuData, executorContext) == THOR_TP_EXECUTOR_CONTEXT);
 
 // Always inline as this might be called from code that disables coverage
 [[gnu::always_inline]] inline void writeToTp(AssemblyCpuData *context) {

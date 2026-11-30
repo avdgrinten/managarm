@@ -108,7 +108,6 @@ struct CpuData : public PlatformCpuData {
 
 	int cpuIndex;
 
-	ExecutorContext *executorContext{nullptr};
 	Thread *activeThread{nullptr};
 	KernelFiber *activeFiber{nullptr};
 	KernelFiber *criticalFiber{nullptr};
