@@ -2,6 +2,7 @@
 #include <atomic>
 #include <bragi/helpers-std.hpp>
 #include <iostream>
+#include <optional>
 
 #include "fs.bragi.hpp"
 #include "protocols/fs/client.hpp"
@@ -20,6 +21,48 @@ std::expected<void, Error> checkServerIpc(HelError error) {
 		return std::unexpected{Error::ioError};
 	HEL_CHECK(error);
 	return {};
+}
+
+// Like helix_ng::exchangeMsgs(), but sends a CancelOperation for cancelId on the same lane
+// if ct is cancelled while the request is in flight.
+template <typename... Args>
+auto exchangeMsgsCancelViaLane(helix::BorrowedDescriptor lane, HelHandle credsToken,
+		uint64_t cancelId, async::cancellation_token ct, Args... args)
+		-> async::result<decltype(helix_ng::createResultsTuple(args...))> {
+	auto exchange = helix_ng::exchangeMsgs(lane, std::move(args)...);
+	std::optional<decltype(helix_ng::createResultsTuple(args...))> results;
+
+	// The request is a plain sender, not a coroutine: race_and_cancel() starts its branches in
+	// order and the sender submits synchronously, so the CancelOperation cannot overtake it.
+	co_await async::race_and_cancel(
+		[&](auto) {
+			return async::transform(std::move(exchange), [&](auto r) { results = std::move(r); });
+		},
+		async::lambda([&](auto c) -> async::result<void> {
+			co_await async::suspend_indefinitely(c, ct);
+
+			if (!ct.is_cancellation_requested())
+				co_return;
+
+			managarm::fs::CancelOperation req;
+			req.set_cancellation_id(cancelId);
+
+			auto [offer, send_req, imbue_creds] =
+			co_await helix_ng::exchangeMsgs(
+				lane,
+				helix_ng::offer(
+					helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+					helix_ng::imbueCredentials(credsToken)
+				)
+			);
+
+			// A server that closed the lane has no operation left to cancel.
+			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error()))
+				co_return;
+		})
+	);
+
+	co_return std::move(*results);
 }
 
 } // anonymous namespace
@@ -143,61 +186,26 @@ File::readSome(void *data, size_t max_length, async::cancellation_token ct) {
 	req.set_cancellation_id(cancelId);
 
 	uint8_t buffer[128];
-	managarm::fs::SvrResponse resp;
-	size_t actualLength = 0;
+	auto [offer, send_req, imbue_creds, recv_resp, recv_data] =
+		co_await exchangeMsgsCancelViaLane(
+			_lane, credsToken_, cancelId, ct,
+			helix_ng::offer(
+				helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+				helix_ng::imbueCredentials(credsToken_),
+				helix_ng::recvBuffer(buffer, 128),
+				helix_ng::recvBuffer(data, max_length)
+			)
+		);
 
-	// Set if the server closed the lane (e.g., because the file was closed meanwhile).
-	bool lost = false;
-
-	co_await async::race_and_cancel(
-		async::lambda([&](auto) -> async::result<void> {
-			auto [offer, send_req, imbue_creds, recv_resp, recv_data] =
-				co_await helix_ng::exchangeMsgs(
-					_lane,
-					helix_ng::offer(
-						helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
-						helix_ng::imbueCredentials(credsToken_),
-						helix_ng::recvBuffer(buffer, 128),
-						helix_ng::recvBuffer(data, max_length)
-					)
-				);
-
-			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
-					|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error())
-					|| !checkServerIpc(recv_data.error())) {
-				lost = true;
-				co_return;
-			}
-
-			resp.ParseFromArray(buffer, recv_resp.actualLength());
-			actualLength = recv_data.actualLength();
-		}),
-		async::lambda([&, ct, this](auto c) -> async::result<void> {
-			co_await async::suspend_indefinitely(c, ct);
-
-			if (!ct.is_cancellation_requested())
-				co_return;
-
-			managarm::fs::CancelOperation req;
-			req.set_cancellation_id(cancelId);
-
-			auto [offer, send_req, imbue_creds] =
-			co_await helix_ng::exchangeMsgs(
-				_lane,
-				helix_ng::offer(
-					helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
-					helix_ng::imbueCredentials(credsToken_)
-				)
-			);
-
-			// A server that closed the lane has no operation left to cancel.
-			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error()))
-				co_return;
-		})
-	);
-
-	if(lost)
+	// Fails if the server closed the lane (e.g., because the file was closed meanwhile).
+	if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
+			|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error())
+			|| !checkServerIpc(recv_data.error()))
 		co_return std::unexpected{Error::ioError};
+
+	managarm::fs::SvrResponse resp;
+	resp.ParseFromArray(buffer, recv_resp.actualLength());
+	auto actualLength = recv_data.actualLength();
 
 	if (resp.error() == managarm::fs::Errors::INTERRUPTED)
 		co_return std::unexpected{Error::interrupted};
@@ -248,56 +256,23 @@ async::result<frg::expected<Error, PollWaitResult>> File::pollWait(uint64_t sequ
 	req.set_event_mask(mask);
 	req.set_cancellation_id(cancelId);
 
-	managarm::fs::FilePollResponse resp;
-
-	// Set if the server closed the lane (e.g., because the file was closed meanwhile).
-	bool lost = false;
-
-	co_await async::race_and_cancel(
-		async::lambda([&](auto) -> async::result<void> {
-			auto [offer, send_req, imbue_creds, recv_resp] = co_await helix_ng::exchangeMsgs(
-				_lane,
-				helix_ng::offer(
-					helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
-					helix_ng::imbueCredentials(credsToken_),
-					helix_ng::recvInline()
-				)
-			);
-
-			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
-					|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error())) {
-				lost = true;
-				co_return;
-			}
-
-			resp.ParseFromArray(recv_resp.data(), recv_resp.size());
-		}),
-		async::lambda([&, ct, this](auto c) -> async::result<void> {
-			co_await async::suspend_indefinitely(c, ct);
-
-			if (!ct.is_cancellation_requested())
-				co_return;
-
-			managarm::fs::CancelOperation req;
-			req.set_cancellation_id(cancelId);
-
-			auto [offer, send_req, imbue_creds] =
-			co_await helix_ng::exchangeMsgs(
-				_lane,
-				helix_ng::offer(
-					helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
-					helix_ng::imbueCredentials(credsToken_)
-				)
-			);
-
-			// A server that closed the lane has no operation left to cancel.
-			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error()))
-				co_return;
-		})
+	auto [offer, send_req, imbue_creds, recv_resp] = co_await exchangeMsgsCancelViaLane(
+		_lane, credsToken_, cancelId, ct,
+		helix_ng::offer(
+			helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+			helix_ng::imbueCredentials(credsToken_),
+			helix_ng::recvInline()
+		)
 	);
 
-	if(lost)
+	// Fails if the server closed the lane (e.g., because the file was closed meanwhile).
+	if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
+			|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error()))
 		co_return Error::ioError;
+
+	managarm::fs::FilePollResponse resp;
+	resp.ParseFromArray(recv_resp.data(), recv_resp.size());
+
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return static_cast<Error>(resp.error());
 	co_return PollWaitResult(resp.sequence(), resp.edges());
