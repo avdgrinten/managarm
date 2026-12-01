@@ -236,6 +236,8 @@ HelError helNop() {
 }
 
 HelError doSubmitAsyncNop(smarter::shared_ptr<IpcQueue> queue, uintptr_t context) {
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
+
 	[] (smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
 			enable_detached_coroutine) -> void {
 		HelSimpleResult helResult{.error = kHelErrNone, .reserved = {}};
@@ -657,8 +659,7 @@ HelError doSubmitResizeMemory(HelHandle handle, smarter::shared_ptr<IpcQueue> qu
 		return translateError(memoryOutcome.error());
 	auto memory = std::move(*memoryOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<MemoryView> memory, size_t newSize,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -803,8 +804,7 @@ HelError doSubmitSetSwapRegion(HelHandle swapSpaceHandle, smarter::shared_ptr<Ip
 		return translateError(spaceOutcome.error());
 	auto space = std::move(*spaceOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<SwapSpace> space, uint32_t region, size_t numPages,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -1072,8 +1072,7 @@ HelError doSubmitWritebackFence(HelHandle handle, smarter::shared_ptr<IpcQueue> 
 		return translateError(memoryOutcome.error());
 	auto memory = std::move(*memoryOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<MemoryView> memory, uintptr_t offset, size_t size,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -1107,8 +1106,7 @@ HelError doSubmitInvalidateMemory(HelHandle handle, smarter::shared_ptr<IpcQueue
 		return translateError(memoryOutcome.error());
 	auto memory = std::move(*memoryOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<MemoryView> memory, uintptr_t offset, size_t size, DiscardMode mode,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -1136,8 +1134,7 @@ HelError doSubmitPopulateSpace(HelHandle handle, smarter::shared_ptr<IpcQueue> q
 		return translateError(dmaSpaceOutcome.error());
 	auto space = std::move(*dmaSpaceOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<DmaSpace> space, uintptr_t addr, size_t len,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -1387,8 +1384,7 @@ HelError doSubmitBindDmaDevice(HelHandle iommuHandle, HelHandle dmaSpaceHandle,
 	if(!id)
 		return kHelErrIllegalArgs;
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<Iommu> iommu, smarter::shared_ptr<DmaSpace> space, SourceId id,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
@@ -1421,8 +1417,7 @@ HelError doSubmitUnbindDmaDevice(HelHandle iommuHandle, const HelDmaDeviceId &us
 	if(!id)
 		return kHelErrIllegalArgs;
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<Iommu> iommu, SourceId id, smarter::shared_ptr<IpcQueue> queue,
 			uintptr_t context, enable_detached_coroutine) -> void {
@@ -1450,8 +1445,7 @@ HelError doSubmitActivateIommu(HelHandle iommuHandle, smarter::shared_ptr<IpcQue
 		return translateError(iommuOutcome.error());
 	auto iommu = std::move(*iommuOutcome);
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<Iommu> iommu, smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
 			enable_detached_coroutine) -> void {
@@ -1896,8 +1890,7 @@ HelError doSubmitProtectMemory(HelHandle space_handle, smarter::shared_ptr<IpcQu
 		space = std::move(*spaceOutcome);
 	}
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](smarter::shared_ptr<Thread> thisThread,
 			smarter::shared_ptr<AddressSpace, BindableHandle> space,
@@ -1997,8 +1990,7 @@ HelError doSubmitUnmapMemory(HelHandle spaceHandle, smarter::shared_ptr<IpcQueue
 	if(!operandsOutcome)
 		return translateError(operandsOutcome.error());
 
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[](UnmapMemoryOperands operands, smarter::shared_ptr<IpcQueue> queue,
 			VirtualAddr pointer, size_t length, uintptr_t context,
@@ -2032,6 +2024,8 @@ HelError doSubmitSynchronizeSpace(HelHandle spaceHandle, smarter::shared_ptr<Ipc
 			return translateError(spaceOutcome.error());
 		space = std::move(*spaceOutcome);
 	}
+
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	[] (smarter::shared_ptr<Thread> thisThread,
 			smarter::shared_ptr<AddressSpace, BindableHandle> space,
@@ -2118,6 +2112,8 @@ HelError doSubmitReadMemory(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 	if(!wrapper)
 		return kHelErrNoDescriptor;
 	descriptor = std::move(*wrapper);
+
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	auto readMemoryView = [] (smarter::shared_ptr<Thread> submitThread,
 			smarter::shared_ptr<MemoryView> view,
@@ -2248,6 +2244,8 @@ HelError doSubmitWriteMemory(HelHandle handle, smarter::shared_ptr<IpcQueue> que
 	if(!wrapper)
 		return kHelErrNoDescriptor;
 	descriptor = std::move(*wrapper);
+
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	auto writeMemoryView = [] (smarter::shared_ptr<Thread> submitThread,
 			smarter::shared_ptr<MemoryView> view,
@@ -3424,8 +3422,7 @@ HelError helGetClock(uint64_t *counter) {
 
 HelError doSubmitAwaitClock(smarter::shared_ptr<IpcQueue> queue, uint64_t counter,
 		uintptr_t context, uint64_t cancellationTag) {
-	if(!queue->validSize(ipcSourceSize(sizeof(HelSimpleResult))))
-		return kHelErrQueueTooSmall;
+	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
 	// The guard must be consumed by unregisterTag(), so only register once we cannot fail anymore.
 	auto cg = queue->registerTag(cancellationTag);

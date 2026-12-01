@@ -1,6 +1,7 @@
 
 #include <string.h>
 
+#include <hel.h>
 #include <thor-internal/cpu-data.hpp>
 #include <thor-internal/ipc-queue.hpp>
 #include <thor-internal/thread.hpp>
@@ -13,14 +14,25 @@ namespace thor {
 
 std::expected<smarter::shared_ptr<IpcQueue>, Error>
 IpcQueue::create(unsigned int numChunks, size_t chunkSize, unsigned int numSqChunks) {
-	auto ptr = allocate_rcu_shared<IpcQueue>(*kernelAlloc, CtorToken{},
-			numChunks, chunkSize, numSqChunks);
-	ptr->selfPtr = ptr;
+	// Chunk indices and progress values have to fit into the bit fields of the queue ABI.
+	if(chunkSize > kProgressMask)
+		return std::unexpected{Error::illegalArgs};
+	if(size_t(numChunks) + size_t(numSqChunks) > kNextPresent)
+		return std::unexpected{Error::illegalArgs};
+	// SQ submission failures are posted as HelSimpleResult elements and cannot be reported otherwise.
+	if(sizeof(ElementStruct) + sizeof(HelSimpleResult) > chunkSize)
+		return std::unexpected{Error::illegalArgs};
 
 	auto totalChunks = numChunks + numSqChunks;
 	auto chunksOffset = (sizeof(QueueStruct) + 63) & ~size_t(63);
 	auto reservedPerChunk = (sizeof(ChunkStruct) + chunkSize + 63) & ~size_t(63);
 	auto overallSize = chunksOffset + totalChunks * reservedPerChunk;
+	if(overallSize > kMaxQueueSize)
+		return std::unexpected{Error::illegalArgs};
+
+	auto ptr = allocate_rcu_shared<IpcQueue>(*kernelAlloc, CtorToken{},
+			numChunks, chunkSize, numSqChunks);
+	ptr->selfPtr = ptr;
 
 	auto memoryOutcome = ImmediateMemory::create(overallSize);
 	if(!memoryOutcome)
@@ -83,7 +95,8 @@ coroutine<void> IpcQueue::submit(QueueSource *source, uintptr_t context) {
 	size_t length = 0;
 	for(const QueueSource *sgSource = source; sgSource; sgSource = sgSource->link)
 		length += (sgSource->size + 7) & ~size_t(7);
-	assert(length <= _chunkSize);
+	// Callers check validSize() up front, except for HelSimpleResult which create() guarantees to fit.
+	assert(validSize(length));
 
 	co_await _cqMutex.async_lock();
 	frg::unique_lock submitLock{frg::adopt_lock, _cqMutex};
@@ -119,7 +132,7 @@ coroutine<void> IpcQueue::submit(QueueSource *source, uintptr_t context) {
 	auto chunkHead = _mapping.access<ChunkStruct>(chunkOffset);
 
 	// Check if we need to move to the next chunk.
-	if(static_cast<size_t>(_currentProgress) + length > _chunkSize) {
+	if(static_cast<size_t>(_currentProgress) + sizeof(ElementStruct) + length > _chunkSize) {
 		// Mark current chunk as full.
 		__atomic_store_n(&chunkHead->progressFutex, _currentProgress | kProgressFull, __ATOMIC_RELEASE);
 
