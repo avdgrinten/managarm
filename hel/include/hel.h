@@ -1534,6 +1534,10 @@ HEL_C_LINKAGE HelError helObtainHandle(int kind, HelHandle *handle);
 //! @{
 
 //! Creates an IPC queue.
+//!
+//! Fails with ::kHelErrIllegalArgs if @p chunkSize exceeds ::kHelProgressMask,
+//! if there are more than ::kHelNextPresent chunks in total,
+//! or if the queue memory would exceed an implementation-defined size limit.
 //! @param[in] params
 //!    	Parameters for the queue.
 //! @param[out] handle

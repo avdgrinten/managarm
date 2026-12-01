@@ -39,6 +39,9 @@ static const int kProgressMask = 0xFFFFFF;
 static const int kProgressDone = (1 << 25);
 static const int kProgressFull = (1 << 26);
 
+// The queue memory is pinned and mapped into kernel VA, so its size must be bounded.
+static const size_t kMaxQueueSize = size_t(16) << 20;
+
 struct ChunkStruct {
 	int next;
 	int progressFutex;

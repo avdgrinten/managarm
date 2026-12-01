@@ -1,6 +1,7 @@
 
 #include <string.h>
 
+#include <hel.h>
 #include <thor-internal/cpu-data.hpp>
 #include <thor-internal/ipc-queue.hpp>
 #include <thor-internal/thread.hpp>
@@ -13,14 +14,25 @@ namespace thor {
 
 std::expected<smarter::shared_ptr<IpcQueue>, Error>
 IpcQueue::create(unsigned int numChunks, size_t chunkSize, unsigned int numSqChunks) {
-	auto ptr = allocate_rcu_shared<IpcQueue>(*kernelAlloc, CtorToken{},
-			numChunks, chunkSize, numSqChunks);
-	ptr->selfPtr = ptr;
+	// Chunk indices and progress values have to fit into the bit fields of the queue ABI.
+	if(chunkSize > kProgressMask)
+		return std::unexpected{Error::illegalArgs};
+	if(size_t(numChunks) + size_t(numSqChunks) > kNextPresent)
+		return std::unexpected{Error::illegalArgs};
+	// SQ submission failures are posted as HelSimpleResult elements and cannot be reported otherwise.
+	if(sizeof(ElementStruct) + sizeof(HelSimpleResult) > chunkSize)
+		return std::unexpected{Error::illegalArgs};
 
 	auto totalChunks = numChunks + numSqChunks;
 	auto chunksOffset = (sizeof(QueueStruct) + 63) & ~size_t(63);
 	auto reservedPerChunk = (sizeof(ChunkStruct) + chunkSize + 63) & ~size_t(63);
 	auto overallSize = chunksOffset + totalChunks * reservedPerChunk;
+	if(overallSize > kMaxQueueSize)
+		return std::unexpected{Error::illegalArgs};
+
+	auto ptr = allocate_rcu_shared<IpcQueue>(*kernelAlloc, CtorToken{},
+			numChunks, chunkSize, numSqChunks);
+	ptr->selfPtr = ptr;
 
 	auto memoryOutcome = ImmediateMemory::create(overallSize);
 	if(!memoryOutcome)
