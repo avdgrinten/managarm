@@ -95,7 +95,8 @@ coroutine<void> IpcQueue::submit(QueueSource *source, uintptr_t context) {
 	size_t length = 0;
 	for(const QueueSource *sgSource = source; sgSource; sgSource = sgSource->link)
 		length += (sgSource->size + 7) & ~size_t(7);
-	assert(length <= _chunkSize);
+	// Callers check validSize() up front, except for HelSimpleResult which create() guarantees to fit.
+	assert(validSize(length));
 
 	co_await _cqMutex.async_lock();
 	frg::unique_lock submitLock{frg::adopt_lock, _cqMutex};
