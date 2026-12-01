@@ -627,7 +627,14 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				auto check = self->checkSignal();
 
 				if (!std::get<1>(check))
-					co_await self->pollSignal(std::get<0>(check), ~self->signalMask());
+					co_await self->pollSignal(std::get<0>(check), ~self->signalMask(),
+							self->terminationRequested);
+			}
+
+			// Resuming from a supercall does not handle the latched interrupt, so terminate here.
+			if (self->forceTermination) {
+				co_await self->terminate();
+				break;
 			}
 
 			gprs[kHelRegError] = 0;
@@ -705,7 +712,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						item.reset(co_await self->fetchSignal(mask, false, c));
 					}),
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
-						co_await async::suspend_indefinitely(c, generation->cancelServe);
+						co_await async::suspend_indefinitely(c, self->terminationRequested);
 					})
 				);
 
@@ -722,6 +729,12 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 					gprs[kHelRegOut0] = 0;
 					gprs[kHelRegOut1] = item->signalNumber;
 				}
+			}
+
+			// Resuming from a supercall does not handle the latched interrupt, so terminate here.
+			if (self->forceTermination) {
+				co_await self->terminate();
+				break;
 			}
 
 			HEL_CHECK(helStoreRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
