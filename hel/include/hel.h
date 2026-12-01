@@ -1508,6 +1508,8 @@ helTransferDescriptor(HelHandle handle, HelHandle universeHandle,
 HEL_C_LINKAGE HelError helDescriptorInfo(HelHandle handle, struct HelDescriptorInfo *info);
 
 //! Returns the credentials associated with a given descriptor.
+//! Lanes only carry credentials if their stream was created with @p attach_credentials;
+//! other lanes fail with ::kHelErrIllegalObject.
 //! @param[in] handle
 //!    	Handle to the descriptor.
 //!    @param[out] credentials
@@ -2035,6 +2037,7 @@ HEL_C_LINKAGE HelError helSetAffinity(HelHandle handle, uint8_t *mask, size_t si
 //!     Handle to the second lane of the new stream.
 //! @param[in] attach_credentials
 //!     Enable or disable credentials for the new stream.
+//!     Only streams with credentials can be passed to helGetCredentials() or ImbueCredentials.
 HEL_C_LINKAGE HelError helCreateStream(HelHandle *lane1, HelHandle *lane2, uint32_t attach_credentials);
 
 HEL_C_LINKAGE HelError helShutdownLane(HelHandle handle);
