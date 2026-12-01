@@ -132,7 +132,7 @@ coroutine<void> IpcQueue::submit(QueueSource *source, uintptr_t context) {
 	auto chunkHead = _mapping.access<ChunkStruct>(chunkOffset);
 
 	// Check if we need to move to the next chunk.
-	if(static_cast<size_t>(_currentProgress) + length > _chunkSize) {
+	if(static_cast<size_t>(_currentProgress) + sizeof(ElementStruct) + length > _chunkSize) {
 		// Mark current chunk as full.
 		__atomic_store_n(&chunkHead->progressFutex, _currentProgress | kProgressFull, __ATOMIC_RELEASE);
 
