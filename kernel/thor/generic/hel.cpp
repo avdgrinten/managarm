@@ -2657,7 +2657,8 @@ HelError helSetPriority(HelHandle handle, int priority) {
 		thread = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*threadOutcome));
 	}
 
-	Scheduler::setPriority(thread.get(), priority);
+	if(auto e = Thread::setPriorityOther(thread, priority); !e)
+		return translateError(e.error());
 
 	return kHelErrNone;
 }

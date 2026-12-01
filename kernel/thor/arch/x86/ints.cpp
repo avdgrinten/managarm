@@ -290,7 +290,7 @@ extern "C" void onPlatformFault(FaultImageAccessor image, int number) {
 	iplRaise(ipl::maximal);
 
 	// This fault may have woken up threads on this CPU.
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	if (image.inUserMode()) {
 		auto thisThread = getCurrentThread();
 		assert(thisThread);
@@ -464,7 +464,7 @@ extern "C" void onPlatformSyscall(SyscallImageAccessor image) {
 	iplRaise(ipl::interrupt);
 
 	// This syscall may have woken up threads on this CPU.
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	{
 		auto thisThread = getCurrentThread();
 		assert(thisThread);

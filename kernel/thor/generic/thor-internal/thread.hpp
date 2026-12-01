@@ -299,6 +299,8 @@ public:
 	static void interruptOther(smarter::borrowed_ptr<Thread> thread);
 	static void migrateOther(smarter::borrowed_ptr<Thread> thread);
 	static Error resumeOther(smarter::borrowed_ptr<Thread> thread);
+	static std::expected<void, Error> setPriorityOther(smarter::borrowed_ptr<Thread> thread,
+			int priority);
 
 	enum Flags : uint32_t {
 		kFlagServer = 1

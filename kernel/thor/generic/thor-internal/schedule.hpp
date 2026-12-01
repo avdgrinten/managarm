@@ -132,6 +132,8 @@ struct Scheduler {
 	static void associate(ScheduleEntity *entity, Scheduler *scheduler);
 	static void unassociate(ScheduleEntity *entity);
 
+	// Precondition: IRQs are disabled. For threads, the thread's mutex is held,
+	//               which prevents concurrent changes of the entity's scheduler.
 	static void setPriority(ScheduleEntity *entity, int priority);
 
 	// Enqueue the entity on the scheduler that it was last enqueued on.
@@ -165,7 +167,7 @@ public:
 	//
 	// In particular, we need to check for preemption (e.g., due to a change in priority)
 	// and/or renew the schedule (e.g., if the length of the time slice has changed).
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	//
 	// If this function returns true, IRQs/faults/syscalls *must* call into handlePreemption().
 	bool mustCallPreemption() {
@@ -242,6 +244,9 @@ private:
 	void _steal();
 
 private:
+	// Makes the CPU of this scheduler call into checkPreemption() soon.
+	void _requestPreemptionCheck();
+
 	void _updatePreemption();
 
 	// entity is _current or, if no entity is current yet, _scheduled.
