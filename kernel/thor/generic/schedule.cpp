@@ -110,7 +110,8 @@ bool ScheduleEntity::scheduleBefore(const ScheduleEntity *a, const ScheduleEntit
 }
 
 ScheduleEntity::ScheduleEntity(ScheduleType type, bool pinned)
-: type_{type}, pinned_{pinned}, state{ScheduleState::null}, priority{0}, migratable_{!pinned},
+: type_{type}, pinned_{pinned}, _scheduler{nullptr}, state{ScheduleState::null}, priority{0},
+		migratable_{!pinned},
 		_refClock{0}, _runTime{0},
 		refProgress{0}, baseUnfairness{0} { }
 
@@ -143,17 +144,34 @@ void Scheduler::unassociate(ScheduleEntity *entity) {
 }
 
 void Scheduler::setPriority(ScheduleEntity *entity, int priority) {
+	assert(!intsAreEnabled());
 	assert(entity->type() == ScheduleType::regular);
-
-	auto scheduleLock = frg::guard(&irqMutex());
 
 	auto self = entity->_scheduler;
 	assert(self);
 
-	// Otherwise, we would have to remove-reinsert into the queue.
-	assert(entity == self->_current);
+	bool active;
+	{
+		auto lock = frg::guard(&self->_mutex);
 
-	entity->priority = priority;
+		// Avoids pinging the entity's CPU for no-op calls.
+		if(entity->priority == priority)
+			return;
+
+		active = entity->state == ScheduleState::active;
+		if(active && entity != self->_current && entity != self->_scheduled) {
+			// The wait queue is ordered by priority.
+			self->_waitQueue.remove(entity);
+			entity->priority = priority;
+			self->_waitQueue.push(entity);
+		}else{
+			entity->priority = priority;
+		}
+	}
+
+	// The change can affect the order of the running entity and the wait queue.
+	if(active)
+		self->_requestPreemptionCheck();
 }
 
 void Scheduler::resume(ScheduleEntity *entity) {
@@ -191,7 +209,8 @@ void Scheduler::_requestPreemptionCheck() {
 		// Note that IPIs have a significant cost (especially within virtual machines)
 		// that we want to avoid if possible.
 		//
-		// Resuming an entity on the current CPU never needs an IPI to guarantee progress:
+		// Resuming an entity or changing a priority on the current CPU never needs an IPI
+		// to guarantee progress:
 		// - If this function is called from a IRQ handler, fault handler or syscall,
 		//   no ping is necessary since the kernel checks whether we need to reschedule
 		//   before exiting the IRQ/fault/syscall handler.
@@ -545,13 +564,10 @@ void Scheduler::_updatePreemption() {
 	assert(_current->type() == ScheduleType::regular);
 	assert(_current->state == ScheduleState::active);
 
-	if(auto po = ScheduleEntity::orderPriority(_current, _waitQueue.top()); po < 0) {
-		// Disable preemption if we have higher priority.
+	// Disable preemption if we have higher priority.
+	// Lower priority is only possible after a setPriority(), which requests a preemption check.
+	if(ScheduleEntity::orderPriority(_current, _waitQueue.top()) < 0)
 		return;
-	}else{
-		// If there was an entity with higher priority, we would have rescheduled.
-		assert(!po);
-	}
 
 	setPreemptionDeadline(getClockNanos() + sliceGranularity);
 }

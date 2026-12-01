@@ -132,6 +132,8 @@ struct Scheduler {
 	static void associate(ScheduleEntity *entity, Scheduler *scheduler);
 	static void unassociate(ScheduleEntity *entity);
 
+	// Precondition: IRQs are disabled. For threads, the thread's mutex is held,
+	//               which prevents concurrent changes of the entity's scheduler.
 	static void setPriority(ScheduleEntity *entity, int priority);
 
 	// Enqueue the entity on the scheduler that it was last enqueued on.

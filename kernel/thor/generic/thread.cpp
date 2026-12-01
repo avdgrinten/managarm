@@ -490,6 +490,18 @@ Error Thread::resumeOther(smarter::borrowed_ptr<Thread> thread) {
 	return Error::success;
 }
 
+std::expected<void, Error> Thread::setPriorityOther(smarter::borrowed_ptr<Thread> thread,
+		int priority) {
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&thread->_mutex);
+
+	if(thread->_runState == kRunTerminated)
+		return std::unexpected{Error::threadExited};
+
+	Scheduler::setPriority(thread.get(), priority);
+	return {};
+}
+
 void Thread::raiseCondition_(Condition c) {
 	auto irqLock = frg::guard(&irqMutex());
 
