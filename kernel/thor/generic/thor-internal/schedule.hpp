@@ -165,7 +165,7 @@ public:
 	//
 	// In particular, we need to check for preemption (e.g., due to a change in priority)
 	// and/or renew the schedule (e.g., if the length of the time slice has changed).
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	//
 	// If this function returns true, IRQs/faults/syscalls *must* call into handlePreemption().
 	bool mustCallPreemption() {
@@ -242,6 +242,9 @@ private:
 	void _steal();
 
 private:
+	// Makes the CPU of this scheduler call into checkPreemption() soon.
+	void _requestPreemptionCheck();
+
 	void _updatePreemption();
 
 	// entity is _current or, if no entity is current yet, _scheduled.

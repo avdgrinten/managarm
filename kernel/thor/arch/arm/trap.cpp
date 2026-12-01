@@ -192,7 +192,7 @@ extern "C" void onPlatformSyncFault(FaultImageAccessor image) {
 	iplRaise(ipl::maximal);
 
 	// This syscall/fault may have woken up threads on this CPU.
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	if (image.inUserMode()) {
 		auto thisThread = getCurrentThread();
 		assert(thisThread);

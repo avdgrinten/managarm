@@ -182,24 +182,27 @@ void Scheduler::resume(ScheduleEntity *entity, Scheduler *target) {
 		self->numQueued_.fetch_add(1, std::memory_order_relaxed);
 	}
 
-	if(wasEmpty) {
-		if(self == &localScheduler.get()) {
-			// Note that IPIs have a significant cost (especially within virtual machines)
-			// that we want to avoid if possible.
-			//
-			// Resuming an entity on the current CPU never needs an IPI to guarantee progress:
-			// - If this function is called from a IRQ handler, fault handler or syscall,
-			//   no ping is necessary since the kernel checks whether we need to reschedule
-			//   before exiting the IRQ/fault/syscall handler.
-			// - Otherwise, this function is called from a kernel fiber that eventually blocks.
+	if(wasEmpty)
+		self->_requestPreemptionCheck();
+}
 
-			// TODO: In the case of kernel threads, it can be necessary to issue a self IPI
-			//       to ensure that a higher priority thread gets to run as soon as possible.
-			self->_mustCallPreemption = true;
-		}else{
-			if(!tryPingIdle(self->_cpuContext))
-				sendPingIpi(self->_cpuContext);
-		}
+void Scheduler::_requestPreemptionCheck() {
+	if(this == &localScheduler.get()) {
+		// Note that IPIs have a significant cost (especially within virtual machines)
+		// that we want to avoid if possible.
+		//
+		// Resuming an entity on the current CPU never needs an IPI to guarantee progress:
+		// - If this function is called from a IRQ handler, fault handler or syscall,
+		//   no ping is necessary since the kernel checks whether we need to reschedule
+		//   before exiting the IRQ/fault/syscall handler.
+		// - Otherwise, this function is called from a kernel fiber that eventually blocks.
+
+		// TODO: In the case of kernel threads, it can be necessary to issue a self IPI
+		//       to ensure that a higher priority thread gets to run as soon as possible.
+		_mustCallPreemption = true;
+	}else{
+		if(!tryPingIdle(_cpuContext))
+			sendPingIpi(_cpuContext);
 	}
 }
 

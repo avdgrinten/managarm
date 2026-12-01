@@ -346,7 +346,7 @@ void handleRiscvException(Frame *frame, uint64_t code) {
 	iplRaise(ipl::maximal);
 
 	// This syscall/fault may have woken up threads on this CPU.
-	// See Scheduler::resume() for details.
+	// See Scheduler::_requestPreemptionCheck() for details.
 	if (frame->umode()) {
 		auto thisThread = getCurrentThread();
 		assert(thisThread);
