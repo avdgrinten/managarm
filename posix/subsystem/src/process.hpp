@@ -772,6 +772,8 @@ public:
 
 	// Forces terminate() to be called on next kHelObserveInterrupt.
 	std::atomic<bool> forceTermination = false;
+	// Wakes the blocking supercalls, which hold up the observation loop, once termination is forced.
+	async::cancellation_event terminationRequested;
 
 #ifdef POSIX_HAS_KCOV
 	// Context of the posix thread that runs the serve().

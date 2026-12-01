@@ -2520,6 +2520,8 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 			if (process->forceTermination.exchange(true))
 				continue;
 			process->interruptThread();
+			// No lock is held here, hence the cancellation callbacks may run inline.
+			process->terminationRequested.cancel();
 		}
 
 		if (remaining.empty())
