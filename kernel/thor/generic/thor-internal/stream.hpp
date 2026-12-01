@@ -221,10 +221,10 @@ public:
 
 	void shutdownLane(int lane);
 
-	Credentials &credentials() {
-		assert(_withCredentials);
-		assert(_creds.has_value());
-		return _creds.value();
+	std::expected<std::array<char, 16>, Error> credentials() {
+		if(!_creds)
+			return std::unexpected{Error::illegalObject};
+		return _creds->credentials();
 	}
 
 private:
@@ -254,8 +254,6 @@ private:
 	// Submissions are disallowed and return lane-shutdown errors.
 	// Submissions to the paired lane return end-of-lane errors.
 	bool _laneShutDown[2];
-
-	bool _withCredentials;
 };
 
 std::expected<

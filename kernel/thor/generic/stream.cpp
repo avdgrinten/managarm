@@ -249,7 +249,7 @@ void Stream::onPeersZero(int lane) {
 }
 
 Stream::Stream(CtorToken, bool withCredentials)
-: _laneBroken{false, false}, _laneShutDown{false, false}, _withCredentials{withCredentials} {
+: _laneBroken{false, false}, _laneShutDown{false, false} {
 	if(withCredentials)
 		_creds = Credentials{};
 }

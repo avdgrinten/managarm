@@ -387,10 +387,14 @@ HelError helGetCredentials(HelHandle handle, uint32_t flags, char *credentials) 
 		if(!outcome)
 			return translateError(outcome.error());
 
-		if(thread)
+		if(thread) {
 			creds = thread->credentials();
-		else
-			creds = lane->credentials().credentials();
+		}else{
+			auto laneCreds = lane->credentials();
+			if(!laneCreds)
+				return translateError(laneCreds.error());
+			creds = *laneCreds;
+		}
 	}
 
 	if(!writeUserMemory(credentials, creds.data(), creds.size()))
@@ -3568,12 +3572,16 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 					if(!credsOutcome)
 						return translateError(credsOutcome.error());
 
-					if(credsThread)
+					if(credsThread) {
 						creds = credsThread->credentials();
-					else if(credsToken)
+					}else if(credsToken) {
 						creds = credsToken->credentials();
-					else
-						creds = credsLane->credentials().credentials();
+					}else{
+						auto laneCreds = credsLane->credentials();
+						if(!laneCreds)
+							return translateError(laneCreds.error());
+						creds = *laneCreds;
+					}
 				}
 
 				node->_tag = kTagImbueCredentials;
