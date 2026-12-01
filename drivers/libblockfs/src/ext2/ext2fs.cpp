@@ -773,7 +773,7 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::mkdir(std::s
 
 	dirNode->diskInode()->setOwnerUid(uid);
 	dirNode->diskInode()->setOwnerGid(gid);
-	dirNode->diskInode()->mode = EXT2_S_IFDIR | mode;
+	dirNode->diskInode()->mode = EXT2_S_IFDIR | (mode & 07777);
 
 	size_t offset = 0;
 	auto dotEntry = reinterpret_cast<DiskDirEntry *>(dirNode->fileMapping.get());
@@ -896,7 +896,7 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 async::result<protocols::fs::Error> Inode::chmod(int mode) {
 	co_await readyEvent.wait();
 
-	diskInode()->mode = (diskInode()->mode & 0xFFFFF000) | mode;
+	diskInode()->mode = (diskInode()->mode & EXT2_S_IFMT) | (mode & 07777);
 
 	updateInodeChecksum(fs, diskInode(), number);
 

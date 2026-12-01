@@ -254,7 +254,7 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 		parentLink.get(),
 	    self.get(),
 	    resolver.nextComponent(),
-	    req.mode() & ~S_ISGID
+	    req.mode() & (S_IRWXU | S_IRWXG | S_IRWXO | S_ISVTX)
 	);
 	if(auto error = std::get_if<Error>(&result); error) {
 		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, *error | toPosixProtoError);
@@ -328,7 +328,7 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 	auto result = co_await parent->mkfifo(
 		parentLink.get(), self.get(),
 		resolver.nextComponent(),
-		req.mode(), self->fsContext()->getUmask()
+		req.mode() & 07777, self->fsContext()->getUmask()
 	);
 	if(!result) {
 		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
@@ -1414,7 +1414,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto directory = directoryLink->getTarget();
 
 		auto linkResult = co_await directory->getLinkOrCreate(directoryLink.get(), self.get(), resolver.nextComponent(),
-			req.mode(), req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
+			req.mode() & 07777, req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
 		if (!linkResult) {
 			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, linkResult.error() | toPosixProtoError);
 			co_return {};
