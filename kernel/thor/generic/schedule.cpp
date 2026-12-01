@@ -99,7 +99,8 @@ namespace {
 int ScheduleEntity::orderPriority(const ScheduleEntity *a, const ScheduleEntity *b) {
 	assert(a->type() == ScheduleType::regular);
 	assert(b->type() == ScheduleType::regular);
-	return b->priority - a->priority; // Prefer larger priority.
+	// Prefer larger priority. Subtracting could overflow for user-controlled priorities.
+	return (b->priority > a->priority) - (b->priority < a->priority);
 }
 
 bool ScheduleEntity::scheduleBefore(const ScheduleEntity *a, const ScheduleEntity *b) {
