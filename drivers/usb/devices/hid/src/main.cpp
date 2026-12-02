@@ -247,6 +247,176 @@ void setupInputTranslation(std::shared_ptr<libevbackend::EventDevice> eventDev, 
 					std::cout << "usb-hid: Unknown usage " << element->usageId
 							<< " in Keyboard Page" << std::endl;
 		}
+	}else if(element->usagePage == pages::consumer) {
+		switch(element->usageId) {
+			case 0x030: setInput(EV_KEY, KEY_POWER); break;
+			case 0x031: setInput(EV_KEY, KEY_RESTART); break;
+			case 0x032: setInput(EV_KEY, KEY_SLEEP); break;
+			case 0x034: setInput(EV_KEY, KEY_SLEEP); break;
+			case 0x035: setInput(EV_KEY, KEY_KBDILLUMTOGGLE); break;
+			case 0x040: setInput(EV_KEY, KEY_MENU); break;
+			case 0x041: setInput(EV_KEY, KEY_SELECT); break;
+			case 0x042: setInput(EV_KEY, KEY_UP); break;
+			case 0x043: setInput(EV_KEY, KEY_DOWN); break;
+			case 0x044: setInput(EV_KEY, KEY_LEFT); break;
+			case 0x045: setInput(EV_KEY, KEY_RIGHT); break;
+			case 0x046: setInput(EV_KEY, KEY_ESC); break;
+			case 0x047: setInput(EV_KEY, KEY_KPPLUS); break;
+			case 0x048: setInput(EV_KEY, KEY_KPMINUS); break;
+			case 0x060: setInput(EV_KEY, KEY_INFO); break;
+			case 0x061: setInput(EV_KEY, KEY_SUBTITLE); break;
+			case 0x063: setInput(EV_KEY, KEY_VCR); break;
+			case 0x065: setInput(EV_KEY, KEY_CAMERA); break;
+			case 0x069: setInput(EV_KEY, KEY_RED); break;
+			case 0x06A: setInput(EV_KEY, KEY_GREEN); break;
+			case 0x06B: setInput(EV_KEY, KEY_BLUE); break;
+			case 0x06C: setInput(EV_KEY, KEY_YELLOW); break;
+			case 0x06D: setInput(EV_KEY, KEY_ASPECT_RATIO); break;
+			case 0x06F: setInput(EV_KEY, KEY_BRIGHTNESSUP); break;
+			case 0x070: setInput(EV_KEY, KEY_BRIGHTNESSDOWN); break;
+			case 0x072: setInput(EV_KEY, KEY_DISPLAYTOGGLE); break;
+			case 0x073: setInput(EV_KEY, KEY_BRIGHTNESS_MIN); break;
+			case 0x074: setInput(EV_KEY, KEY_BRIGHTNESS_MAX); break;
+			case 0x075: setInput(EV_KEY, KEY_BRIGHTNESS_AUTO); break;
+			case 0x076: setInput(EV_KEY, KEY_CAMERA_ACCESS_ENABLE); break;
+			case 0x077: setInput(EV_KEY, KEY_CAMERA_ACCESS_DISABLE); break;
+			case 0x078: setInput(EV_KEY, KEY_CAMERA_ACCESS_TOGGLE); break;
+			case 0x079: setInput(EV_KEY, KEY_KBDILLUMUP); break;
+			case 0x07A: setInput(EV_KEY, KEY_KBDILLUMDOWN); break;
+			case 0x07C: setInput(EV_KEY, KEY_KBDILLUMTOGGLE); break;
+			case 0x082: setInput(EV_KEY, KEY_VIDEO_NEXT); break;
+			case 0x083: setInput(EV_KEY, KEY_LAST); break;
+			case 0x084: setInput(EV_KEY, KEY_ENTER); break;
+			case 0x088: setInput(EV_KEY, KEY_PC); break;
+			case 0x089: setInput(EV_KEY, KEY_TV); break;
+			case 0x08A: setInput(EV_KEY, KEY_WWW); break;
+			case 0x08B: setInput(EV_KEY, KEY_DVD); break;
+			case 0x08C: setInput(EV_KEY, KEY_PHONE); break;
+			case 0x08D: setInput(EV_KEY, KEY_PROGRAM); break;
+			case 0x08E: setInput(EV_KEY, KEY_VIDEOPHONE); break;
+			case 0x08F: setInput(EV_KEY, KEY_GAMES); break;
+			case 0x090: setInput(EV_KEY, KEY_MEMO); break;
+			case 0x091: setInput(EV_KEY, KEY_CD); break;
+			case 0x092: setInput(EV_KEY, KEY_VCR); break;
+			case 0x093: setInput(EV_KEY, KEY_TUNER); break;
+			case 0x094: setInput(EV_KEY, KEY_EXIT); break;
+			case 0x095: setInput(EV_KEY, KEY_HELP); break;
+			case 0x096: setInput(EV_KEY, KEY_TAPE); break;
+			case 0x097: setInput(EV_KEY, KEY_TV2); break;
+			case 0x098: setInput(EV_KEY, KEY_SAT); break;
+			case 0x09A: setInput(EV_KEY, KEY_PVR); break;
+			case 0x09C: setInput(EV_KEY, KEY_CHANNELUP); break;
+			case 0x09D: setInput(EV_KEY, KEY_CHANNELDOWN); break;
+			case 0x0A0: setInput(EV_KEY, KEY_VCR2); break;
+			case 0x0B0: setInput(EV_KEY, KEY_PLAY); break;
+			case 0x0B1: setInput(EV_KEY, KEY_PAUSE); break;
+			case 0x0B2: setInput(EV_KEY, KEY_RECORD); break;
+			case 0x0B3: setInput(EV_KEY, KEY_FASTFORWARD); break;
+			case 0x0B4: setInput(EV_KEY, KEY_REWIND); break;
+			case 0x0B5: setInput(EV_KEY, KEY_NEXTSONG); break;
+			case 0x0B6: setInput(EV_KEY, KEY_PREVIOUSSONG); break;
+			case 0x0B7: setInput(EV_KEY, KEY_STOPCD); break;
+			case 0x0B8: setInput(EV_KEY, KEY_EJECTCD); break;
+			case 0x0B9: setInput(EV_KEY, KEY_SHUFFLE); break;
+			case 0x0BC: setInput(EV_KEY, KEY_MEDIA_REPEAT); break;
+			case 0x0BF: setInput(EV_KEY, KEY_SLOW); break;
+			case 0x0CD: setInput(EV_KEY, KEY_PLAYPAUSE); break;
+			case 0x0CF: setInput(EV_KEY, KEY_VOICECOMMAND); break;
+			case 0x0D8: setInput(EV_KEY, KEY_DICTATE); break;
+			case 0x0D9: setInput(EV_KEY, KEY_EMOJI_PICKER); break;
+			case 0x0E2: setInput(EV_KEY, KEY_MUTE); break;
+			case 0x0E5: setInput(EV_KEY, KEY_BASSBOOST); break;
+			case 0x0E9: setInput(EV_KEY, KEY_VOLUMEUP); break;
+			case 0x0EA: setInput(EV_KEY, KEY_VOLUMEDOWN); break;
+			case 0x0F5: setInput(EV_KEY, KEY_SLOW); break;
+			case 0x181: setInput(EV_KEY, KEY_BUTTONCONFIG); break;
+			case 0x182: setInput(EV_KEY, KEY_BOOKMARKS); break;
+			case 0x183: setInput(EV_KEY, KEY_CONFIG); break;
+			case 0x184: setInput(EV_KEY, KEY_WORDPROCESSOR); break;
+			case 0x185: setInput(EV_KEY, KEY_EDITOR); break;
+			case 0x186: setInput(EV_KEY, KEY_SPREADSHEET); break;
+			case 0x187: setInput(EV_KEY, KEY_GRAPHICSEDITOR); break;
+			case 0x188: setInput(EV_KEY, KEY_PRESENTATION); break;
+			case 0x189: setInput(EV_KEY, KEY_DATABASE); break;
+			case 0x18A: setInput(EV_KEY, KEY_MAIL); break;
+			case 0x18B: setInput(EV_KEY, KEY_NEWS); break;
+			case 0x18C: setInput(EV_KEY, KEY_VOICEMAIL); break;
+			case 0x18D: setInput(EV_KEY, KEY_ADDRESSBOOK); break;
+			case 0x18E: setInput(EV_KEY, KEY_CALENDAR); break;
+			case 0x18F: setInput(EV_KEY, KEY_TASKMANAGER); break;
+			case 0x190: setInput(EV_KEY, KEY_JOURNAL); break;
+			case 0x191: setInput(EV_KEY, KEY_FINANCE); break;
+			case 0x192: setInput(EV_KEY, KEY_CALC); break;
+			case 0x193: setInput(EV_KEY, KEY_PLAYER); break;
+			case 0x194: setInput(EV_KEY, KEY_FILE); break;
+			case 0x196: setInput(EV_KEY, KEY_WWW); break;
+			case 0x199: setInput(EV_KEY, KEY_CHAT); break;
+			case 0x19C: setInput(EV_KEY, KEY_LOGOFF); break;
+			case 0x19E: setInput(EV_KEY, KEY_COFFEE); break;
+			case 0x19F: setInput(EV_KEY, KEY_CONTROLPANEL); break;
+			case 0x1A2: setInput(EV_KEY, KEY_APPSELECT); break;
+			case 0x1A3: setInput(EV_KEY, KEY_NEXT); break;
+			case 0x1A4: setInput(EV_KEY, KEY_PREVIOUS); break;
+			case 0x1A6: setInput(EV_KEY, KEY_HELP); break;
+			case 0x1A7: setInput(EV_KEY, KEY_DOCUMENTS); break;
+			case 0x1AB: setInput(EV_KEY, KEY_SPELLCHECK); break;
+			case 0x1AE: setInput(EV_KEY, KEY_KEYBOARD); break;
+			case 0x1B1: setInput(EV_KEY, KEY_SCREENSAVER); break;
+			case 0x1B4: setInput(EV_KEY, KEY_FILE); break;
+			case 0x1B6: setInput(EV_KEY, KEY_IMAGES); break;
+			case 0x1B7: setInput(EV_KEY, KEY_AUDIO); break;
+			case 0x1B8: setInput(EV_KEY, KEY_VIDEO); break;
+			case 0x1BC: setInput(EV_KEY, KEY_MESSENGER); break;
+			case 0x1BD: setInput(EV_KEY, KEY_INFO); break;
+			case 0x1CB: setInput(EV_KEY, KEY_ASSISTANT); break;
+			case 0x201: setInput(EV_KEY, KEY_NEW); break;
+			case 0x202: setInput(EV_KEY, KEY_OPEN); break;
+			case 0x203: setInput(EV_KEY, KEY_CLOSE); break;
+			case 0x204: setInput(EV_KEY, KEY_EXIT); break;
+			case 0x207: setInput(EV_KEY, KEY_SAVE); break;
+			case 0x208: setInput(EV_KEY, KEY_PRINT); break;
+			case 0x209: setInput(EV_KEY, KEY_PROPS); break;
+			case 0x21A: setInput(EV_KEY, KEY_UNDO); break;
+			case 0x21B: setInput(EV_KEY, KEY_COPY); break;
+			case 0x21C: setInput(EV_KEY, KEY_CUT); break;
+			case 0x21D: setInput(EV_KEY, KEY_PASTE); break;
+			case 0x21F: setInput(EV_KEY, KEY_FIND); break;
+			case 0x221: setInput(EV_KEY, KEY_SEARCH); break;
+			case 0x222: setInput(EV_KEY, KEY_GOTO); break;
+			case 0x223: setInput(EV_KEY, KEY_HOMEPAGE); break;
+			case 0x224: setInput(EV_KEY, KEY_BACK); break;
+			case 0x225: setInput(EV_KEY, KEY_FORWARD); break;
+			case 0x226: setInput(EV_KEY, KEY_STOP); break;
+			case 0x227: setInput(EV_KEY, KEY_REFRESH); break;
+			case 0x22A: setInput(EV_KEY, KEY_BOOKMARKS); break;
+			case 0x22D: setInput(EV_KEY, KEY_ZOOMIN); break;
+			case 0x22E: setInput(EV_KEY, KEY_ZOOMOUT); break;
+			case 0x22F: setInput(EV_KEY, KEY_ZOOMRESET); break;
+			case 0x232: setInput(EV_KEY, KEY_FULL_SCREEN); break;
+			case 0x233: setInput(EV_KEY, KEY_SCROLLUP); break;
+			case 0x234: setInput(EV_KEY, KEY_SCROLLDOWN); break;
+			case 0x23D: setInput(EV_KEY, KEY_EDIT); break;
+			case 0x25F: setInput(EV_KEY, KEY_CANCEL); break;
+			case 0x269: setInput(EV_KEY, KEY_INSERT); break;
+			case 0x26A: setInput(EV_KEY, KEY_DELETE); break;
+			case 0x279: setInput(EV_KEY, KEY_REDO); break;
+			case 0x289: setInput(EV_KEY, KEY_REPLY); break;
+			case 0x28B: setInput(EV_KEY, KEY_FORWARDMAIL); break;
+			case 0x28C: setInput(EV_KEY, KEY_SEND); break;
+			case 0x29D: setInput(EV_KEY, KEY_KBD_LAYOUT_NEXT); break;
+			case 0x29F: setInput(EV_KEY, KEY_SCALE); break;
+			case 0x2A2: setInput(EV_KEY, KEY_ALL_APPLICATIONS); break;
+			case 0x2C7: setInput(EV_KEY, KEY_KBDINPUTASSIST_PREV); break;
+			case 0x2C8: setInput(EV_KEY, KEY_KBDINPUTASSIST_NEXT); break;
+			case 0x2C9: setInput(EV_KEY, KEY_KBDINPUTASSIST_PREVGROUP); break;
+			case 0x2CA: setInput(EV_KEY, KEY_KBDINPUTASSIST_NEXTGROUP); break;
+			case 0x2CB: setInput(EV_KEY, KEY_KBDINPUTASSIST_ACCEPT); break;
+			case 0x2CC: setInput(EV_KEY, KEY_KBDINPUTASSIST_CANCEL); break;
+			default:
+				if(logUnknownCodes)
+					std::cout << std::format("usb-hid: Unknown usage 0x{:03x} in Consumer Page\n",
+						element->usageId);
+		}
 	}else if(element->usagePage == pages::button) {
 //		assert(element->isAbsolute);
 		switch(element->usageId) {
@@ -455,6 +625,7 @@ void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit)
 				element.logicalMin = field.dataMin;
 				element.logicalMax = field.dataMax;
 				element.isAbsolute = !relative;
+				element.isRelative = relative;
 				// track the number of elements previously encountered with the usage (page+ID)
 				// usually, items cannot repeat usages; however, this is possible when they are
 				// members of Collections.
@@ -505,6 +676,7 @@ void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit)
 				element.usagePage = global.usagePage.value();
 				element.logicalMin = 0;
 				element.logicalMax = 1;
+				element.isRelative = relative;
 				// track the number of elements previously encountered with the usage (page+ID)
 				// usually, items cannot repeat usages; however, this is possible when they are
 				// members of Collections. This information can later be used to do things like
@@ -919,6 +1091,15 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 				continue;
 			if(!values[i].first)
 				continue;
+			// Relative keys (e.g. Volume Increment) only report presses, so release them right away like Linux.
+			if(element->inputType == EV_KEY && element->isRelative) {
+				if(values[i].second) {
+					_eventDev->emitEvent(EV_KEY, element->inputCode, 1);
+					_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
+					_eventDev->emitEvent(EV_KEY, element->inputCode, 0);
+				}
+				continue;
+			}
 			// Several usages can map to the same key, so only report a release if this usage was pressed.
 			if(element->inputType == EV_KEY) {
 				bool wasPressed = element->keyValue;

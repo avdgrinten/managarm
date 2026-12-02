@@ -93,7 +93,7 @@ struct Field {
 
 struct Element {
 	Element()
-	: usageId{0}, usagePage{0}, isAbsolute{false},
+	: usageId{0}, usagePage{0}, isAbsolute{false}, isRelative{false},
 			inputType{-1}, inputCode{-1}, keyValue{0} { }
 	Hierarchy *parent;
 
@@ -103,6 +103,8 @@ struct Element {
 	int32_t logicalMax;
 	uint8_t reportId;
 	bool isAbsolute;
+	// The main item's Relative flag; unlike isAbsolute, this is also set for array items.
+	bool isRelative;
 
 	int inputType;
 	int inputCode;
