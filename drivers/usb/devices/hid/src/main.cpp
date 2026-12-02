@@ -853,6 +853,13 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 				continue;
 			if(!values[i].first)
 				continue;
+			// Several usages can map to the same key, so only report a release if this usage was pressed.
+			if(element->inputType == EV_KEY) {
+				bool wasPressed = element->keyValue;
+				element->keyValue = values[i].second;
+				if(!values[i].second && !wasPressed)
+					continue;
+			}
 			if(logInputCodes)
 				std::cout << "    inputType: " << element->inputType
 						<< ", inputCode: " << element->inputCode

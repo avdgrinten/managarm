@@ -94,7 +94,7 @@ struct Field {
 struct Element {
 	Element()
 	: usageId{0}, usagePage{0}, isAbsolute{false},
-			inputType{-1}, inputCode{-1} { }
+			inputType{-1}, inputCode{-1}, keyValue{0} { }
 	Hierarchy *parent;
 
 	uint32_t usageId;
@@ -106,6 +106,8 @@ struct Element {
 
 	int inputType;
 	int inputCode;
+	// Last EV_KEY value that the device reported for this element.
+	int32_t keyValue;
 
 	size_t elementNum;
 };
