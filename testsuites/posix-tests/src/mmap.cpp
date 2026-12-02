@@ -473,3 +473,27 @@ DEFINE_TEST(mmap_native_page_rounding, ([] {
 		assert_errno("munmap", !munmap(base, 1));
 	}
 }))
+
+// Ranges that wrap around the end of the address space, before or after rounding up to pages.
+DEFINE_TEST(munmap_mprotect_wrapping_range, ([] {
+	auto memory = static_cast<volatile unsigned char *>(mmap(nullptr, pageSize,
+			PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+	assert_errno("mmap", memory != MAP_FAILED);
+	memory[0] = 0xA5;
+	void *base = const_cast<unsigned char *>(memory);
+
+	for (size_t size : {SIZE_MAX - pageSize + 1, SIZE_MAX}) {
+		errno = 0;
+		assert(munmap(base, size) == -1);
+		assert(errno == EINVAL);
+
+		errno = 0;
+		assert(mprotect(base, size, PROT_READ) == -1);
+		assert(errno == ENOMEM);
+	}
+
+	// The rejected calls must leave the mapping and its permissions intact.
+	assert(memory[0] == 0xA5);
+	memory[0] = 0x5A;
+	assert_errno("munmap", !munmap(base, pageSize));
+}))
