@@ -383,6 +383,11 @@ async::result<void> Controller::Port::init() {
 	co_await _device->run();
 }
 
+int scanSet1NoPrefix(uint8_t data);
+int scanSet1E0(uint8_t data);
+int scanSet2NoPrefix(uint8_t data);
+int scanSet2E0(uint8_t data);
+
 async::result<void> Controller::KbdDevice::run() {
 	// Set scancode set 2.
 	auto res1 = co_await submitCommand(device_cmd::SetScancodeSet{}, 2);
@@ -410,101 +415,19 @@ async::result<void> Controller::KbdDevice::run() {
 	//setup evdev stuff
 	_evDev = std::make_shared<EventDevice>("PS/2 keyboard");
 
-	_evDev->enableEvent(EV_KEY, KEY_A);
-	_evDev->enableEvent(EV_KEY, KEY_B);
-	_evDev->enableEvent(EV_KEY, KEY_C);
-	_evDev->enableEvent(EV_KEY, KEY_D);
-	_evDev->enableEvent(EV_KEY, KEY_E);
-	_evDev->enableEvent(EV_KEY, KEY_F);
-	_evDev->enableEvent(EV_KEY, KEY_G);
-	_evDev->enableEvent(EV_KEY, KEY_H);
-	_evDev->enableEvent(EV_KEY, KEY_I);
-	_evDev->enableEvent(EV_KEY, KEY_J);
-	_evDev->enableEvent(EV_KEY, KEY_K);
-	_evDev->enableEvent(EV_KEY, KEY_L);
-	_evDev->enableEvent(EV_KEY, KEY_M);
-	_evDev->enableEvent(EV_KEY, KEY_N);
-	_evDev->enableEvent(EV_KEY, KEY_O);
-	_evDev->enableEvent(EV_KEY, KEY_P);
-	_evDev->enableEvent(EV_KEY, KEY_Q);
-	_evDev->enableEvent(EV_KEY, KEY_R);
-	_evDev->enableEvent(EV_KEY, KEY_S);
-	_evDev->enableEvent(EV_KEY, KEY_T);
-	_evDev->enableEvent(EV_KEY, KEY_U);
-	_evDev->enableEvent(EV_KEY, KEY_V);
-	_evDev->enableEvent(EV_KEY, KEY_W);
-	_evDev->enableEvent(EV_KEY, KEY_X);
-	_evDev->enableEvent(EV_KEY, KEY_Y);
-	_evDev->enableEvent(EV_KEY, KEY_Z);
-	_evDev->enableEvent(EV_KEY, KEY_1);
-	_evDev->enableEvent(EV_KEY, KEY_2);
-	_evDev->enableEvent(EV_KEY, KEY_3);
-	_evDev->enableEvent(EV_KEY, KEY_4);
-	_evDev->enableEvent(EV_KEY, KEY_5);
-	_evDev->enableEvent(EV_KEY, KEY_6);
-	_evDev->enableEvent(EV_KEY, KEY_7);
-	_evDev->enableEvent(EV_KEY, KEY_8);
-	_evDev->enableEvent(EV_KEY, KEY_9);
-	_evDev->enableEvent(EV_KEY, KEY_0);
-	_evDev->enableEvent(EV_KEY, KEY_ENTER);
-	_evDev->enableEvent(EV_KEY, KEY_ESC);
-	_evDev->enableEvent(EV_KEY, KEY_BACKSPACE);
-	_evDev->enableEvent(EV_KEY, KEY_TAB);
-	_evDev->enableEvent(EV_KEY, KEY_SPACE);
-	_evDev->enableEvent(EV_KEY, KEY_MINUS);
-	_evDev->enableEvent(EV_KEY, KEY_EQUAL);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTBRACE);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTBRACE);
-	_evDev->enableEvent(EV_KEY, KEY_BACKSLASH);
-	_evDev->enableEvent(EV_KEY, KEY_SEMICOLON);
-	_evDev->enableEvent(EV_KEY, KEY_COMMA);
-	_evDev->enableEvent(EV_KEY, KEY_DOT);
-	_evDev->enableEvent(EV_KEY, KEY_SLASH);
-	_evDev->enableEvent(EV_KEY, KEY_HOME);
-	_evDev->enableEvent(EV_KEY, KEY_PAGEUP);
-	_evDev->enableEvent(EV_KEY, KEY_DELETE);
-	_evDev->enableEvent(EV_KEY, KEY_END);
-	_evDev->enableEvent(EV_KEY, KEY_PAGEDOWN);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFT);
-	_evDev->enableEvent(EV_KEY, KEY_DOWN);
-	_evDev->enableEvent(EV_KEY, KEY_UP);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTCTRL);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTSHIFT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTALT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTMETA);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTCTRL);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTSHIFT);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTALT);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTMETA);
-	_evDev->enableEvent(EV_KEY, KEY_F1);
-	_evDev->enableEvent(EV_KEY, KEY_F2);
-	_evDev->enableEvent(EV_KEY, KEY_F3);
-	_evDev->enableEvent(EV_KEY, KEY_F4);
-	_evDev->enableEvent(EV_KEY, KEY_F5);
-	_evDev->enableEvent(EV_KEY, KEY_F6);
-	_evDev->enableEvent(EV_KEY, KEY_F7);
-	_evDev->enableEvent(EV_KEY, KEY_F8);
-	_evDev->enableEvent(EV_KEY, KEY_F9);
-	_evDev->enableEvent(EV_KEY, KEY_F10);
-	_evDev->enableEvent(EV_KEY, KEY_F11);
-	_evDev->enableEvent(EV_KEY, KEY_F12);
-	_evDev->enableEvent(EV_KEY, KEY_KP1);
-	_evDev->enableEvent(EV_KEY, KEY_KP2);
-	_evDev->enableEvent(EV_KEY, KEY_KP3);
-	_evDev->enableEvent(EV_KEY, KEY_KP4);
-	_evDev->enableEvent(EV_KEY, KEY_KP5);
-	_evDev->enableEvent(EV_KEY, KEY_KP6);
-	_evDev->enableEvent(EV_KEY, KEY_KP7);
-	_evDev->enableEvent(EV_KEY, KEY_KP8);
-	_evDev->enableEvent(EV_KEY, KEY_KP9);
-	_evDev->enableEvent(EV_KEY, KEY_KP0);
-	_evDev->enableEvent(EV_KEY, KEY_KPMINUS);
-	_evDev->enableEvent(EV_KEY, KEY_KPPLUS);
-	_evDev->enableEvent(EV_KEY, KEY_KPDOT);
-	_evDev->enableEvent(EV_KEY, KEY_KPASTERISK);
-	_evDev->enableEvent(EV_KEY, KEY_KPSLASH);
-	_evDev->enableEvent(EV_KEY, KEY_KPENTER);
+	// libevdev drops codes that are not advertised, so derive the advertised keys from the tables.
+	auto noPrefix = _codeSet == 1 ? scanSet1NoPrefix : scanSet2NoPrefix;
+	auto e0 = _codeSet == 1 ? scanSet1E0 : scanSet2E0;
+	for (int data = 0; data < 256; data++) {
+		for (int key : {noPrefix(data), e0(data)}) {
+			if (key != KEY_RESERVED)
+				_evDev->enableEvent(EV_KEY, key);
+		}
+	}
+	// The E1 sequences and the Hanja/Hangeul bytes are decoded outside of the tables.
+	_evDev->enableEvent(EV_KEY, KEY_PAUSE);
+	_evDev->enableEvent(EV_KEY, KEY_HANJA);
+	_evDev->enableEvent(EV_KEY, KEY_HANGEUL);
 
 	// Create an mbus object for the partition.
 	mbus_ng::Properties descriptor{
@@ -767,24 +690,63 @@ int scanSet1NoPrefix(uint8_t data) {
 		case 0x51: return KEY_KP3;
 		case 0x52: return KEY_KP0;
 		case 0x53: return KEY_KPDOT;
+		case 0x54: return KEY_SYSRQ;
+		case 0x56: return KEY_102ND;
 		case 0x57: return KEY_F11;
 		case 0x58: return KEY_F12;
+		case 0x59: return KEY_KPEQUAL;
+		case 0x5C: return KEY_KPJPCOMMA;
+		case 0x5D: return KEY_F13;
+		case 0x5E: return KEY_F14;
+		case 0x5F: return KEY_F15;
+		case 0x64: return KEY_F13;
+		case 0x65: return KEY_F14;
+		case 0x66: return KEY_F15;
+		case 0x67: return KEY_F16;
+		case 0x68: return KEY_F17;
+		case 0x69: return KEY_F18;
+		case 0x6A: return KEY_F19;
+		case 0x6B: return KEY_F20;
+		case 0x6C: return KEY_F21;
+		case 0x6D: return KEY_F22;
+		case 0x6E: return KEY_F23;
+		case 0x70: return KEY_KATAKANAHIRAGANA;
+		case 0x73: return KEY_RO;
+		case 0x76: return KEY_F24;
+		case 0x77: return KEY_HIRAGANA;
+		case 0x78: return KEY_KATAKANA;
+		case 0x79: return KEY_HENKAN;
+		case 0x7B: return KEY_MUHENKAN;
+		case 0x7D: return KEY_YEN;
+		case 0x7E: return KEY_KPCOMMA;
 		default: return KEY_RESERVED;
 	}
 }
 
 int scanSet1E0(uint8_t data) {
 	switch (data) {
+		case 0x10: return KEY_PREVIOUSSONG;
+		case 0x19: return KEY_NEXTSONG;
 		case 0x1C: return KEY_KPENTER;
 		case 0x1D: return KEY_RIGHTCTRL;
+		case 0x20: return KEY_MUTE;
+		case 0x21: return KEY_CALC;
+		case 0x22: return KEY_PLAYPAUSE;
+		case 0x24: return KEY_STOPCD;
+		case 0x2E: return KEY_VOLUMEDOWN;
+		case 0x30: return KEY_VOLUMEUP;
+		case 0x32: return KEY_HOMEPAGE;
 		case 0x35: return KEY_KPSLASH;
 		case 0x37: return KEY_SYSRQ;
 		case 0x38: return KEY_RIGHTALT;
+		case 0x46: return KEY_PAUSE;
 		case 0x47: return KEY_HOME;
 		case 0x48: return KEY_UP;
 		case 0x49: return KEY_PAGEUP;
 		case 0x4B: return KEY_LEFT;
+		case 0x4C: return KEY_MACRO;
 		case 0x4D: return KEY_RIGHT;
+		case 0x4E: return KEY_KPPLUSMINUS;
 		case 0x4F: return KEY_END;
 		case 0x50: return KEY_DOWN;
 		case 0x51: return KEY_PAGEDOWN;
@@ -793,6 +755,19 @@ int scanSet1E0(uint8_t data) {
 		case 0x5B: return KEY_LEFTMETA;
 		case 0x5C: return KEY_RIGHTMETA;
 		case 0x5D: return KEY_COMPOSE;
+		case 0x5E: return KEY_POWER;
+		case 0x5F: return KEY_SLEEP;
+		case 0x63: return KEY_WAKEUP;
+		case 0x65: return KEY_SEARCH;
+		case 0x66: return KEY_BOOKMARKS;
+		case 0x67: return KEY_REFRESH;
+		case 0x68: return KEY_STOP;
+		case 0x69: return KEY_FORWARD;
+		case 0x6A: return KEY_BACK;
+		case 0x6B: return KEY_COMPUTER;
+		case 0x6C: return KEY_MAIL;
+		case 0x6D: return KEY_MEDIA;
+		case 0x6F: return KEY_MACRO;
 		default: return KEY_RESERVED;
 	}
 }
@@ -808,50 +783,65 @@ int scanSet1E1(uint8_t data1, uint8_t data2) {
 int scanSet2NoPrefix(uint8_t data) {
 	switch (data) {
 		case 0x01: return KEY_F9;
+		case 0x02: return KEY_F7;
 		case 0x03: return KEY_F5;
 		case 0x04: return KEY_F3;
 		case 0x05: return KEY_F1;
 		case 0x06: return KEY_F2;
 		case 0x07: return KEY_F12;
+		case 0x08: return KEY_F13;
 		case 0x09: return KEY_F10;
 		case 0x0A: return KEY_F8;
 		case 0x0B: return KEY_F6;
 		case 0x0C: return KEY_F4;
 		case 0x0D: return KEY_TAB;
 		case 0x0E: return KEY_GRAVE;
+		case 0x0F: return KEY_KPEQUAL;
+		case 0x10: return KEY_F14;
 		case 0x11: return KEY_LEFTALT;
 		case 0x12: return KEY_LEFTSHIFT;
+		case 0x13: return KEY_KATAKANAHIRAGANA;
 		case 0x14: return KEY_LEFTCTRL;
 		case 0x15: return KEY_Q;
 		case 0x16: return KEY_1;
+		case 0x18: return KEY_F15;
 		case 0x1A: return KEY_Z;
 		case 0x1B: return KEY_S;
 		case 0x1C: return KEY_A;
 		case 0x1D: return KEY_W;
 		case 0x1E: return KEY_2;
+		case 0x20: return KEY_F16;
 		case 0x21: return KEY_C;
 		case 0x22: return KEY_X;
 		case 0x23: return KEY_D;
 		case 0x24: return KEY_E;
 		case 0x25: return KEY_4;
 		case 0x26: return KEY_3;
+		case 0x27: return KEY_KPJPCOMMA;
+		case 0x28: return KEY_F17;
 		case 0x29: return KEY_SPACE;
 		case 0x2A: return KEY_V;
 		case 0x2B: return KEY_F;
 		case 0x2C: return KEY_T;
 		case 0x2D: return KEY_R;
 		case 0x2E: return KEY_5;
+		case 0x2F: return KEY_F13;
+		case 0x30: return KEY_F18;
 		case 0x31: return KEY_N;
 		case 0x32: return KEY_B;
 		case 0x33: return KEY_H;
 		case 0x34: return KEY_G;
 		case 0x35: return KEY_Y;
 		case 0x36: return KEY_6;
+		case 0x37: return KEY_F14;
+		case 0x38: return KEY_F19;
 		case 0x3A: return KEY_M;
 		case 0x3B: return KEY_J;
 		case 0x3C: return KEY_U;
 		case 0x3D: return KEY_7;
 		case 0x3E: return KEY_8;
+		case 0x3F: return KEY_F15;
+		case 0x40: return KEY_F20;
 		case 0x41: return KEY_COMMA;
 		case 0x42: return KEY_K;
 		case 0x76: return KEY_ESC;
@@ -859,24 +849,36 @@ int scanSet2NoPrefix(uint8_t data) {
 		case 0x44: return KEY_O;
 		case 0x45: return KEY_0;
 		case 0x46: return KEY_9;
+		case 0x48: return KEY_F21;
 		case 0x49: return KEY_DOT;
 		case 0x4A: return KEY_SLASH;
 		case 0x4B: return KEY_L;
 		case 0x4C: return KEY_SEMICOLON;
 		case 0x4D: return KEY_P;
 		case 0x4E: return KEY_MINUS;
+		case 0x50: return KEY_F22;
+		case 0x51: return KEY_RO;
 		case 0x52: return KEY_APOSTROPHE;
 		case 0x54: return KEY_LEFTBRACE;
 		case 0x55: return KEY_EQUAL;
+		case 0x57: return KEY_F23;
 		case 0x58: return KEY_CAPSLOCK;
 		case 0x59: return KEY_RIGHTSHIFT;
 		case 0x5A: return KEY_ENTER;
 		case 0x5B: return KEY_RIGHTBRACE;
 		case 0x5D: return KEY_BACKSLASH;
+		case 0x5F: return KEY_F24;
+		case 0x61: return KEY_102ND;
+		case 0x62: return KEY_HIRAGANA;
+		case 0x63: return KEY_KATAKANA;
+		case 0x64: return KEY_HENKAN;
 		case 0x66: return KEY_BACKSPACE;
+		case 0x67: return KEY_MUHENKAN;
 		case 0x69: return KEY_KP1;
+		case 0x6A: return KEY_YEN;
 		case 0x6B: return KEY_KP4;
 		case 0x6C: return KEY_KP7;
+		case 0x6D: return KEY_KPCOMMA;
 		case 0x70: return KEY_KP0;
 		case 0x71: return KEY_KPDOT;
 		case 0x72: return KEY_KP2;
@@ -891,31 +893,58 @@ int scanSet2NoPrefix(uint8_t data) {
 		case 0x7C: return KEY_KPASTERISK;
 		case 0x7D: return KEY_KP9;
 		case 0x7E: return KEY_SCROLLLOCK;
+		case 0x7F: return KEY_SYSRQ;
 		case 0x83: return KEY_F7;
+		case 0x84: return KEY_SYSRQ;
 		default: return KEY_RESERVED;
 	}
 }
 
 int scanSet2E0(uint8_t data) {
 	switch (data) {
+		case 0x10: return KEY_SEARCH;
 		case 0x11: return KEY_RIGHTALT;
 		case 0x14: return KEY_RIGHTCTRL;
+		case 0x15: return KEY_PREVIOUSSONG;
+		case 0x18: return KEY_BOOKMARKS;
 		case 0x1F: return KEY_LEFTMETA;
+		case 0x20: return KEY_REFRESH;
+		case 0x21: return KEY_VOLUMEDOWN;
+		case 0x23: return KEY_MUTE;
 		case 0x27: return KEY_RIGHTMETA;
+		case 0x28: return KEY_STOP;
+		case 0x2B: return KEY_CALC;
 		case 0x2F: return KEY_COMPOSE;
+		case 0x30: return KEY_FORWARD;
+		case 0x32: return KEY_VOLUMEUP;
+		case 0x34: return KEY_PLAYPAUSE;
+		case 0x37: return KEY_POWER;
+		case 0x38: return KEY_BACK;
+		case 0x3A: return KEY_HOMEPAGE;
+		case 0x3B: return KEY_STOPCD;
+		case 0x3F: return KEY_SLEEP;
+		case 0x40: return KEY_COMPUTER;
+		case 0x48: return KEY_MAIL;
 		case 0x4A: return KEY_KPSLASH;
+		case 0x4D: return KEY_NEXTSONG;
+		case 0x50: return KEY_MEDIA;
 		case 0x5A: return KEY_KPENTER;
+		case 0x5E: return KEY_WAKEUP;
 		case 0x69: return KEY_END;
 		case 0x6B: return KEY_LEFT;
 		case 0x6C: return KEY_HOME;
+		case 0x6F: return KEY_MACRO;
 		case 0x70: return KEY_INSERT;
 		case 0x71: return KEY_DELETE;
 		case 0x72: return KEY_DOWN;
+		case 0x73: return KEY_MACRO;
 		case 0x74: return KEY_RIGHT;
 		case 0x75: return KEY_UP;
+		case 0x79: return KEY_KPPLUSMINUS;
 		case 0x7A: return KEY_PAGEDOWN;
 		case 0x7C: return KEY_SYSRQ;
 		case 0x7D: return KEY_PAGEUP;
+		case 0x7E: return KEY_PAUSE;
 		default: return KEY_RESERVED;
 	}
 }
@@ -935,6 +964,17 @@ async::detached Controller::KbdDevice::processReports() {
 		uint8_t byte0, byte1, byte2;
 
 		byte0 = (co_await _port->pullByte()).value();
+
+		// The Hanja and Hangeul keys send a single byte on press and nothing on release.
+		if (byte0 == 0xF1 || byte0 == 0xF2) {
+			key = byte0 == 0xF1 ? KEY_HANJA : KEY_HANGEUL;
+			_evDev->emitEvent(EV_KEY, key, 1);
+			_evDev->emitEvent(EV_SYN, SYN_REPORT, 0);
+			_evDev->emitEvent(EV_KEY, key, 0);
+			_evDev->emitEvent(EV_SYN, SYN_REPORT, 0);
+			_evDev->notify();
+			continue;
+		}
 
 		if (_codeSet == 1) {
 			if (byte0 == 0xE0) {
@@ -983,6 +1023,10 @@ async::detached Controller::KbdDevice::processReports() {
 				key = scanSet2NoPrefix(byte0);
 			}
 		}
+
+		// Unknown codes and the E0-prefixed fake shifts do not correspond to a key.
+		if (key == KEY_RESERVED)
+			continue;
 
 		_evDev->emitEvent(EV_KEY, key, !released);
 		_evDev->emitEvent(EV_SYN, SYN_REPORT, 0);
