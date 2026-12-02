@@ -968,16 +968,7 @@ HelError helAlterMemoryIndirection(HelHandle indirectHandle, size_t slot,
 		cacheFlags = slice->getCachingFlags();
 	}
 
-	if(auto e = indirectView->setIndirection(slot, std::move(memoryView), offset, size, cacheFlags);
-			e != Error::success) {
-		if(e == Error::illegalObject) {
-			return kHelErrUnsupportedOperation;
-		}else{
-			assert(e == Error::outOfBounds);
-			return kHelErrOutOfBounds;
-		}
-	}
-	return kHelErrNone;
+	return translateError(indirectView->setIndirection(slot, std::move(memoryView), offset, size, cacheFlags));
 }
 
 HelError helCreateSliceView(HelHandle memoryHandle,
@@ -2097,10 +2088,8 @@ HelError helPointerPhysical(HelHandle spaceHandle, const void *pointer, uintptr_
 			thisThread->pagingWorkQueue().get()
 		);
 	}
-	if(!physicalOrError) {
-		assert(physicalOrError.error() == Error::fault);
-		return kHelErrFault;
-	}
+	if(!physicalOrError)
+		return translateError(physicalOrError.error());
 
 	*physical = physicalOrError.value() + disp;
 
@@ -2760,14 +2749,7 @@ HelError helResume(HelHandle handle) {
 		return translateError(threadOutcome.error());
 	auto thread = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*threadOutcome));
 
-	if(auto e = Thread::resumeOther(thread); e != Error::success) {
-		if(e == Error::threadExited)
-			return kHelErrThreadTerminated;
-		assert(e == Error::illegalState);
-		return kHelErrIllegalState;
-	}
-
-	return kHelErrNone;
+	return translateError(Thread::resumeOther(thread));
 }
 
 HelError helLoadRegisters(HelHandle handle, int set, void *image) {
@@ -4144,7 +4126,7 @@ HelError helFutexWake(int *pointer, unsigned int count) {
 		thisThread->pagingWorkQueue().get()
 	);
 	if(!result)
-		return kHelErrFault;
+		return translateError(result.error());
 
 	return kHelErrNone;
 }
@@ -4407,12 +4389,7 @@ HelError helAcknowledgeIrq(HelHandle handle, uint32_t flags, uint64_t sequence) 
 		error = IrqPin::kickSink(irq.get(), flags & kHelAckClear);
 	}
 
-	if(error == Error::illegalArgs) {
-		return kHelErrIllegalArgs;
-	}else{
-		assert(error == Error::success);
-		return kHelErrNone;
-	}
+	return translateError(error);
 }
 
 HelError doSubmitAwaitPressure(HelHandle hierarchyHandle, smarter::shared_ptr<IpcQueue> queue,
