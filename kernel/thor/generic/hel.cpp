@@ -4125,7 +4125,7 @@ HelError helFutexWake(int *pointer, unsigned int count) {
 		thisThread->pagingWorkQueue().get()
 	);
 	if(!result)
-		return kHelErrFault;
+		return translateError(result.error());
 
 	return kHelErrNone;
 }
