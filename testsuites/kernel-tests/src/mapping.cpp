@@ -74,3 +74,18 @@ DEFINE_TEST(unmapPartialPreserve, ([] {
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p, kHelPageSize));
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p + (2 * kHelPageSize), kHelPageSize));
 }))
+
+DEFINE_TEST(pointerPhysicalZeroMemory, ([] {
+	HelHandle handle;
+	HEL_CHECK(helObtainHandle(kHelObtainZeroMemory, &handle));
+	void *window;
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, nullptr, 0, kHelPageSize,
+			kHelMapProtRead, &window));
+
+	// The shared zero page cannot be made mutable for DMA.
+	uintptr_t physical;
+	assert(helPointerPhysical(kHelNullHandle, window, &physical) == kHelErrBadPermissions);
+
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
+}))
