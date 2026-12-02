@@ -2487,7 +2487,9 @@ HelError doSubmitLockMemoryView(HelHandle handle, smarter::shared_ptr<IpcQueue> 
 
 		// Touch the memory range.
 		// TODO: this should be optional (it is only really useful for no-backing mappings).
-		auto touchOutcome = co_await onExceptionalWq(memory->touchFullRange(offset, size, fetchRequireMutable, {}));
+		// Mutable pages are not required: views that replace pages on write (i.e., CoW)
+		// materialize the pages that lockRange() covers regardless of the fetch flags.
+		auto touchOutcome = co_await onExceptionalWq(memory->touchFullRange(offset, size, fetchNone, {}));
 		if(!touchOutcome) {
 			HelHandleResult helResult{.error = translateError(touchOutcome.error())};
 			QueueSource ipcSource{&helResult, sizeof(HelHandleResult), nullptr};
