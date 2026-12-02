@@ -148,3 +148,155 @@ async::result<void> testInvalidateRange() {
 DEFINE_TEST(invalidateRange, ([] {
 	async::run(testInvalidateRange(), helix::currentDispatcher);
 }))
+
+namespace {
+
+// Handles a single writeback request for the first page and checks the data that is written back.
+async::result<void> expectWriteback(helix::BorrowedDescriptor backingMemory, std::byte expected) {
+	helix::ManageMemory manage;
+	auto submit = helix::submitManageMemory(backingMemory, &manage,
+			helix::Dispatcher::global());
+	co_await submit.async_wait();
+	HEL_CHECK(manage.error());
+	assert(manage.type() == kHelManageWriteback);
+	assert(manage.offset() == 0 && manage.length() == kHelPageSize);
+	std::byte data;
+	auto read = co_await helix_ng::readMemory(backingMemory, 0, 1, &data);
+	HEL_CHECK(read.error());
+	assert(data == expected);
+	HEL_CHECK(helUpdateMemory(backingMemory.getHandle(), kHelManageWriteback,
+			manage.offset(), manage.length()));
+}
+
+async::result<void> lockFirstPage(helix::BorrowedDescriptor memory, helix::LockMemoryView *lockMemory) {
+	auto submit = helix::submitLockMemoryView(memory, lockMemory,
+			0, kHelPageSize, helix::Dispatcher::global());
+	co_await submit.async_wait();
+	HEL_CHECK(lockMemory->error());
+}
+
+// helGetCredentials() writes user memory through the kernel and reports kHelErrFault if the
+// store faults, letting us probe write access without faulting the test itself.
+HelError probeWrite(void *pointer) {
+	return helGetCredentials(kHelThisThread, 0, static_cast<char *>(pointer));
+}
+
+async::result<void> testWriteProtectMemory() {
+	HelHandle backingHandle, frontalHandle;
+	HEL_CHECK(helCreateManagedMemory(core::getProcessHierarchy(), 2 * kHelPageSize, 0,
+			&backingHandle, &frontalHandle));
+	helix::UniqueDescriptor backingMemory{backingHandle};
+	helix::UniqueDescriptor frontalMemory{frontalHandle};
+
+	// Only the backing view can change the write protection.
+	auto frontalProtect = co_await helix_ng::writeProtectMemory(frontalMemory, 0);
+	assert(frontalProtect.error() == kHelErrUnsupportedOperation);
+
+	// Pin the initialized first page so that faults on it need no page service.
+	helix::LockMemoryView lockMemory;
+	co_await async::when_all(
+		handleManageRequests(backingMemory, 1),
+		lockFirstPage(frontalMemory, &lockMemory)
+	);
+	auto lock = lockMemory.descriptor();
+
+	// The first mapping has a writable (and dirty) PTE when the write protection is established,
+	// the second mapping has no PTE at all.
+	helix::Mapping first{frontalMemory, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite};
+	helix::Mapping second{frontalMemory, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite};
+	auto p = static_cast<volatile std::byte *>(first.get());
+	p[0] = std::byte{42};
+
+	auto protect = co_await helix_ng::writeProtectMemory(backingMemory, 0);
+	HEL_CHECK(protect.error());
+
+	// Reads still work, both through the mappings and through the view.
+	assert(p[0] == std::byte{42});
+	std::byte data{};
+	auto read = co_await helix_ng::readMemory(frontalMemory, 0, 1, &data);
+	HEL_CHECK(read.error());
+	assert(data == std::byte{42});
+
+	// Writes are refused, both through the mappings and through the view.
+	assert(probeWrite(first.get()) == kHelErrFault);
+	assert(probeWrite(second.get()) == kHelErrFault);
+	std::byte value{43};
+	auto write = co_await helix_ng::writeMemory(frontalMemory, 0, 1, &value);
+	assert(write.error() == kHelErrBadPermissions);
+	assert(p[0] == std::byte{42});
+
+	// Private copies of the write-protected memory stay writable.
+	{
+		HelHandle copyHandle;
+		HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle,
+				frontalMemory.getHandle(), 0, kHelPageSize, &copyHandle));
+		helix::UniqueDescriptor copyMemory{copyHandle};
+		helix::Mapping copy{copyMemory, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite};
+		auto q = static_cast<volatile std::byte *>(copy.get());
+		assert(q[0] == std::byte{42});
+		q[0] = std::byte{43};
+		assert(q[0] == std::byte{43});
+		assert(p[0] == std::byte{42});
+	}
+
+	// Locking does not require mutable pages.
+	helix::LockMemoryView protectedLockMemory;
+	co_await lockFirstPage(frontalMemory, &protectedLockMemory);
+	auto protectedLock = protectedLockMemory.descriptor();
+
+	// Establishing the write protection must have collected the dirty PTE.
+	co_await async::when_all(
+		expectWriteback(backingMemory, std::byte{42}),
+		async::lambda([&]() -> async::result<void> {
+			auto result = co_await helix_ng::writebackFence(backingMemory, 0, 2 * kHelPageSize);
+			HEL_CHECK(result.error());
+		})()
+	);
+
+	// The backing view stays writable such that pages can still be initialized.
+	co_await async::when_all(
+		handleManageRequests(backingMemory, 1),
+		async::lambda([&]() -> async::result<void> {
+			auto result = co_await helix_ng::readMemory(frontalMemory, kHelPageSize, 1, &data);
+			HEL_CHECK(result.error());
+		})()
+	);
+
+	// None of the accesses above dirtied a page: this would wait for a writeback request.
+	auto cleanFence = co_await helix_ng::writebackFence(backingMemory, 0, 2 * kHelPageSize);
+	HEL_CHECK(cleanFence.error());
+
+	// Lifting the write protection lets the existing mappings fault in writable pages again.
+	auto lift = co_await helix_ng::writeProtectMemory(backingMemory, kHelWriteProtectLift);
+	HEL_CHECK(lift.error());
+	p[0] = std::byte{44};
+	assert(p[0] == std::byte{44});
+
+	co_await async::when_all(
+		expectWriteback(backingMemory, std::byte{44}),
+		async::lambda([&]() -> async::result<void> {
+			auto result = co_await helix_ng::writebackFence(backingMemory, 0, 2 * kHelPageSize);
+			HEL_CHECK(result.error());
+		})()
+	);
+
+	// Writes through the view work again as well.
+	value = std::byte{45};
+	auto liftedWrite = co_await helix_ng::writeMemory(frontalMemory, 0, 1, &value);
+	HEL_CHECK(liftedWrite.error());
+	assert(p[0] == std::byte{45});
+
+	co_await async::when_all(
+		expectWriteback(backingMemory, std::byte{45}),
+		async::lambda([&]() -> async::result<void> {
+			auto result = co_await helix_ng::writebackFence(backingMemory, 0, 2 * kHelPageSize);
+			HEL_CHECK(result.error());
+		})()
+	);
+}
+
+} // anonymous namespace
+
+DEFINE_TEST(writeProtectMemory, ([] {
+	async::run(testWriteProtectMemory(), helix::currentDispatcher);
+}))
