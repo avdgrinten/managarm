@@ -383,6 +383,11 @@ async::result<void> Controller::Port::init() {
 	co_await _device->run();
 }
 
+int scanSet1NoPrefix(uint8_t data);
+int scanSet1E0(uint8_t data);
+int scanSet2NoPrefix(uint8_t data);
+int scanSet2E0(uint8_t data);
+
 async::result<void> Controller::KbdDevice::run() {
 	// Set scancode set 2.
 	auto res1 = co_await submitCommand(device_cmd::SetScancodeSet{}, 2);
@@ -410,101 +415,17 @@ async::result<void> Controller::KbdDevice::run() {
 	//setup evdev stuff
 	_evDev = std::make_shared<EventDevice>("PS/2 keyboard");
 
-	_evDev->enableEvent(EV_KEY, KEY_A);
-	_evDev->enableEvent(EV_KEY, KEY_B);
-	_evDev->enableEvent(EV_KEY, KEY_C);
-	_evDev->enableEvent(EV_KEY, KEY_D);
-	_evDev->enableEvent(EV_KEY, KEY_E);
-	_evDev->enableEvent(EV_KEY, KEY_F);
-	_evDev->enableEvent(EV_KEY, KEY_G);
-	_evDev->enableEvent(EV_KEY, KEY_H);
-	_evDev->enableEvent(EV_KEY, KEY_I);
-	_evDev->enableEvent(EV_KEY, KEY_J);
-	_evDev->enableEvent(EV_KEY, KEY_K);
-	_evDev->enableEvent(EV_KEY, KEY_L);
-	_evDev->enableEvent(EV_KEY, KEY_M);
-	_evDev->enableEvent(EV_KEY, KEY_N);
-	_evDev->enableEvent(EV_KEY, KEY_O);
-	_evDev->enableEvent(EV_KEY, KEY_P);
-	_evDev->enableEvent(EV_KEY, KEY_Q);
-	_evDev->enableEvent(EV_KEY, KEY_R);
-	_evDev->enableEvent(EV_KEY, KEY_S);
-	_evDev->enableEvent(EV_KEY, KEY_T);
-	_evDev->enableEvent(EV_KEY, KEY_U);
-	_evDev->enableEvent(EV_KEY, KEY_V);
-	_evDev->enableEvent(EV_KEY, KEY_W);
-	_evDev->enableEvent(EV_KEY, KEY_X);
-	_evDev->enableEvent(EV_KEY, KEY_Y);
-	_evDev->enableEvent(EV_KEY, KEY_Z);
-	_evDev->enableEvent(EV_KEY, KEY_1);
-	_evDev->enableEvent(EV_KEY, KEY_2);
-	_evDev->enableEvent(EV_KEY, KEY_3);
-	_evDev->enableEvent(EV_KEY, KEY_4);
-	_evDev->enableEvent(EV_KEY, KEY_5);
-	_evDev->enableEvent(EV_KEY, KEY_6);
-	_evDev->enableEvent(EV_KEY, KEY_7);
-	_evDev->enableEvent(EV_KEY, KEY_8);
-	_evDev->enableEvent(EV_KEY, KEY_9);
-	_evDev->enableEvent(EV_KEY, KEY_0);
-	_evDev->enableEvent(EV_KEY, KEY_ENTER);
-	_evDev->enableEvent(EV_KEY, KEY_ESC);
-	_evDev->enableEvent(EV_KEY, KEY_BACKSPACE);
-	_evDev->enableEvent(EV_KEY, KEY_TAB);
-	_evDev->enableEvent(EV_KEY, KEY_SPACE);
-	_evDev->enableEvent(EV_KEY, KEY_MINUS);
-	_evDev->enableEvent(EV_KEY, KEY_EQUAL);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTBRACE);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTBRACE);
-	_evDev->enableEvent(EV_KEY, KEY_BACKSLASH);
-	_evDev->enableEvent(EV_KEY, KEY_SEMICOLON);
-	_evDev->enableEvent(EV_KEY, KEY_COMMA);
-	_evDev->enableEvent(EV_KEY, KEY_DOT);
-	_evDev->enableEvent(EV_KEY, KEY_SLASH);
-	_evDev->enableEvent(EV_KEY, KEY_HOME);
-	_evDev->enableEvent(EV_KEY, KEY_PAGEUP);
-	_evDev->enableEvent(EV_KEY, KEY_DELETE);
-	_evDev->enableEvent(EV_KEY, KEY_END);
-	_evDev->enableEvent(EV_KEY, KEY_PAGEDOWN);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFT);
-	_evDev->enableEvent(EV_KEY, KEY_DOWN);
-	_evDev->enableEvent(EV_KEY, KEY_UP);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTCTRL);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTSHIFT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTALT);
-	_evDev->enableEvent(EV_KEY, KEY_LEFTMETA);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTCTRL);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTSHIFT);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTALT);
-	_evDev->enableEvent(EV_KEY, KEY_RIGHTMETA);
-	_evDev->enableEvent(EV_KEY, KEY_F1);
-	_evDev->enableEvent(EV_KEY, KEY_F2);
-	_evDev->enableEvent(EV_KEY, KEY_F3);
-	_evDev->enableEvent(EV_KEY, KEY_F4);
-	_evDev->enableEvent(EV_KEY, KEY_F5);
-	_evDev->enableEvent(EV_KEY, KEY_F6);
-	_evDev->enableEvent(EV_KEY, KEY_F7);
-	_evDev->enableEvent(EV_KEY, KEY_F8);
-	_evDev->enableEvent(EV_KEY, KEY_F9);
-	_evDev->enableEvent(EV_KEY, KEY_F10);
-	_evDev->enableEvent(EV_KEY, KEY_F11);
-	_evDev->enableEvent(EV_KEY, KEY_F12);
-	_evDev->enableEvent(EV_KEY, KEY_KP1);
-	_evDev->enableEvent(EV_KEY, KEY_KP2);
-	_evDev->enableEvent(EV_KEY, KEY_KP3);
-	_evDev->enableEvent(EV_KEY, KEY_KP4);
-	_evDev->enableEvent(EV_KEY, KEY_KP5);
-	_evDev->enableEvent(EV_KEY, KEY_KP6);
-	_evDev->enableEvent(EV_KEY, KEY_KP7);
-	_evDev->enableEvent(EV_KEY, KEY_KP8);
-	_evDev->enableEvent(EV_KEY, KEY_KP9);
-	_evDev->enableEvent(EV_KEY, KEY_KP0);
-	_evDev->enableEvent(EV_KEY, KEY_KPMINUS);
-	_evDev->enableEvent(EV_KEY, KEY_KPPLUS);
-	_evDev->enableEvent(EV_KEY, KEY_KPDOT);
-	_evDev->enableEvent(EV_KEY, KEY_KPASTERISK);
-	_evDev->enableEvent(EV_KEY, KEY_KPSLASH);
-	_evDev->enableEvent(EV_KEY, KEY_KPENTER);
+	// libevdev drops codes that are not advertised, so derive the advertised keys from the tables.
+	auto noPrefix = _codeSet == 1 ? scanSet1NoPrefix : scanSet2NoPrefix;
+	auto e0 = _codeSet == 1 ? scanSet1E0 : scanSet2E0;
+	for (int data = 0; data < 256; data++) {
+		for (int key : {noPrefix(data), e0(data)}) {
+			if (key != KEY_RESERVED)
+				_evDev->enableEvent(EV_KEY, key);
+		}
+	}
+	// The E1 sequences only produce KEY_PAUSE.
+	_evDev->enableEvent(EV_KEY, KEY_PAUSE);
 
 	// Create an mbus object for the partition.
 	mbus_ng::Properties descriptor{
