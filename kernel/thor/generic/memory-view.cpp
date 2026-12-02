@@ -1812,7 +1812,8 @@ std::expected<smarter::shared_ptr<ManagedSpace>, Error> ManagedSpace::create(
 ManagedSpace::ManagedSpace(smarter::borrowed_ptr<Hierarchy> hierarchy, size_t length, bool readahead)
 : hierarchy{std::move(hierarchy)}, pages{AccountAllocator{this->hierarchy->controller()}},
 		numPages{length >> kPageShift}, readahead{readahead},
-		_evictQueue{frg::allocate_intrusive_shared<EvictionQueue>(Allocator{})},
+		_backingEvictQueue{frg::allocate_intrusive_shared<EvictionQueue>(Allocator{})},
+		_frontalEvictQueue{frg::allocate_intrusive_shared<EvictionQueue>(Allocator{})},
 		_slotStates{AccountAllocator{this->hierarchy->controller()}} {
 	assert(!(length & (kPageSize - 1)));
 }
@@ -2123,7 +2124,8 @@ coroutine<void> ManagedSpace::_runInvalidationLoop() {
 				processed.push_back(batch.pop_front());
 				count++;
 			}
-			co_await _evictQueue->breakRange(index << kPageShift, count << kPageShift);
+			co_await _backingEvictQueue->breakRange(index << kPageShift, count << kPageShift);
+			co_await _frontalEvictQueue->breakRange(index << kPageShift, count << kPageShift);
 		}
 
 		bool raiseDiscard = false;
@@ -3315,7 +3317,7 @@ Error BackingMemory::updateRange(ManageRequest type, size_t offset, size_t lengt
 				if(_managed->_slotStates.find(index))
 					return Error::illegalState;
 			}
-			if(length && _managed->_evictQueue->isObserved(offset, length))
+			if(length && _managed->_backingEvictQueue->isObserved(offset, length))
 				return Error::illegalState;
 		}
 
@@ -3460,7 +3462,8 @@ coroutine<frg::expected<Error>> BackingMemory::writebackFence(uintptr_t offset, 
 	// Mapped stores may only have dirtied PTEs, without marking the managed
 	// pages dirty yet. Collect them before waiting for the resulting writeback
 	// transactions.
-	co_await _managed->_evictQueue->cleanRange(offset, size);
+	co_await _managed->_backingEvictQueue->cleanRange(offset, size);
+	co_await _managed->_frontalEvictQueue->cleanRange(offset, size);
 
 	// Note that writebackFence() expedites writeback
 	// (otherwise, callers would need to wait for the full writebackDelayNanos).

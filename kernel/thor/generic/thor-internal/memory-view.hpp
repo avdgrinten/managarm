@@ -1157,8 +1157,11 @@ struct ManagedSpace : CacheBundle {
 	// Delay before dirty pages enter writeback. Longer delays allow for more coalescing.
 	uint64_t writebackDelayNanos = 200'000'000;
 
-	// Queue that BackingMemory/FrontalMemory mappings observe.
-	frg::intrusive_shared_ptr<EvictionQueue, Allocator> _evictQueue;
+	// Queue that BackingMemory mappings observe.
+	frg::intrusive_shared_ptr<EvictionQueue, Allocator> _backingEvictQueue;
+
+	// Queue that FrontalMemory mappings observe.
+	frg::intrusive_shared_ptr<EvictionQueue, Allocator> _frontalEvictQueue;
 
 	CachePagesList _dirtyList;
 
@@ -1307,7 +1310,7 @@ public:
 			smarter::shared_ptr<ManagedSpace> managed);
 
 	BackingMemory(CtorToken, smarter::shared_ptr<ManagedSpace> managed)
-	: MemoryView{managed->_evictQueue}, _managed{std::move(managed)} { }
+	: MemoryView{managed->_backingEvictQueue}, _managed{std::move(managed)} { }
 
 	BackingMemory(const BackingMemory &) = delete;
 
@@ -1343,7 +1346,7 @@ public:
 			smarter::shared_ptr<ManagedSpace> managed);
 
 	FrontalMemory(CtorToken, smarter::shared_ptr<ManagedSpace> managed)
-	: MemoryView{managed->_evictQueue}, _managed{std::move(managed)} { }
+	: MemoryView{managed->_frontalEvictQueue}, _managed{std::move(managed)} { }
 
 	FrontalMemory(const FrontalMemory &) = delete;
 
