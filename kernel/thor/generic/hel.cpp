@@ -2096,10 +2096,8 @@ HelError helPointerPhysical(HelHandle spaceHandle, const void *pointer, uintptr_
 			thisThread->pagingWorkQueue().get()
 		);
 	}
-	if(!physicalOrError) {
-		assert(physicalOrError.error() == Error::fault);
-		return kHelErrFault;
-	}
+	if(!physicalOrError)
+		return translateError(physicalOrError.error());
 
 	*physical = physicalOrError.value() + disp;
 
