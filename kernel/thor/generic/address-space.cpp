@@ -31,7 +31,8 @@ namespace {
 		return pageFlags;
 	}
 
-	// unmap() and protect() split mappings at both ends of the range, which must be page boundaries.
+	// map(), unmap() and protect() split holes or mappings at both ends of the range, which must be
+	// page boundaries.
 	bool isPageAlignedRange(VirtualAddr address, size_t length) {
 		if((address & (kPageSize - 1)) || (length & (kPageSize - 1)))
 			return false;
@@ -389,7 +390,9 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 		VirtualAddr address, size_t offset, size_t length, uint32_t flags) {
 	assert(currentIpl() == ipl::exceptionalWork);
 	assert(length);
-	assert(!(length % kPageSize));
+
+	if(!isPageAlignedRange(address, length))
+		co_return Error::illegalArgs;
 
 	size_t endOffset;
 	if (!(frg::safe_int{offset} + frg::safe_int{length}).into(endOffset))
