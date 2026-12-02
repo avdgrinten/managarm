@@ -918,6 +918,8 @@ static const uint32_t kHelSubmitActivateIommu = 21;
 static const uint32_t kHelSubmitSetSwapRegion = 23;
 //! SQ opcode: wait until reclaim stalls on an allocation that blocks a hierarchy.
 static const uint32_t kHelSubmitAwaitPressure = 24;
+//! SQ opcode: write-protect managed memory.
+static const uint32_t kHelSubmitWriteProtectMemory = 25;
 
 //! In-memory kernel/user-space queue.
 struct HelQueue {
@@ -1129,6 +1131,26 @@ struct HelSqInvalidateMemory {
 	//! Size of the range.
 	size_t size;
 	//! Flags (kHelInvalidate*).
+	uint32_t flags;
+};
+
+//! Flag for kHelSubmitWriteProtectMemory: lift the write protection instead of establishing it.
+static const uint32_t kHelWriteProtectLift = 1;
+
+//! SQ data for kHelSubmitWriteProtectMemory.
+//!
+//! Makes the frontal view of managed memory (see ::helCreateManagedMemory) read-only:
+//! writes through the frontal view fail with kHelErrBadPermissions and write accesses to its
+//! mappings fault (even if they are mapped with kHelMapProtWrite).
+//! Once the operation completes, pages are not dirtied through the frontal view anymore
+//! (pages that are already dirty are still written back, e.g., via ::kHelSubmitWritebackFence).
+//! The backing view is not affected.
+//! Requests that establish and lift the write protection of the same memory must not overlap.
+struct HelSqWriteProtectMemory {
+	//! Handle to the backing view of the managed memory.
+	//! Requires kHelRightManage.
+	HelHandle handle;
+	//! Flags (kHelWriteProtect*).
 	uint32_t flags;
 };
 

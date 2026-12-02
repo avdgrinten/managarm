@@ -498,6 +498,11 @@ public:
 	virtual coroutine<frg::expected<Error>> invalidateRange(uintptr_t offset, size_t size,
 			DiscardMode mode);
 
+	// Makes the frontal view of managed memory refuse mutable accesses, or lifts this again.
+	// Once this completes with enable set, neither mappings nor in-flight accesses
+	// of the frontal view dirty any pages (until the write protection is lifted).
+	virtual coroutine<std::expected<void, Error>> setWriteProtection(bool enable);
+
 	virtual Error setIndirection(size_t slot, smarter::shared_ptr<MemoryView> view,
 			uintptr_t offset, size_t size, CachingFlags flags);
 
@@ -1032,6 +1037,10 @@ struct ManagedSpace : CacheBundle {
 	// Must be called outside of locks.
 	void unlockPageAndRaise(ManagedPage *page, bool dirty);
 
+	// Like unlockPageAndRaise() but also ends a mutable access; see _mutableAccesses.
+	// Must be called outside of locks.
+	void _endMutableAccessAndRaise(ManagedPage *page, bool dirty);
+
 	// Lock the page's slot for the swap daemon (instead of lockPage()/unlockPage()).
 	// The page must be handed to the manager (see isHandedToManager()) when it is locked.
 	// Must be called under mutex.
@@ -1065,6 +1074,8 @@ struct ManagedSpace : CacheBundle {
 				return 0;
 			assert(page->physical != PhysicalAddr(-1));
 			lockPage(page);
+			if(isMutable)
+				_mutableAccesses++;
 			physical = page->physical;
 		}
 
@@ -1075,7 +1086,11 @@ struct ManagedSpace : CacheBundle {
 			result = fn(reinterpret_cast<uint8_t *>(accessor.get()) + misalign, chunk);
 		}
 		assert(!result.dirty || isMutable);
-		unlockPageAndRaise(page, result.dirty);
+		if(isMutable) {
+			_endMutableAccessAndRaise(page, result.dirty);
+		}else{
+			unlockPageAndRaise(page, false);
+		}
 		return chunk;
 	}
 
@@ -1153,6 +1168,18 @@ struct ManagedSpace : CacheBundle {
 
 	// Whether this space is a SwapSpace.
 	bool isSwapSpace = false;
+
+	// Whether FrontalMemory refuses to hand out mutable pages; see setWriteProtection().
+	// BackingMemory is not affected such that the manager can still initialize pages.
+	// Protected by mutex.
+	bool writeProtected = false;
+
+	// Number of in-flight accessPage() calls that may still dirty their page.
+	// Protected by mutex.
+	unsigned int _mutableAccesses = 0;
+
+	// Raised when _mutableAccesses drops to zero or when the write protection is lifted.
+	async::recurring_event _mutableAccessEvent;
 
 	// Delay before dirty pages enter writeback. Longer delays allow for more coalescing.
 	uint64_t writebackDelayNanos = 200'000'000;
@@ -1332,6 +1359,7 @@ public:
 	coroutine<frg::expected<Error>> writebackFence(uintptr_t offset, size_t size) override;
 	coroutine<frg::expected<Error>> invalidateRange(uintptr_t offset, size_t size,
 			DiscardMode mode) override;
+	coroutine<std::expected<void, Error>> setWriteProtection(bool enable) override;
 
 private:
 	smarter::shared_ptr<ManagedSpace> _managed;

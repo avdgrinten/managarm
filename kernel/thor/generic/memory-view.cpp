@@ -1133,6 +1133,10 @@ coroutine<frg::expected<Error>> MemoryView::invalidateRange(uintptr_t, size_t, D
 	co_return {};
 }
 
+coroutine<std::expected<void, Error>> MemoryView::setWriteProtection(bool) {
+	co_return std::unexpected{Error::unsupportedOperation};
+}
+
 coroutine<frg::expected<Error, MemoryNotification>> MemoryView::pollNotification() {
 	co_return Error::illegalObject;
 }
@@ -2747,6 +2751,34 @@ void ManagedSpace::unlockPageAndRaise(ManagedPage *page, bool dirty) {
 		_discardEvent.raise();
 }
 
+void ManagedSpace::_endMutableAccessAndRaise(ManagedPage *page, bool dirty) {
+	bool needsEvent = false;
+	bool needsExpedite = false;
+	bool raiseDiscard = false;
+	bool raiseDrained = false;
+	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&mutex);
+
+		if(dirty)
+			markDirtyPage(page, needsEvent, needsExpedite);
+		unlockPage(page, raiseDiscard);
+
+		assert(_mutableAccesses > 0);
+		_mutableAccesses--;
+		if(!_mutableAccesses && writeProtected)
+			raiseDrained = true;
+	}
+	if(needsEvent)
+		_dirtyEvent.raise();
+	if(needsExpedite)
+		_expediteEvent.raise();
+	if(raiseDiscard)
+		_discardEvent.raise();
+	if(raiseDrained)
+		_mutableAccessEvent.raise();
+}
+
 void ManagedSpace::_lockSlot(ManagedPage *page) {
 	assert(isSwapSpace);
 	auto [state, wasInserted] = _slotStates.find_or_insert(page->cachePage.identity);
@@ -3623,6 +3655,46 @@ coroutine<frg::expected<Error>> BackingMemory::invalidateRange(uintptr_t offset,
 	co_return {};
 }
 
+coroutine<std::expected<void, Error>> BackingMemory::setWriteProtection(bool enable) {
+	assert(currentIpl() == ipl::exceptionalWork);
+	if(_managed->isSwapSpace)
+		co_return std::unexpected{Error::illegalObject};
+
+	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&_managed->mutex);
+
+		_managed->writeProtected = enable;
+	}
+
+	if(!enable) {
+		// Present pages stay mapped read-only; they are remapped by the next write fault.
+		_managed->_mutableAccessEvent.raise();
+		co_return {};
+	}
+
+	// Mappings that faulted before the flag was set may still have writable PTEs;
+	// breaking them also collects their dirty bits. BackingMemory mappings stay mutable.
+	co_await _managed->_frontalEvictQueue->breakRange(0, backingMemoryLength);
+
+	// Concurrent revocations may not have delivered the dirty bits that they collected yet;
+	// evictions that revoke nothing wait for them (and no PTE is dirty anymore).
+	co_await _managed->_frontalEvictQueue->cleanRange(0, backingMemoryLength);
+
+	// Accesses that passed the check before the flag was set may still dirty their pages.
+	bool stillWaiting;
+	do {
+		stillWaiting = co_await _managed->_mutableAccessEvent.async_wait_if([this] () -> bool {
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_managed->mutex);
+
+			return _managed->writeProtected && _managed->_mutableAccesses;
+		});
+	} while(stillWaiting);
+
+	co_return {};
+}
+
 // --------------------------------------------------------
 // FrontalMemory
 // --------------------------------------------------------
@@ -3656,7 +3728,7 @@ void FrontalMemory::unlockRange(uintptr_t offset, size_t size) {
 	_managed->unlockPages(offset, size);
 }
 
-PhysicalRange FrontalMemory::peekRange(uintptr_t offset, FetchFlags) {
+PhysicalRange FrontalMemory::peekRange(uintptr_t offset, FetchFlags flags) {
 	auto index = offset >> kPageShift;
 	auto misalign = offset & (kPageSize - 1);
 
@@ -3664,6 +3736,8 @@ PhysicalRange FrontalMemory::peekRange(uintptr_t offset, FetchFlags) {
 	auto lock = frg::guard(&_managed->mutex);
 
 	if(index >= _managed->numPages)
+		return PhysicalRange{};
+	if((flags & fetchRequireMutable) && _managed->writeProtected)
 		return PhysicalRange{};
 	auto pit = _managed->findPage(index);
 	if(!pit)
@@ -3677,7 +3751,7 @@ PhysicalRange FrontalMemory::peekRange(uintptr_t offset, FetchFlags) {
 		.physical = physical + misalign,
 		.size = kPageSize - misalign,
 		.cachingMode = CachingMode::null,
-		.isMutable = true
+		.isMutable = !_managed->writeProtected
 	};
 }
 
@@ -3689,6 +3763,8 @@ std::expected<size_t, Error> FrontalMemory::accessRange(uintptr_t offset, size_t
 	return _managed->accessPage([&] () -> std::expected<ManagedSpace::ManagedPage *, Error> {
 		if(index >= _managed->numPages)
 			return std::unexpected{Error::fault};
+		if((flags & fetchRequireMutable) && _managed->writeProtected)
+			return std::unexpected{Error::badPermissions};
 		return _managed->findPage(index);
 	}, misalign, size, flags & fetchRequireMutable, fn);
 }
@@ -3729,6 +3805,8 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 
 			if(index >= _managed->numPages)
 				co_return Error::fault;
+			if((flags & fetchRequireMutable) && _managed->writeProtected)
+				co_return Error::badPermissions;
 
 			// Try the fast-paths first.
 			auto pit = _managed->findOrInsertPage(index);

@@ -1781,6 +1781,88 @@ inline auto invalidateMemory(BorrowedDescriptor memory, uintptr_t offset, size_t
 }
 
 // --------------------------------------------------------------------
+// WriteProtectMemory
+// --------------------------------------------------------------------
+
+struct WriteProtectMemoryResult {
+	HelError error() {
+		assert(valid_);
+		return error_;
+	}
+
+	void parse(void *&ptr, const ElementHandle &) {
+		auto result = reinterpret_cast<HelSimpleResult *>(ptr);
+		error_ = result->error;
+		ptr = (char *)ptr + sizeof(HelSimpleResult);
+		valid_ = true;
+	}
+
+private:
+	bool valid_ = false;
+	HelError error_;
+};
+
+template <typename Receiver>
+struct WriteProtectMemoryOperation : private Context {
+	WriteProtectMemoryOperation(BorrowedDescriptor memory, uint32_t flags, Receiver r)
+	: memory_{std::move(memory)}, flags_{flags}, r_{std::move(r)} {}
+
+	void start() {
+		HelSqWriteProtectMemory header{};
+		header.handle = memory_.getHandle();
+		header.flags = flags_;
+
+		std::array segments{
+			std::as_bytes(std::span{&header, 1})
+		};
+
+		auto context = static_cast<Context *>(this);
+		Dispatcher::global().pushSq(kHelSubmitWriteProtectMemory,
+				reinterpret_cast<uintptr_t>(context), segments);
+	}
+
+	WriteProtectMemoryOperation(const WriteProtectMemoryOperation &) = delete;
+	WriteProtectMemoryOperation &operator= (const WriteProtectMemoryOperation &) = delete;
+
+private:
+	void complete(ElementHandle element) override {
+		WriteProtectMemoryResult result;
+		void *ptr = element.data();
+		result.parse(ptr, element);
+		async::execution::set_value(r_, std::move(result));
+	}
+
+	BorrowedDescriptor memory_;
+	uint32_t flags_;
+	Receiver r_;
+};
+
+struct [[nodiscard]] WriteProtectMemorySender {
+	using value_type = WriteProtectMemoryResult;
+
+	WriteProtectMemorySender(BorrowedDescriptor memory, uint32_t flags)
+	: memory_{std::move(memory)}, flags_{flags} { }
+
+	template<typename Receiver>
+	WriteProtectMemoryOperation<Receiver> connect(Receiver receiver) {
+		return {std::move(memory_), flags_, std::move(receiver)};
+	}
+
+private:
+	BorrowedDescriptor memory_;
+	uint32_t flags_;
+};
+
+inline async::sender_awaiter<WriteProtectMemorySender, WriteProtectMemoryResult>
+operator co_await (WriteProtectMemorySender sender) {
+	return {std::move(sender)};
+}
+
+inline auto writeProtectMemory(BorrowedDescriptor memory, uint32_t flags) {
+	return WriteProtectMemorySender{std::move(memory), flags};
+}
+
+// --------------------------------------------------------------------
 // PopulateSpace
 // --------------------------------------------------------------------
 
