@@ -50,6 +50,45 @@ async::result<void> testProtectProtNone() {
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, kHelPageSize));
 }
 
+async::result<HelError> protectRange(void *pointer, size_t length, uint32_t flags) {
+	helix::ProtectMemory protect;
+	auto &&submit = helix::submitProtectMemory(helix::BorrowedDescriptor{kHelNullHandle},
+			&protect, pointer, length, flags, helix::Dispatcher::global());
+	co_await submit.async_wait();
+	co_return protect.error();
+}
+
+async::result<void> testProtectUnalignedRange() {
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 2 * kHelPageSize, 0, nullptr, &handle));
+	void *window;
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			kHelMapProtRead | kHelMapProtWrite, &window));
+
+	auto p = reinterpret_cast<volatile std::byte *>(window);
+	p[0] = static_cast<std::byte>(42);
+	p[kHelPageSize] = static_cast<std::byte>(21);
+
+	auto bytes = static_cast<char *>(window);
+	assert(co_await protectRange(window, kHelPageSize + 0xFB, kHelMapProtRead)
+			== kHelErrIllegalArgs);
+	assert(co_await protectRange(bytes + 1, kHelPageSize, kHelMapProtRead)
+			== kHelErrIllegalArgs);
+	assert(co_await protectRange(bytes + 1, 0, kHelMapProtRead) == kHelErrIllegalArgs);
+	assert(co_await protectRange(window, ~size_t(kHelPageSize - 1), kHelMapProtRead)
+			== kHelErrIllegalArgs);
+	HEL_CHECK(co_await protectRange(window, 0, kHelMapProtRead));
+
+	// The rejected requests must not have touched the mapping or its permissions.
+	p[0] = static_cast<std::byte>(43);
+	p[kHelPageSize] = static_cast<std::byte>(22);
+	assert(p[0] == static_cast<std::byte>(43));
+	assert(p[kHelPageSize] == static_cast<std::byte>(22));
+
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 2 * kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
+}
+
 } // anonymous namespace
 
 DEFINE_TEST(mapProtNone, ([] {
@@ -66,4 +105,8 @@ DEFINE_TEST(mapProtNone, ([] {
 
 DEFINE_TEST(protectProtNone, ([] {
 	async::run(testProtectProtNone(), helix::currentDispatcher);
+}))
+
+DEFINE_TEST(protectUnalignedRange, ([] {
+	async::run(testProtectUnalignedRange(), helix::currentDispatcher);
 }))

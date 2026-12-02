@@ -146,9 +146,10 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			uintptr_t gprs[kHelNumGprs];
 			HEL_CHECK(helLoadRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 
-			co_await self->vmContext()->unmapFile(reinterpret_cast<void *>(gprs[kHelRegArg0]), gprs[kHelRegArg1]);
+			auto result = co_await self->vmContext()->unmapFile(
+					reinterpret_cast<void *>(gprs[kHelRegArg0]), gprs[kHelRegArg1]);
 
-			gprs[kHelRegError] = kHelErrNone;
+			gprs[kHelRegError] = result ? kHelErrNone : kHelErrIllegalArgs;
 			gprs[kHelRegOut0] = 0;
 			HEL_CHECK(helStoreRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 			HEL_CHECK(helResume(thread.getHandle()));

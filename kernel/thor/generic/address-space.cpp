@@ -30,6 +30,15 @@ namespace {
 			pageFlags |= page_access::execute;
 		return pageFlags;
 	}
+
+	// map(), unmap() and protect() split holes or mappings at both ends of the range, which must be
+	// page boundaries.
+	bool isPageAlignedRange(VirtualAddr address, size_t length) {
+		if((address & (kPageSize - 1)) || (length & (kPageSize - 1)))
+			return false;
+		VirtualAddr end;
+		return (frg::safe_int{address} + frg::safe_int{length}).into(end);
+	}
 }
 
 // --------------------------------------------------------
@@ -381,7 +390,9 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 		VirtualAddr address, size_t offset, size_t length, uint32_t flags) {
 	assert(currentIpl() == ipl::exceptionalWork);
 	assert(length);
-	assert(!(length % kPageSize));
+
+	if(!isPageAlignedRange(address, length))
+		co_return Error::illegalArgs;
 
 	size_t endOffset;
 	if (!(frg::safe_int{offset} + frg::safe_int{length}).into(endOffset))
@@ -526,6 +537,11 @@ coroutine<frg::expected<Error>>
 VirtualSpace::protect(VirtualAddr address, size_t length, uint32_t flags) {
 	assert(currentIpl() == ipl::exceptionalWork);
 
+	if(!isPageAlignedRange(address, length))
+		co_return Error::illegalArgs;
+	if(!length)
+		co_return {};
+
 	std::underlying_type_t<MappingFlags> mappingFlags = 0;
 
 	// TODO: The upgrading mechanism needs to be arch-specific:
@@ -607,6 +623,11 @@ VirtualSpace::protect(VirtualAddr address, size_t length, uint32_t flags) {
 
 coroutine<frg::expected<Error>> VirtualSpace::unmap(VirtualAddr address, size_t length) {
 	assert(currentIpl() == ipl::exceptionalWork);
+
+	if(!isPageAlignedRange(address, length))
+		co_return Error::illegalArgs;
+	if(!length)
+		co_return {};
 
 	co_await _consistencyMutex.async_lock();
 	frg::unique_lock consistencyLock{frg::adopt_lock, _consistencyMutex};

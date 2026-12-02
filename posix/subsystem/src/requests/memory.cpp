@@ -244,8 +244,13 @@ HandleRequest::operator()(managarm::posix::VmProtectRequest &&req,
 	if(req.mode() & PROT_EXEC)
 		native_flags |= kHelMapProtExecute;
 
-	co_await self->vmContext()->protectFile(
+	auto result = co_await self->vmContext()->protectFile(
 			reinterpret_cast<void *>(req.address()), req.size(), native_flags);
+	if(!result) {
+		co_await sendErrorResponse<managarm::posix::VmProtectResponse>(conversation,
+				result.error() | toPosixProtoError);
+		co_return {};
+	}
 
 	managarm::posix::VmProtectResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);
@@ -273,11 +278,13 @@ HandleRequest::operator()(managarm::posix::VmUnmapRequest &&req,
 		co_return {};
 	}
 
-	if(size & (kHelPageSize - 1)) {
-		size = (size + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
+	auto result = co_await self->vmContext()->unmapFile(
+			reinterpret_cast<void *>(req.address()), size);
+	if(!result) {
+		co_await sendErrorResponse<managarm::posix::VmUnmapResponse>(conversation,
+				result.error() | toPosixProtoError);
+		co_return {};
 	}
-
-	co_await self->vmContext()->unmapFile(reinterpret_cast<void *>(req.address()), size);
 
 	managarm::posix::VmUnmapResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);

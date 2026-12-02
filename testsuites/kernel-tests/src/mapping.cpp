@@ -32,6 +32,68 @@ DEFINE_TEST(unmapUnalignedMapping, ([] {
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, replacement, 2 * kHelPageSize));
 }))
 
+DEFINE_TEST(unmapUnalignedRange, ([] {
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 2 * kHelPageSize, 0, nullptr, &handle));
+	void *window;
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			kHelMapProtRead | kHelMapProtWrite, &window));
+
+	auto p = reinterpret_cast<volatile std::byte *>(window);
+	p[0] = static_cast<std::byte>(42);
+	p[kHelPageSize] = static_cast<std::byte>(21);
+
+	auto bytes = static_cast<char *>(window);
+	assert(helUnmapMemory(kHelNullHandle, window, kHelPageSize + 0xFB) == kHelErrIllegalArgs);
+	assert(helUnmapMemory(kHelNullHandle, bytes + 1, kHelPageSize) == kHelErrIllegalArgs);
+	assert(helUnmapMemory(kHelNullHandle, bytes + 1, 0) == kHelErrIllegalArgs);
+	assert(helUnmapMemory(kHelNullHandle, window, ~size_t(kHelPageSize - 1)) == kHelErrIllegalArgs);
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 0));
+
+	// The rejected requests must leave the mapping intact.
+	assert(p[0] == static_cast<std::byte>(42));
+	assert(p[kHelPageSize] == static_cast<std::byte>(21));
+
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 2 * kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
+}))
+
+DEFINE_TEST(mapWrappingRange, ([] {
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 2 * kHelPageSize, 0, nullptr, &handle));
+
+	// Find two free pages: map them, then unmap them again.
+	void *window;
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			kHelMapProtRead | kHelMapProtWrite, &window));
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 2 * kHelPageSize));
+
+	// A slice may be longer than its memory object, so the mapping length is not bounded by it.
+	size_t length = ~size_t(kHelPageSize - 1);
+	HelHandle slice;
+	HEL_CHECK(helCreateSliceView(handle, 0, length, 0, &slice));
+
+	// The end of the range wraps around to the first of the two free pages.
+	auto bytes = static_cast<char *>(window);
+	void *pointer;
+	assert(helMapMemory(slice, kHelNullHandle, bytes + kHelPageSize, 0, length,
+			kHelMapFixedNoReplace | kHelMapProtRead, &pointer) == kHelErrIllegalArgs);
+	assert(helMapMemory(slice, kHelNullHandle, bytes + kHelPageSize, 0, length,
+			kHelMapFixed | kHelMapProtRead, &pointer) == kHelErrIllegalArgs);
+
+	// Both pages must still be free.
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, window, 0, 2 * kHelPageSize,
+			kHelMapFixedNoReplace | kHelMapProtRead | kHelMapProtWrite, &pointer));
+	assert(pointer == window);
+	auto p = static_cast<volatile std::byte *>(pointer);
+	p[0] = static_cast<std::byte>(42);
+	p[kHelPageSize] = static_cast<std::byte>(21);
+
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 2 * kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, slice));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
+}))
+
 DEFINE_TEST(unmapPartialPfs, ([] {
 	HelHandle handle;
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), (3 * kHelPageSize), 0, nullptr, &handle));

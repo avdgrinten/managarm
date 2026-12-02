@@ -1903,10 +1903,11 @@ HelError doSubmitProtectMemory(HelHandle space_handle, smarter::shared_ptr<IpcQu
 			uint32_t protectFlags, uintptr_t context,
 			enable_detached_coroutine) -> void {
 		auto outcome = co_await onExceptionalWq(space->protect(pointer, length, protectFlags));
-		// TODO: handle errors after propagating them through VirtualSpace::protect.
-		assert(outcome);
 
-		HelSimpleResult helResult{.error = kHelErrNone, .reserved = {}};
+		HelSimpleResult helResult{
+			.error = outcome ? kHelErrNone : translateError(outcome.error()),
+			.reserved = {},
+		};
 		QueueSource ipcSource{&helResult, sizeof(HelSimpleResult), nullptr};
 		co_await queue->submit(&ipcSource, context);
 	}(this_thread.lock(), std::move(space), std::move(queue), reinterpret_cast<VirtualAddr>(pointer),

@@ -630,14 +630,20 @@ namespace posix {
 				if(req->mode() & PROT_EXEC)
 					native_flags |= VirtualizedPageSpace::kMapProtExecute;
 
+				// Like mprotect(), round the size up to whole pages.
+				size_t alignedSize = (req->size() + (kPageSize - 1)) & ~(kPageSize - 1);
+
 				auto space = info.thread->getAddressSpace();
 				auto result = co_await space->protect(
-					req->address(), req->size(), native_flags);
-				// TODO: improve error handling here.
-				assert(result);
+					req->address(), alignedSize, native_flags);
 
 				managarm::posix::VmProtectResponse<KernelAlloc> resp(*kernelAlloc);
-				resp.set_error(managarm::posix::Errors::SUCCESS);
+				if(!result) {
+					assert(result.error() == Error::illegalArgs);
+					resp.set_error(managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+				}else{
+					resp.set_error(managarm::posix::Errors::SUCCESS);
+				}
 
 				frg::string<KernelAlloc> ser(*kernelAlloc);
 				resp.SerializeToString(&ser);
