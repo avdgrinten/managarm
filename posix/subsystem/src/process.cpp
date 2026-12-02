@@ -390,9 +390,28 @@ async::result<void *> VmContext::remapFile(void *oldPointer,
 	co_return pointer;
 }
 
-async::result<void> VmContext::protectFile(void *pointer, size_t size, uint32_t protectionFlags) {
-	size_t alignedSize = (size + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+namespace {
+	// Rounds the size up to whole pages; fails if the range does not fit into the address space.
+	std::optional<size_t> alignedRangeSize(uintptr_t address, size_t size) {
+		if(size > SIZE_MAX - (kHelPageSize - 1))
+			return std::nullopt;
+		size_t alignedSize = (size + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+		if(alignedSize > UINTPTR_MAX - address)
+			return std::nullopt;
+		return alignedSize;
+	}
+}
+
+async::result<std::expected<void, Error>>
+VmContext::protectFile(void *pointer, size_t size, uint32_t protectionFlags) {
 	auto address = reinterpret_cast<uintptr_t>(pointer);
+	if(address & (kHelPageSize - 1))
+		co_return std::unexpected{Error::illegalArguments};
+	// Linux fails with ENOMEM if the range wraps around.
+	auto alignedSizeOrNone = alignedRangeSize(address, size);
+	if(!alignedSizeOrNone)
+		co_return std::unexpected{Error::noMemory};
+	size_t alignedSize = *alignedSizeOrNone;
 
 	co_await _mutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
@@ -412,11 +431,17 @@ async::result<void> VmContext::protectFile(void *pointer, size_t size, uint32_t 
 			area.nativeFlags |= protectionFlags;
 		}
 	}
+	co_return {};
 }
 
-async::result<void> VmContext::unmapFile(void *pointer, size_t size) {
-	size_t alignedSize = (size + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, size_t size) {
 	auto address = reinterpret_cast<uintptr_t>(pointer);
+	if(address & (kHelPageSize - 1))
+		co_return std::unexpected{Error::illegalArguments};
+	auto alignedSizeOrNone = alignedRangeSize(address, size);
+	if(!alignedSizeOrNone)
+		co_return std::unexpected{Error::illegalArguments};
+	size_t alignedSize = *alignedSizeOrNone;
 
 	// Files of unmapped areas are dropped after unlocking since that can close them.
 	std::vector<smarter::shared_ptr<File, FileHandle>> dropped;
@@ -437,6 +462,7 @@ async::result<void> VmContext::unmapFile(void *pointer, size_t size) {
 			++it;
 		}
 	}
+	co_return {};
 }
 
 async::result<std::vector<VmContext::AreaSnapshot>> VmContext::snapshotAreas() {
