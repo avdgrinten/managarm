@@ -1139,7 +1139,7 @@ coroutine<frg::expected<Error, MemoryNotification>> MemoryView::pollNotification
 
 Error MemoryView::setIndirection(size_t, smarter::shared_ptr<MemoryView>,
 		uintptr_t, size_t, CachingFlags) {
-	return Error::illegalObject;
+	return Error::unsupportedOperation;
 }
 
 coroutine<frg::expected<Error>> copyBetweenViews(
