@@ -501,6 +501,9 @@ public:
 	virtual Error setIndirection(size_t slot, smarter::shared_ptr<MemoryView> view,
 			uintptr_t offset, size_t size, CachingFlags flags);
 
+	// Whether this view may be the target of an IndirectMemory slot.
+	virtual bool canBeIndirectionTarget();
+
 	coroutine<frg::expected<Error>>
 	touchFullRange(uintptr_t offset, size_t size, FetchFlags flags,
 			async::cancellation_token ct);
@@ -1446,6 +1449,7 @@ public:
 
 	Error setIndirection(size_t slot, smarter::shared_ptr<MemoryView> memory,
 			uintptr_t offset, size_t size, CachingFlags flags) override;
+	bool canBeIndirectionTarget() override;
 
 private:
 	struct IndirectionSlot {
@@ -1516,6 +1520,7 @@ public:
 					async::cancellation_token ct) override;
 	std::expected<size_t, Error> accessRange(uintptr_t offset, size_t size,
 			FetchFlags flags, PageAccessFn fn) override;
+	bool canBeIndirectionTarget() override;
 
 private:
 	std::expected<void, Error> tryChargePages_(size_t n);
