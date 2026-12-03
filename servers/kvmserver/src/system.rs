@@ -8,8 +8,10 @@ use managarm::fs::{
     server::{File, ServeError},
 };
 
+#[cfg(target_arch = "x86_64")]
+use crate::kvm_run;
 use crate::vm::{VmFile, check_extension};
-use crate::{install_file, kvm_run, send_response, unsupported_ioctl};
+use crate::{install_file, send_response, unsupported_ioctl};
 
 /// An open file of /dev/kvm, the system fd of the KVM API.
 pub struct SystemFile {
@@ -48,6 +50,7 @@ impl File for SystemFile {
                 let value = check_extension(req.extension());
                 send_response(&conversation, fs::Errors::Success, value).await
             }
+            #[cfg(target_arch = "x86_64")]
             fs::KvmGetVcpuMmapSizeRequest::MESSAGE_ID => {
                 send_response(
                     &conversation,

@@ -2,10 +2,13 @@
 //!
 //! The server publishes an mbus entity that the devserver's kvm subsystem turns into /dev/kvm.
 
+#[cfg(target_arch = "x86_64")]
 mod kvm_run;
 mod memory;
+#[cfg(target_arch = "x86_64")]
 mod regs;
 mod system;
+#[cfg(target_arch = "x86_64")]
 mod vcpu;
 mod vm;
 

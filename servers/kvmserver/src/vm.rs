@@ -7,40 +7,56 @@ use async_lock::Mutex;
 use async_trait::async_trait;
 use bragi::Message;
 use kvm_bindings::{
-    KVM_CAP_DESTROY_MEMORY_REGION_WORKS, KVM_CAP_IMMEDIATE_EXIT, KVM_CAP_INTERNAL_ERROR_DATA,
-    KVM_CAP_JOIN_MEMORY_REGIONS_WORKS, KVM_CAP_MAX_VCPUS, KVM_CAP_NR_MEMSLOTS, KVM_CAP_NR_VCPUS,
-    KVM_CAP_SPLIT_IRQCHIP, KVM_CAP_TSC_DEADLINE_TIMER, KVM_CAP_USER_MEMORY,
+    KVM_CAP_DESTROY_MEMORY_REGION_WORKS, KVM_CAP_IMMEDIATE_EXIT, KVM_CAP_JOIN_MEMORY_REGIONS_WORKS,
+    KVM_CAP_NR_MEMSLOTS, KVM_CAP_SPLIT_IRQCHIP, KVM_CAP_USER_MEMORY,
+};
+#[cfg(target_arch = "x86_64")]
+use kvm_bindings::{
+    KVM_CAP_INTERNAL_ERROR_DATA, KVM_CAP_MAX_VCPUS, KVM_CAP_NR_VCPUS, KVM_CAP_TSC_DEADLINE_TIMER,
 };
 use managarm::fs::{
     bindings as fs,
     server::{File, ServeError},
 };
 
+use crate::memory::{MAX_SLOTS, Memslots, Region};
+#[cfg(target_arch = "x86_64")]
+use crate::vcpu::VcpuFile;
 use crate::{install_file, send_response, unsupported_ioctl};
-use crate::{
-    memory::{MAX_SLOTS, Memslots, Region},
-    vcpu::VcpuFile,
-};
 
+#[cfg(target_arch = "x86_64")]
 pub const MAX_VCPUS: u64 = 1;
 
 /// The x2APIC ID of the only vCPU (the kernel's local APIC has a fixed ID).
+#[cfg(target_arch = "x86_64")]
 const VCPU_APIC_ID: u32 = 0;
+
+#[cfg(target_arch = "x86_64")]
+fn check_extension_arch(cap: u64) -> u64 {
+    match cap as u32 {
+        KVM_CAP_INTERNAL_ERROR_DATA => 1,
+        KVM_CAP_MAX_VCPUS | KVM_CAP_NR_VCPUS => MAX_VCPUS,
+        // The kernel provides the local APIC with the TSC-deadline timer.
+        // VMMs that emulate the local APIC themselves are not supported.
+        KVM_CAP_TSC_DEADLINE_TIMER | KVM_CAP_SPLIT_IRQCHIP => 1,
+        _ => 0,
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn check_extension_arch(_cap: u64) -> u64 {
+    0
+}
 
 pub fn check_extension(cap: u64) -> u64 {
     match cap as u32 {
         KVM_CAP_USER_MEMORY
         | KVM_CAP_DESTROY_MEMORY_REGION_WORKS
-        | KVM_CAP_JOIN_MEMORY_REGIONS_WORKS
-        | KVM_CAP_INTERNAL_ERROR_DATA => 1,
+        | KVM_CAP_JOIN_MEMORY_REGIONS_WORKS => 1,
         KVM_CAP_NR_MEMSLOTS => MAX_SLOTS,
-        KVM_CAP_NR_VCPUS | KVM_CAP_MAX_VCPUS => MAX_VCPUS,
-        // The kernel provides the local APIC with the TSC-deadline timer.
-        // VMMs that emulate the local APIC themselves are not supported.
-        KVM_CAP_TSC_DEADLINE_TIMER | KVM_CAP_SPLIT_IRQCHIP => 1,
         // VMMs kick vCPUs by setting kvm_run.immediate_exit from a signal handler.
         KVM_CAP_IMMEDIATE_EXIT => 1,
-        _ => 0,
+        _ => check_extension_arch(cap),
     }
 }
 
@@ -80,7 +96,8 @@ impl VmFile {
         })
     }
 
-    fn create_vcpu(&self, vcpu_id: u64) -> Result<Arc<VcpuFile>, fs::Errors> {
+    #[cfg(target_arch = "x86_64")]
+    fn create_vcpu(&self, vcpu_id: u64) -> Result<Arc<dyn File>, fs::Errors> {
         if self.num_vcpus.load(Ordering::Relaxed) >= MAX_VCPUS || vcpu_id != VCPU_APIC_ID as u64 {
             eprintln!("kvmserver: cannot create vCPU {vcpu_id}");
             return Err(fs::Errors::IllegalArgument);
@@ -92,6 +109,27 @@ impl VmFile {
         let vcpu = VcpuFile::create(&self.space)?;
         self.num_vcpus.fetch_add(1, Ordering::Relaxed);
         Ok(Arc::new(vcpu))
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fn create_vcpu(&self, _vcpu_id: u64) -> Result<Arc<dyn File>, fs::Errors> {
+        eprintln!("kvmserver: creating vCPUs on this architecture is not supported");
+        Err(fs::Errors::NotSupported)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn enable_cap(&self, cap: u32, _flags: u32) -> Result<(), fs::Errors> {
+        if cap == KVM_CAP_SPLIT_IRQCHIP && !self.split_irqchip.load(Ordering::Relaxed) {
+            self.split_irqchip.store(true, Ordering::Relaxed);
+            Ok(())
+        } else {
+            Err(fs::Errors::IllegalArgument)
+        }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fn enable_cap(&self, _cap: u32, _flags: u32) -> Result<(), fs::Errors> {
+        Err(fs::Errors::IllegalArgument)
     }
 }
 
@@ -113,12 +151,15 @@ impl File for VmFile {
             fs::KvmEnableCapRequest::MESSAGE_ID => {
                 let req: fs::KvmEnableCapRequest =
                     bragi::head_from_bytes(&msg).map_err(ServeError::Malformed)?;
-                if req.cap() != KVM_CAP_SPLIT_IRQCHIP || self.split_irqchip.load(Ordering::Relaxed)
-                {
-                    return send_response(&conversation, fs::Errors::IllegalArgument, 0).await;
-                }
-                self.split_irqchip.store(true, Ordering::Relaxed);
-                send_response(&conversation, fs::Errors::Success, 0).await
+                let result = match self.enable_cap(req.cap(), req.flags()) {
+                    Ok(()) => fs::Errors::Success,
+                    Err(err) => err,
+                };
+                send_response(&conversation, result, 0).await
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            fs::KvmEnableCapRequest::MESSAGE_ID => {
+                send_response(&conversation, fs::Errors::IllegalArgument, 0).await
             }
             fs::KvmSetUserMemoryRegionRequest::MESSAGE_ID => {
                 let req: fs::KvmSetUserMemoryRegionRequest =
