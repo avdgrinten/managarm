@@ -512,6 +512,7 @@ async::result<std::optional<VmContext::AreaMemory>> VmContext::findAreaMemory(ui
 		.baseAddress = it->first,
 		.size = area.areaSize,
 		.memoryOffset = area.effectiveOffset,
+		.nativeFlags = area.nativeFlags,
 	};
 }
 

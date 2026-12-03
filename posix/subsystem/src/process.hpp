@@ -163,6 +163,7 @@ public:
 		size_t size;
 		// Offset of the area into the memory object.
 		intptr_t memoryOffset;
+		uint32_t nativeFlags;
 	};
 
 	// Returns std::nullopt if no area contains the given address.

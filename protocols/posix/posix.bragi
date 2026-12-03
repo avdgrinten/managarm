@@ -1239,6 +1239,7 @@ head(128):
 	uint64 base;
 	uint64 size;
 	uint64 offset;
+	uint32 native_flags;
 }
 
 message DupFdQueryRequest 223 {
