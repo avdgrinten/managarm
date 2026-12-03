@@ -25,6 +25,33 @@ SuperBlock procfsSuperblock;
 
 namespace {
 
+// Procfs metadata follows the represented process, not the process that
+// created or is inspecting its procfs entries. Linux exempts 0555 process
+// directories from the non-dumpable root-ownership fallback.
+void setProcessOwner(FileStats &stats, ThreadGroup *group, bool directory = false) {
+	auto [uid, gid] = group->procfsOwnerIds(directory && stats.mode == 0555);
+	stats.uid = uid;
+	stats.gid = gid;
+}
+
+FileStats directoryStats(mode_t mode, timespec createdAt, DirectoryOwner owner = {}) {
+	FileStats stats{};
+	stats.mode = mode;
+	stats.numLinks = 2;
+	stats.uid = owner.uid;
+	stats.gid = owner.gid;
+	stats.atimeSecs = stats.mtimeSecs = stats.ctimeSecs = createdAt.tv_sec;
+	stats.atimeNanos = stats.mtimeNanos = stats.ctimeNanos = createdAt.tv_nsec;
+	return stats;
+}
+
+FileStats directoryStats(ThreadGroup *group, mode_t mode, timespec createdAt) {
+	auto stats = directoryStats(mode, createdAt);
+	if(group)
+		setProcessOwner(stats, group, true);
+	return stats;
+}
+
 // Threads that exited have no open files.
 std::unordered_map<int, FileDescriptor> snapshotFileTableOf(Process *process) {
 	auto fileContext = process->fileContext();
@@ -290,8 +317,7 @@ async::result<frg::expected<Error, FileStats>> RegularNode::getStatsInternal(Thr
 	stats.numLinks = 1;
 	stats.fileSize = 4096; // Same as in Linux.
 	stats.mode = 0666; // TODO: Some files can be written.
-	stats.uid = tg->uid();
-	stats.gid = tg->gid();
+	setProcessOwner(stats, tg);
 	stats.atimeSecs = now.tv_sec;
 	stats.atimeNanos = now.tv_nsec;
 	stats.mtimeSecs = now.tv_sec;
@@ -371,8 +397,11 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createRootDirectory() {
 	return link;
 }
 
-DirectoryNode::DirectoryNode()
-: FsNode{&procfsSuperblock} { }
+DirectoryNode::DirectoryNode(std::weak_ptr<ThreadGroup> owner)
+: FsNode{&procfsSuperblock}, _owner{std::move(owner)}, _createdAt{clk::getRealtime()} { }
+
+DirectoryNode::DirectoryNode(std::shared_ptr<const std::atomic<DirectoryOwner>> retainedOwner)
+: FsNode{&procfsSuperblock}, _retainedOwner{std::move(retainedOwner)}, _createdAt{clk::getRealtime()} { }
 
 smarter::shared_ptr<Link, LinkRc> DirectoryNode::directMkregular(FsLink *parent, std::string name,
 		smarter::shared_ptr<RegularNode> regular) {
@@ -382,7 +411,7 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::directMkregular(FsLink *parent,
 }
 
 smarter::shared_ptr<Link, LinkRc> DirectoryNode::directMkdir(FsLink *parent, std::string name) {
-	auto node = makeFsShared<DirectoryNode>();
+	auto node = makeFsShared<DirectoryNode>(_owner);
 	auto link = makeFsShared<Link>(parent->sharedFromThis(), std::move(name), std::move(node));
 	directInsert(link);
 	return link;
@@ -402,7 +431,7 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::directMknode(FsLink *parent, st
 
 // The caller publishes the directory once it is complete.
 smarter::shared_ptr<Link, LinkRc> DirectoryNode::createProcDirectory(FsLink *parent, Process *process) {
-	auto node = makeFsShared<DirectoryNode>();
+	auto node = makeFsShared<DirectoryNode>(process->threadGroup()->weak_from_this());
 	auto proc_dir = node.get();
 	auto link = makeFsShared<Link>(parent->sharedFromThis(), std::to_string(process->pid()), std::move(node));
 
@@ -420,7 +449,8 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createProcDirectory(FsLink *par
 	proc_dir->directMkregular(link.get(), "mounts", makeFsShared<MountsNode>(process));
 	proc_dir->directMkregular(link.get(), "mountinfo", makeFsShared<MountInfoNode>(process));
 
-	proc_dir->directMkdir(link.get(), "task");
+	proc_dir->directMknode(link.get(), "task",
+			makeFsShared<DirectoryNode>(process->threadGroup()->procfsDirectoryOwner()));
 
 	return link;
 }
@@ -447,7 +477,7 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createProcTaskDirectory(FsLink 
 	}
 	auto task_dir = static_cast<DirectoryNode *>(taskLink->getTarget().get());
 
-	auto tid_node = makeFsShared<DirectoryNode>();
+	auto tid_node = makeFsShared<DirectoryNode>(process->threadGroup()->weak_from_this());
 	auto tid_dir = tid_node.get();
 	auto tid_link = makeFsShared<Link>(taskLink->sharedFromThis(), std::to_string(process->tid()),
 			std::move(tid_node));
@@ -471,23 +501,16 @@ async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> Directo
 }
 
 async::result<frg::expected<Error, FileStats>> DirectoryNode::getStats() {
-	// TODO: Store a file creation time.
-	auto now = clk::getRealtime();
+	auto owner = _owner.lock();
+	auto stats = _retainedOwner ? directoryStats(0555, _createdAt, _retainedOwner->load(std::memory_order_relaxed))
+			: directoryStats(owner.get(), 0555, _createdAt);
 
-	FileStats stats;
-	stats.inodeNumber = 0; // FIXME
-	stats.numLinks = 1;
-	stats.fileSize = 0; // Same as in Linux.
-	stats.mode = 0555;
-	// TODO: /proc/<pid> directories should be owned by the thread group.
-	stats.uid = 0;
-	stats.gid = 0;
-	stats.atimeSecs = now.tv_sec;
-	stats.atimeNanos = now.tv_nsec;
-	stats.mtimeSecs = now.tv_sec;
-	stats.mtimeNanos = now.tv_nsec;
-	stats.ctimeSecs = now.tv_sec;
-	stats.ctimeNanos = now.tv_nsec;
+	std::shared_lock lock{treeMutex};
+	if(_unlinked)
+		stats.uid = stats.gid = 0;
+	for(const auto &entry : _entries)
+		if(entry->getTarget()->getType() == VfsType::directory)
+			++stats.numLinks;
 	co_return stats;
 }
 
@@ -509,15 +532,11 @@ DirectoryNode::open(Process *, std::shared_ptr<MountView> mount, smarter::shared
 }
 
 async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> DirectoryNode::getLink(FsLink *, std::string name) {
-	smarter::shared_ptr<Link, LinkRc> link;
-	{
-		std::shared_lock lock{treeMutex};
-		auto it = _entries.find(name);
-		if(it == _entries.end())
-			co_return Error::noSuchFile;
-		link = *it;
-	}
-	co_return link;
+	std::shared_lock lock{treeMutex};
+	auto it = _entries.find(name);
+	if(it == _entries.end())
+		co_return Error::noSuchFile;
+	co_return *it;
 }
 
 async::result<frg::expected<Error>> DirectoryNode::unlink(std::string name) {
@@ -537,6 +556,7 @@ Error DirectoryNode::directUnlink(std::string name) {
 	auto it = _entries.find(name);
 	if (it == _entries.end())
 		return Error::noSuchFile;
+	static_cast<DirectoryNode *>((*it)->getTarget().get())->_unlinked = true;
 	entry = _entries.extract(it);
 	return Error::success;
 }
@@ -553,8 +573,7 @@ async::result<frg::expected<Error, FileStats>> LinkNode::getStatsInternal(Proces
 	stats.numLinks = 1;
 	stats.fileSize = 4096; // Same as in Linux.
 	stats.mode = 0666; // TODO: Some files can be written.
-	stats.uid = proc->threadGroup()->uid();
-	stats.gid = proc->threadGroup()->gid();
+	setProcessOwner(stats, proc->threadGroup());
 	stats.atimeSecs = now.tv_sec;
 	stats.atimeNanos = now.tv_nsec;
 	stats.mtimeSecs = now.tv_sec;
@@ -1277,15 +1296,21 @@ helix::BorrowedDescriptor FdDirectoryFile::getPassthroughLane() {
 }
 
 FdDirectoryNode::FdDirectoryNode(Process *process)
-: FsNode(&procfsSuperblock), _process{process->weak_from_this()} {}
+: FsNode(&procfsSuperblock), _process{process->weak_from_this()}, _createdAt{clk::getRealtime()} {}
 
 VfsType FdDirectoryNode::getType() {
 	return VfsType::directory;
 }
 
 async::result<frg::expected<Error, FileStats>> FdDirectoryNode::getStats() {
-	std::cout << "\e[31mposix: Fix procfs FdDirectoryNode::getStats()\e[39m" << std::endl;
-	co_return FileStats{};
+	auto process = _process.lock();
+	// The exit handler can still hold a reference to a reaped leader.
+	if(!process || process->threadGroup()->isReaped())
+		co_return Error::noSuchFile;
+	auto stats = directoryStats(process->threadGroup(), 0500, _createdAt);
+	if(auto fileContext = process->fileContext())
+		stats.fileSize = fileContext->countOpenDescriptors();
+	co_return stats;
 }
 
 async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>>
@@ -1353,8 +1378,7 @@ async::result<frg::expected<Error, FileStats>> SymlinkNode::getStats() {
 
 	stats.fileSize = 64; // Same as Linux.
 	stats.mode = 0777;
-	stats.uid = p->threadGroup()->uid();
-	stats.gid = p->threadGroup()->gid();
+	setProcessOwner(stats, p->threadGroup());
 
 	co_return stats;
 }
@@ -1485,15 +1509,15 @@ async::result<frg::expected<Error, FileStats>> MountInfoNode::getStats() {
 }
 
 FdInfoDirectoryNode::FdInfoDirectoryNode(Process* process)
-: FsNode(&procfsSuperblock), _process{process->weak_from_this()} {}
+: FsNode(&procfsSuperblock), _process{process->weak_from_this()},
+		_owner{process->threadGroup()->procfsDirectoryOwner()}, _createdAt{clk::getRealtime()} {}
 
 VfsType FdInfoDirectoryNode::getType() {
 	return VfsType::directory;
 }
 
 async::result<frg::expected<Error, FileStats>> FdInfoDirectoryNode::getStats() {
-	std::cout << "\e[31mposix: Fix procfs FdInfoDirectoryNode::getStats()\e[39m" << std::endl;
-	co_return FileStats{};
+	co_return directoryStats(0555, _createdAt, _owner->load(std::memory_order_relaxed));
 }
 
 async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>>

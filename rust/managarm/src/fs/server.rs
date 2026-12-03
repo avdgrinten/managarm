@@ -14,6 +14,13 @@ pub use bindings::FileType;
 /// Credentials of the process that issued a request.
 pub type Credentials = [u8; 16];
 
+/// Caller IDs used to derive the ownership and mode of a newly created file.
+pub struct CreationCredentials<'a> {
+    pub uid: i64,
+    pub gid: i64,
+    pub supplementary_groups: &'a [u32],
+}
+
 /// Failures encountered while serving a request, as opposed to the protocol-level
 /// [`Error`] that a file operation reports back to the client.
 #[derive(Debug, thiserror::Error)]
@@ -165,14 +172,15 @@ pub trait Node {
     }
 
     /// Resolves a single link in this directory, creating a regular file if the name
-    /// does not exist. `exclusive` demands that the file does not exist yet.
+    /// does not exist. Apply `umask` to the new file's mode when creating it.
+    /// `exclusive` demands that the file does not exist yet.
     async fn get_link_or_create(
         &self,
         name: &str,
         mode: i32,
+        umask: u32,
         exclusive: bool,
-        uid: i64,
-        gid: i64,
+        credentials: CreationCredentials<'_>,
     ) -> Result<Child, Error> {
         Err(Error::IllegalOperationTarget)
     }
@@ -199,7 +207,7 @@ pub trait Node {
         Err(Error::IllegalOperationTarget)
     }
 
-    async fn symlink(&self, name: &str, target: &str) -> Result<Child, Error> {
+    async fn symlink(&self, name: &str, target: &str, uid: i64, gid: i64) -> Result<Child, Error> {
         Err(Error::IllegalOperationTarget)
     }
 
@@ -747,7 +755,10 @@ async fn handle_node_cnt_request(
 
             let name = String::from_utf8_lossy(&name).into_owned();
             let target = String::from_utf8_lossy(&target).into_owned();
-            match node.symlink(&name, &target).await {
+            match node
+                .symlink(&name, &target, req.uid().unwrap_or(0), req.gid().unwrap_or(0))
+                .await
+            {
                 Ok(child) => {
                     let remote = serve_new_node_lane(child.node)?;
                     let mut resp = bindings::SvrResponse::new(Error::Success);
@@ -1047,9 +1058,13 @@ async fn handle_get_link_or_create(
         .get_link_or_create(
             req.name(),
             req.mode(),
+            req.umask(),
             req.exclusive() != 0,
-            req.uid(),
-            req.gid(),
+            CreationCredentials {
+                uid: req.uid(),
+                gid: req.gid(),
+                supplementary_groups: req.groups(),
+            },
         )
         .await
     {

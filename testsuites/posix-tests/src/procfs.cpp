@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <chrono>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -6,10 +7,138 @@
 #include <fstream>
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 #include "testsuite.hpp"
+
+namespace {
+
+void check_fd_directory_stat(bool keepWorker) {
+	int ready[2];
+	assert(pipe(ready) == 0);
+
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if(!pid) {
+		char byte;
+		assert(read(ready[0], &byte, 1) == 1);
+		close(ready[1]);
+		if(!keepWorker)
+			_exit(0);
+
+		std::thread{[fd = ready[0]] {
+			char release;
+			assert(read(fd, &release, 1) == 1);
+		}}.detach();
+		pthread_exit(nullptr);
+	}
+	close(ready[0]);
+
+	char path[64];
+	snprintf(path, sizeof(path), "/proc/%d/fd", pid);
+	int fd = open(path, O_RDONLY | O_DIRECTORY);
+	assert(fd >= 0);
+
+	struct stat st;
+	assert(fstat(fd, &st) == 0 && st.st_size > 0);
+	// A procfs snapshot can keep the child's pipe writer alive past close().
+	assert(write(ready[1], "x", 1) == 1);
+	if(keepWorker) {
+		auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+		while(true) {
+			assert(stat(path, &st) == 0);
+			if(st.st_size == 0)
+				break;
+			assert(std::chrono::steady_clock::now() < deadline);
+			std::this_thread::sleep_for(std::chrono::milliseconds{1});
+		}
+		assert(waitpid(pid, nullptr, WNOHANG) == 0);
+	} else {
+		close(ready[1]);
+		siginfo_t info;
+		assert(waitid(P_PID, pid, &info, WEXITED | WNOWAIT) == 0);
+		assert(info.si_pid == pid);
+	}
+
+	assert(fstat(fd, &st) == 0);
+	assert(S_ISDIR(st.st_mode) && st.st_size == 0);
+	assert(stat(path, &st) == 0);
+	assert(S_ISDIR(st.st_mode) && st.st_size == 0);
+
+	if(keepWorker) {
+		assert(write(ready[1], "x", 1) == 1);
+		close(ready[1]);
+	}
+	int status;
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+	assert(fstat(fd, &st) == -1 && errno == ENOENT);
+	close(fd);
+}
+
+} // namespace
+
+DEFINE_TEST(procfs_fd_directory_stat_after_exit, ([] {
+	check_fd_directory_stat(false);
+}))
+
+DEFINE_TEST(procfs_fd_directory_stat_after_leader_exit, ([] {
+	check_fd_directory_stat(true);
+}))
+
+DEFINE_TEST(procfs_directory_owner_after_reap, ([] {
+	const auto uid = geteuid() ? geteuid() : 1000;
+	const auto gid = geteuid() ? getegid() : 1000;
+	int ready[2], release[2];
+	assert(pipe(ready) == 0 && pipe(release) == 0);
+
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if(!pid) {
+		close(ready[0]);
+		close(release[1]);
+		char changed = setegid(gid) == 0 && seteuid(uid) == 0;
+		assert(write(ready[1], &changed, 1) == 1);
+		if(changed) {
+			char byte;
+			assert(read(release[0], &byte, 1) == 1);
+		}
+		_exit(0);
+	}
+	close(ready[1]);
+	close(release[0]);
+
+	char changed;
+	assert(read(ready[0], &changed, 1) == 1);
+	close(ready[0]);
+	int task = -1, fdinfo = -1;
+	if(changed) {
+		auto base = "/proc/" + std::to_string(pid);
+		task = open((base + "/task").c_str(), O_RDONLY | O_DIRECTORY);
+		fdinfo = open((base + "/fdinfo").c_str(), O_RDONLY | O_DIRECTORY);
+		assert(task >= 0 && fdinfo >= 0);
+		assert(write(release[1], "x", 1) == 1);
+	}
+	close(release[1]);
+
+	int status;
+	assert(waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	if(!changed)
+		skip_test("requires permission to set the child's effective IDs");
+
+	for(int fd : {task, fdinfo}) {
+		struct stat st;
+		assert(fstat(fd, &st) == 0);
+		assert(S_ISDIR(st.st_mode));
+		assert(st.st_uid == uid && st.st_gid == gid);
+		close(fd);
+	}
+}))
 
 DEFINE_TEST(procfs_status_after_wait, ([] {
 	pid_t pid = fork();

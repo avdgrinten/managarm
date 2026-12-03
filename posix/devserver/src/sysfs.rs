@@ -338,9 +338,9 @@ impl fs::server::Node for SysfsNode {
         &self,
         name: &str,
         _mode: i32,
+        _umask: u32,
         exclusive: bool,
-        _uid: i64,
-        _gid: i64,
+        _credentials: fs::server::CreationCredentials<'_>,
     ) -> Result<fs::server::Child, fs::server::Error> {
         // Error out on O_CREAT if the file does not exist.
         let child = self.lookup(name).ok_or(fs::server::Error::AccessDenied)?;

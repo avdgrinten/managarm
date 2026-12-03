@@ -254,7 +254,7 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 		parentLink.get(),
 	    self.get(),
 	    resolver.nextComponent(),
-	    req.mode()
+	    req.mode() & (S_IRWXU | S_IRWXG | S_IRWXO | S_ISVTX)
 	);
 	if(auto error = std::get_if<Error>(&result); error) {
 		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, *error | toPosixProtoError);
@@ -326,9 +326,9 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 	}
 
 	auto result = co_await parent->mkfifo(
-		parentLink.get(),
+		parentLink.get(), self.get(),
 		resolver.nextComponent(),
-		req.mode() & ~self->fsContext()->getUmask()
+		req.mode() & 07777, self->fsContext()->getUmask()
 	);
 	if(!result) {
 		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
@@ -497,7 +497,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 
 	auto parentLink = resolver.currentLink();
 	auto parent = parentLink->getTarget();
-	auto result = co_await parent->symlink(parentLink.get(), resolver.nextComponent(), req.target_path());
+	auto result = co_await parent->symlink(parentLink.get(), self.get(), resolver.nextComponent(), req.target_path());
 	if(auto error = std::get_if<Error>(&result); error) {
 		auto posixError = *error == Error::illegalOperationTarget
 			? managarm::posix::Errors::ILLEGAL_ARGUMENTS
@@ -1414,7 +1414,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto directory = directoryLink->getTarget();
 
 		auto linkResult = co_await directory->getLinkOrCreate(directoryLink.get(), self.get(), resolver.nextComponent(),
-			req.mode() & ~self->fsContext()->getUmask(), req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE);
+			req.mode() & 07777, req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
 		if (!linkResult) {
 			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, linkResult.error() | toPosixProtoError);
 			co_return {};
@@ -1627,7 +1627,8 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 		dev.first = major(req.device());
 		dev.second = minor(req.device());
 
-		auto result = co_await parent->mkdev(parentLink.get(), resolver.nextComponent(), type, dev);
+		auto result = co_await parent->mkdev(parentLink.get(), self.get(), resolver.nextComponent(), type, dev,
+				req.mode() & 07777, self->fsContext()->getUmask());
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
 				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
@@ -1640,9 +1641,9 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 		}
 	} else if(type == VfsType::fifo) {
 		auto result = co_await parent->mkfifo(
-			parentLink.get(),
+			parentLink.get(), self.get(),
 			resolver.nextComponent(),
-			req.mode() & ~self->fsContext()->getUmask()
+			req.mode() & 07777, self->fsContext()->getUmask()
 		);
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
@@ -1655,7 +1656,8 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 			}
 		}
 	} else if(type == VfsType::socket) {
-		auto result = co_await parent->mksocket(parentLink.get(), resolver.nextComponent(), (req.mode() & ~self->fsContext()->getUmask()), self->threadGroup()->uid(), self->threadGroup()->gid());
+		auto result = co_await parent->mksocket(parentLink.get(), self.get(), resolver.nextComponent(),
+				req.mode() & 07777, self->fsContext()->getUmask());
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
 				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);

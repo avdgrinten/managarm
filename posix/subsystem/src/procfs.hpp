@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <time.h>
 
 #include <async/cancellation.hpp>
 #include <async/mutex.hpp>
@@ -19,6 +21,11 @@ namespace procfs {
 struct LinkCompare;
 struct Link;
 struct DirectoryNode;
+
+struct DirectoryOwner {
+	uid_t uid = 0;
+	gid_t gid = 0;
+};
 
 // ----------------------------------------------------------------------------
 // FS data structures.
@@ -164,7 +171,8 @@ struct DirectoryNode final : FsNode {
 
 	static smarter::shared_ptr<Link, LinkRc> createRootDirectory();
 
-	DirectoryNode();
+	explicit DirectoryNode(std::weak_ptr<ThreadGroup> owner = {});
+	explicit DirectoryNode(std::shared_ptr<const std::atomic<DirectoryOwner>> retainedOwner);
 
 	smarter::shared_ptr<Link, LinkRc> directMkregular(FsLink *parent, std::string name,
 			smarter::shared_ptr<RegularNode> regular);
@@ -192,8 +200,13 @@ struct DirectoryNode final : FsNode {
 private:
 	smarter::shared_ptr<Link, LinkRc> createProcDirectory(FsLink *parent, Process *process);
 	void directInsert(smarter::shared_ptr<Link, LinkRc> link);
+	// Empty for global directories; weak to avoid keeping a process alive.
+	std::weak_ptr<ThreadGroup> _owner;
+	std::shared_ptr<const std::atomic<DirectoryOwner>> _retainedOwner;
+	timespec _createdAt;
 
 	// Protected by treeMutex in procfs.cpp.
+	bool _unlinked = false;
 	std::set<smarter::shared_ptr<Link, LinkRc>, LinkCompare> _entries;
 };
 
@@ -426,6 +439,7 @@ public:
 	async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> getLink(FsLink *parent, std::string name) override;
 private:
 	std::weak_ptr<Process> _process;
+	timespec _createdAt;
 };
 
 struct SymlinkNode final : LinkNode {
@@ -466,8 +480,6 @@ private:
 
 struct FdInfoDirectoryNode final : FsNode {
 public:
-	friend DirectoryNode;
-
 	explicit FdInfoDirectoryNode(Process *process);
 
 	VfsType getType() override;
@@ -478,6 +490,8 @@ public:
 	async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> getLink(FsLink *parent, std::string name) override;
 private:
 	std::weak_ptr<Process> _process;
+	std::shared_ptr<const std::atomic<DirectoryOwner>> _owner;
+	timespec _createdAt;
 };
 
 struct FdInfoDirectoryFile final : FileWithDefaults {

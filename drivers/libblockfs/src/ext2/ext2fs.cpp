@@ -771,9 +771,9 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::mkdir(std::s
 	co_await submit.async_wait();
 	HEL_CHECK(lockMemory.error());
 
-	dirNode->diskInode()->uid = uid;
-	dirNode->diskInode()->gid = gid;
-	dirNode->diskInode()->mode = EXT2_S_IFDIR | mode;
+	dirNode->diskInode()->setOwnerUid(uid);
+	dirNode->diskInode()->setOwnerGid(gid);
+	dirNode->diskInode()->mode = EXT2_S_IFDIR | (mode & 07777);
 
 	size_t offset = 0;
 	auto dotEntry = reinterpret_cast<DiskDirEntry *>(dirNode->fileMapping.get());
@@ -813,7 +813,7 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::mkdir(std::s
 	co_return result.value();
 }
 
-async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std::string name, std::string target) {
+async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std::string name, std::string target, uid_t uid, gid_t gid) {
 	assert(!name.empty() && name != "." && name != "..");
 
 	co_await readyEvent.wait();
@@ -832,6 +832,8 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	co_await newNode->inodeMutex.async_lock();
 	frg::unique_lock newNodeLock{frg::adopt_lock, newNode->inodeMutex};
 
+	newNode->diskInode()->setOwnerUid(uid);
+	newNode->diskInode()->setOwnerGid(gid);
 	newNode->setFileSize(target.size());
 
 	if (target.size() <= 60) {
@@ -894,7 +896,7 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 async::result<protocols::fs::Error> Inode::chmod(int mode) {
 	co_await readyEvent.wait();
 
-	diskInode()->mode = (diskInode()->mode & 0xFFFFF000) | mode;
+	diskInode()->mode = (diskInode()->mode & EXT2_S_IFMT) | (mode & 07777);
 
 	updateInodeChecksum(fs, diskInode(), number);
 
@@ -907,9 +909,9 @@ async::result<protocols::fs::Error> Inode::chown(std::optional<uid_t> uid, std::
 	co_await readyEvent.wait();
 
 	if (uid)
-		diskInode()->uid = *uid;
+		diskInode()->setOwnerUid(*uid);
 	if (gid)
-		diskInode()->gid = *gid;
+		diskInode()->setOwnerGid(*gid);
 
 	updateInodeChecksum(fs, diskInode(), number);
 
@@ -1271,8 +1273,8 @@ async::result<std::shared_ptr<BaseInode>> FileSystem::createRegular(int uid, int
 	disk_inode->atime = time.tv_sec;
 	disk_inode->ctime = time.tv_sec;
 	disk_inode->mtime = time.tv_sec;
-	disk_inode->uid = uid;
-	disk_inode->gid = gid;
+	disk_inode->setOwnerUid(uid);
+	disk_inode->setOwnerGid(gid);
 
 	if(usesExtents) {
 		auto &hdr = disk_inode->data.extents.hdr;

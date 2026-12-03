@@ -10,6 +10,8 @@ struct ExecuteResult {
 	gid_t effectiveGid = 0;
 	uid_t savedUid = 0;
 	gid_t savedGid = 0;
+	FileStats executableStats{};
+	std::optional<FileStats> interpreterStats;
 };
 
 async::result<frg::expected<Error, ExecuteResult>>

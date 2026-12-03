@@ -122,17 +122,18 @@ public:
 				smarter::shared_ptr<File>{file}, &File::fileOperations, file->_cancelServe));
 	}
 
-	OpenFile(Process *process = nullptr, bool nonBlock = false, int32_t socktype = SOCK_STREAM, bool socketpair = false)
+	OpenFile(CreationOwnership owner, Process *credentialProcess, bool nonBlock = false,
+			int32_t socktype = SOCK_STREAM, bool socketpair = false)
 	: FileWithDefaults{FileKind::unknown,  StructName::get("un-socket"), nullptr,
-		SpecialLink::makeSpecialLink(VfsType::socket, 0777),
+		SpecialLink::makeSpecialLink(VfsType::socket, 0777, owner),
 			File::defaultPipeLikeSeek}, _currentState{State::null},
 			_currentSeq{1}, _inSeq{0}, _ownerPid{0}, _ownerUid{0}, _ownerGid{0},
 			_passCreds{false}, nonBlock_{nonBlock},
 			_sockpath{}, _nameType{NameType::unnamed}, _isInherited{false}, socktype_{socktype}, socketpair_{socketpair}, listen_{false} {
-		if(process) {
-			_ownerPid = process->pid();
-			_ownerUid = process->threadGroup()->uid();
-			_ownerGid = process->threadGroup()->gid();
+		if(credentialProcess) {
+			_ownerPid = credentialProcess->pid();
+			_ownerUid = credentialProcess->threadGroup()->uid();
+			_ownerGid = credentialProcess->threadGroup()->gid();
 		}
 	}
 
@@ -652,7 +653,7 @@ public:
 
 	async::result<frg::expected<Error, AcceptResult>> accept(Process *process) override {
 		// Create the new socket up front, it is connected to the queued one below.
-		auto local = smarter::make_shared<OpenFile>(process);
+		auto local = smarter::make_shared<OpenFile>(creationOwnership(process), process);
 		local->setupWeakFile(local);
 
 		smarter::shared_ptr<OpenFile> remote;
@@ -828,8 +829,8 @@ public:
 				co_return protocols::fs::Error::addressInUse;
 
 			auto parentLink = resolver.currentLink();
-			auto nodeResult = co_await parentLink->getTarget()->mksocket(parentLink.get(),
-					resolver.nextComponent(), (0666 & ~fsContext->getUmask()), process->threadGroup()->uid(), process->threadGroup()->gid());
+			auto nodeResult = co_await parentLink->getTarget()->mksocket(parentLink.get(), process,
+					resolver.nextComponent(), 0666, fsContext->getUmask());
 			if(!nodeResult) {
 				co_return nodeResult.error() | protocols::fs::toFsProtoError;
 			}
@@ -1364,19 +1365,20 @@ private:
 };
 
 std::expected<smarter::shared_ptr<File, FileHandle>, Error>
-createSocketFile(bool nonBlock, int32_t socktype) {
+createSocketFile(Process *process, bool nonBlock, int32_t socktype) {
 	if(std::ranges::find(supportedSocketTypes, socktype) == std::end(supportedSocketTypes)) [[unlikely]]
 		return std::unexpected{Error::unsupportedSocketType};
 
-	auto file = smarter::make_shared<OpenFile>(nullptr, nonBlock, socktype);
+	auto file = smarter::make_shared<OpenFile>(creationOwnership(process), nullptr, nonBlock, socktype);
 	file->setupWeakFile(file);
 	OpenFile::serve(file);
 	return File::constructHandle(std::move(file));
 }
 
 std::array<smarter::shared_ptr<File, FileHandle>, 2> createSocketPair(Process *process, bool nonBlock, int32_t socktype) {
-	auto file0 = smarter::make_shared<OpenFile>(process, nonBlock, socktype, true);
-	auto file1 = smarter::make_shared<OpenFile>(process, nonBlock, socktype, true);
+	auto owner = creationOwnership(process);
+	auto file0 = smarter::make_shared<OpenFile>(owner, process, nonBlock, socktype, true);
+	auto file1 = smarter::make_shared<OpenFile>(owner, process, nonBlock, socktype, true);
 	file0->setupWeakFile(file0);
 	file1->setupWeakFile(file1);
 	OpenFile::serve(file0);
