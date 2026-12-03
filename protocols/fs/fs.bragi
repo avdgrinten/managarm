@@ -1192,3 +1192,17 @@ message KvmSetVcpuStateRequest 88 {
 head(128):
 	KvmVcpuState state;
 }
+
+// KVM_GET_VCPU_MMAP_SIZE on the system fd.
+// KvmResponse.value is the size of the vCPU mapping.
+message KvmGetVcpuMmapSizeRequest 89 {
+head(128):
+}
+
+// KVM_RUN on a vCPU fd.
+// A managarm::fs::CancelOperation with the cancellation ID stops the guest,
+// the request then fails with Errors::INTERRUPTED.
+message KvmRunRequest 90 {
+head(128):
+	uint64 cancellation_id;
+}

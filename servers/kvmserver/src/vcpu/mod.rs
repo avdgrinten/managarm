@@ -1,4 +1,7 @@
+mod run;
 mod thread;
+
+use std::cell::{Cell, RefCell};
 
 use async_lock::Mutex;
 use async_trait::async_trait;
@@ -10,8 +13,13 @@ use managarm::fs::{
 };
 use zerocopy::{FromBytes, IntoBytes};
 
-use crate::regs;
+use crate::{
+    kvm_run::{RunPage, VCPU_MAPPING_SIZE},
+    regs,
+};
 use crate::{send_response, unsupported_ioctl};
+
+use run::Pending;
 use thread::VcpuThread;
 
 /// IA32_APIC_BASE of the kernel's local APIC, which is fixed.
@@ -25,10 +33,19 @@ const MAX_STATE_SIZE: usize = 4096;
 
 /// A vCPU created by KVM_CREATE_VCPU.
 pub struct VcpuFile {
-    /// Runs the vCPU, all Hel operations on it happen there.
+    /// Runs the vCPU, all Hel operations on it (except kicks) happen there.
     thread: VcpuThread,
+    vcpu: hel::Handle,
+    /// The cancellation ID of the running KVM_RUN.
+    running: Cell<Option<u64>>,
     /// Serializes KVM_RUN and accesses to the vCPU registers.
     busy: Mutex<()>,
+    run_memory: hel::Handle,
+    run_page: RunPage,
+    /// An IN that the next KVM_RUN completes with the data from kvm_run.
+    pending: RefCell<Option<Pending>>,
+    /// Completes the last exit on the next entry (see HelVmexitCompletion).
+    completion: RefCell<Option<hel_sys::HelVmexitCompletion>>,
 }
 
 impl VcpuFile {
@@ -38,13 +55,33 @@ impl VcpuFile {
             eprintln!("kvmserver: failed to create vCPU: {e}");
             fs::Errors::InternalError
         })?;
-        let thread = VcpuThread::spawn(&vcpu).map_err(|e| {
-            eprintln!("kvmserver: failed to set up vCPU: {e:#}");
+        let run_memory = hel::allocate_memory(
+            managarm::posix::hierarchy_handle(),
+            VCPU_MAPPING_SIZE,
+            hel::AllocFlags::empty(),
+            None,
+        )
+        .map_err(|e| {
+            eprintln!("kvmserver: failed to allocate kvm_run page: {e}");
             fs::Errors::InternalError
         })?;
+        let (thread, run_page) = VcpuThread::spawn(&vcpu)
+            .and_then(|thread| Ok((thread, RunPage::new(&run_memory)?)))
+            .map_err(|e| {
+                eprintln!("kvmserver: failed to set up vCPU: {e:#}");
+                fs::Errors::InternalError
+            })?;
+        // The VMM reads these after each KVM_RUN, even if it returns without entering the guest.
+        run_page.set_interrupt_state(false, 0, APIC_BASE);
         Ok(Self {
             thread,
+            vcpu,
+            running: Cell::new(None),
             busy: Mutex::new(()),
+            run_memory,
+            run_page,
+            pending: RefCell::new(None),
+            completion: RefCell::new(None),
         })
     }
 
@@ -94,13 +131,13 @@ impl VcpuFile {
     }
 
     async fn set_state(&self, state: fs::KvmVcpuState, data: &[u8]) -> Result<(), fs::Errors> {
+        let mut hel_regs = self.load_regs().await?;
+        let old_rip = run::linear_rip(&hel_regs);
         match state {
             fs::KvmVcpuState::Regs => {
                 let kvm =
                     kvm_regs::read_from_bytes(data).map_err(|_| fs::Errors::IllegalArgument)?;
-                let mut hel_regs = self.load_regs().await?;
                 regs::set_regs(&mut hel_regs, &kvm);
-                self.store_regs(hel_regs).await
             }
             fs::KvmVcpuState::Sregs => {
                 let kvm =
@@ -109,16 +146,33 @@ impl VcpuFile {
                     eprintln!("kvmserver: unsupported IA32_APIC_BASE {:#x}", kvm.apic_base);
                     return Err(fs::Errors::IllegalArgument);
                 }
-                let mut hel_regs = self.load_regs().await?;
                 regs::set_sregs(&mut hel_regs, &kvm);
-                self.store_regs(hel_regs).await
             }
         }
+        self.store_regs(hel_regs).await?;
+        if run::linear_rip(&hel_regs) != old_rip {
+            self.discard_completion();
+        }
+        Ok(())
     }
 }
 
 #[async_trait(?Send)]
 impl File for VcpuFile {
+    async fn cancel(&self, cancellation_id: u64) {
+        if self.running.get() == Some(cancellation_id) {
+            if let Err(e) = hel::kick_virtualized_cpu(&self.vcpu) {
+                eprintln!("kvmserver: failed to kick vCPU: {e}");
+            }
+        }
+    }
+
+    async fn access_memory(&self) -> Result<hel::Handle, fs::Errors> {
+        self.run_memory
+            .clone_handle()
+            .map_err(|_| fs::Errors::InternalError)
+    }
+
     async fn ioctl(
         &self,
         id: u32,
@@ -126,6 +180,18 @@ impl File for VcpuFile {
         conversation: hel::Handle,
     ) -> Result<(), ServeError> {
         match id {
+            fs::KvmRunRequest::MESSAGE_ID => {
+                let req: fs::KvmRunRequest =
+                    bragi::head_from_bytes(&msg).map_err(ServeError::Malformed)?;
+                let _busy = self.busy.lock().await;
+                self.running.set(Some(req.cancellation_id()));
+                let result = self.run().await;
+                self.running.set(None);
+                match result {
+                    Ok(()) => send_response(&conversation, fs::Errors::Success, 0).await,
+                    Err(e) => send_response(&conversation, e, 0).await,
+                }
+            }
             fs::KvmGetVcpuStateRequest::MESSAGE_ID => {
                 let req: fs::KvmGetVcpuStateRequest =
                     bragi::head_from_bytes(&msg).map_err(ServeError::Malformed)?;

@@ -7,9 +7,9 @@ use async_lock::Mutex;
 use async_trait::async_trait;
 use bragi::Message;
 use kvm_bindings::{
-    KVM_CAP_DESTROY_MEMORY_REGION_WORKS, KVM_CAP_JOIN_MEMORY_REGIONS_WORKS, KVM_CAP_MAX_VCPUS,
-    KVM_CAP_NR_MEMSLOTS, KVM_CAP_NR_VCPUS, KVM_CAP_SPLIT_IRQCHIP, KVM_CAP_TSC_DEADLINE_TIMER,
-    KVM_CAP_USER_MEMORY,
+    KVM_CAP_DESTROY_MEMORY_REGION_WORKS, KVM_CAP_IMMEDIATE_EXIT, KVM_CAP_INTERNAL_ERROR_DATA,
+    KVM_CAP_JOIN_MEMORY_REGIONS_WORKS, KVM_CAP_MAX_VCPUS, KVM_CAP_NR_MEMSLOTS, KVM_CAP_NR_VCPUS,
+    KVM_CAP_SPLIT_IRQCHIP, KVM_CAP_TSC_DEADLINE_TIMER, KVM_CAP_USER_MEMORY,
 };
 use managarm::fs::{
     bindings as fs,
@@ -31,12 +31,15 @@ pub fn check_extension(cap: u64) -> u64 {
     match cap as u32 {
         KVM_CAP_USER_MEMORY
         | KVM_CAP_DESTROY_MEMORY_REGION_WORKS
-        | KVM_CAP_JOIN_MEMORY_REGIONS_WORKS => 1,
+        | KVM_CAP_JOIN_MEMORY_REGIONS_WORKS
+        | KVM_CAP_INTERNAL_ERROR_DATA => 1,
         KVM_CAP_NR_MEMSLOTS => MAX_SLOTS,
         KVM_CAP_NR_VCPUS | KVM_CAP_MAX_VCPUS => MAX_VCPUS,
         // The kernel provides the local APIC with the TSC-deadline timer.
         // VMMs that emulate the local APIC themselves are not supported.
         KVM_CAP_TSC_DEADLINE_TIMER | KVM_CAP_SPLIT_IRQCHIP => 1,
+        // VMMs kick vCPUs by setting kvm_run.immediate_exit from a signal handler.
+        KVM_CAP_IMMEDIATE_EXIT => 1,
         _ => 0,
     }
 }
