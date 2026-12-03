@@ -105,8 +105,7 @@ for fname in os.listdir(os.path.join(args.sysroot, 'usr/lib/managarm/server')):
 		continue
 	add_file('usr/lib/managarm/server', 'usr/lib/managarm/server', fname)
 
-# Write the archive in the newc format. All consumers only look at the type bits, the name and the
-# data, so nothing else is taken from the sysroot to make the archive reproducible.
+# Write the archive in the newc format using fixed metadata for reproducibility.
 
 def write_entry(f, inode, name, mode, num_links, data=b''):
 	encoded_name = name.encode() + b'\0'

@@ -14,11 +14,19 @@ enum class MfsType {
 	regular
 };
 
+struct MfsMetadata {
+	uint32_t mode;
+	uint32_t uid = 0;
+	uint32_t gid = 0;
+};
+
 struct MfsNode {
-	MfsNode(MfsType type)
-	: type{type}, inodeNumber{nextInodeNumber_.fetch_add(1, std::memory_order_relaxed)} { }
+	MfsNode(MfsType type, MfsMetadata metadata)
+	: type{type}, metadata{metadata},
+			inodeNumber{nextInodeNumber_.fetch_add(1, std::memory_order_relaxed)} { }
 
 	const MfsType type;
+	const MfsMetadata metadata;
 	// Lets clients such as ld.so tell files apart by st_ino.
 	const uint64_t inodeNumber;
 
@@ -32,8 +40,8 @@ struct MfsDirectory : MfsNode {
 		MfsNode *node;
 	};
 
-	MfsDirectory()
-	: MfsNode{MfsType::directory}, _entries{*kernelAlloc} { }
+	MfsDirectory(MfsMetadata metadata = {0755})
+	: MfsNode{MfsType::directory, metadata}, _entries{*kernelAlloc} { }
 
 	void link(frg::string<KernelAlloc> name, MfsNode *node) {
 		assert(!getTarget(name));
@@ -61,8 +69,8 @@ private:
 };
 
 struct MfsRegular : MfsNode {
-	MfsRegular(smarter::shared_ptr<MemoryView> memory, size_t size)
-	: MfsNode{MfsType::regular}, _memory{std::move(memory)}, _size{size} {
+	MfsRegular(smarter::shared_ptr<MemoryView> memory, size_t size, MfsMetadata metadata = {0})
+	: MfsNode{MfsType::regular, metadata}, _memory{std::move(memory)}, _size{size} {
 		assert(_size <= _memory->getLength());
 	}
 

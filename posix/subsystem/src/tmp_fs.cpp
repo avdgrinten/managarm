@@ -469,7 +469,7 @@ private:
 	}
 
 public:
-	InheritedNode(Superblock *superblock, std::string path);
+	InheritedNode(Superblock *superblock, std::string path, mode_t mode, uid_t uid, gid_t gid);
 
 private:
 	std::string _path;
@@ -950,8 +950,11 @@ MemoryFile::accessMemory() {
 
 // ----------------------------------------------------------------------------
 
-InheritedNode::InheritedNode(Superblock *superblock, std::string path)
-: Node{superblock}, _path{std::move(path)} { }
+InheritedNode::InheritedNode(Superblock *superblock, std::string path, mode_t mode, uid_t uid, gid_t gid)
+: Node{superblock}, _path{std::move(path)} {
+	initializeMode(mode);
+	initializeOwner(uid, gid);
+}
 
 // ----------------------------------------------------------------------------
 // DirectoryNode and DirectoryFile implementation.
@@ -1401,9 +1404,14 @@ createDevtmpfsNode(FsLink *root, std::string_view path, VfsType type, DeviceId i
 	}
 }
 
-// Ironically, this function does not create a MemoryNode.
-smarter::shared_ptr<FsNode> createMemoryNode(std::string path) {
-	return makeFsShared<InheritedNode>(new Superblock{}, std::move(path));
+smarter::shared_ptr<FsNode> createInheritedNode(std::string path, mode_t mode, uid_t uid, gid_t gid) {
+	return makeFsShared<InheritedNode>(new Superblock{}, std::move(path), mode, uid, gid);
+}
+
+std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error>
+createDirectory(FsLink *parent, std::string name, mode_t mode, uid_t uid, gid_t gid) {
+	auto dir = static_cast<DirectoryNode *>(parent->getTarget().get());
+	return dir->createDirectory(parent, std::move(name), mode, uid, gid);
 }
 
 std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error> createRoot(Process *p, std::string options) {

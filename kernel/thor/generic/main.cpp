@@ -288,6 +288,7 @@ extern "C" void thorMain() {
 				if(path == "TRAILER!!!")
 					break;
 
+				MfsMetadata metadata{mode & 07777, parseHex(header.uid, 8), parseHex(header.gid, 8)};
 				MfsDirectory *dir = mfsRoot;
 				const char *it = path.data();
 				const char *end = path.data() + path.size();
@@ -310,7 +311,7 @@ extern "C" void thorMain() {
 					auto name = frg::string<KernelAlloc>{*kernelAlloc,
 							path.sub_string(it - path.data(), end - it)};
 					dir->link(frg::string<KernelAlloc>{*kernelAlloc, std::move(name)},
-							frg::construct<MfsDirectory>(*kernelAlloc));
+							frg::construct<MfsDirectory>(*kernelAlloc, metadata));
 				}else{
 					assert((mode & type_mask) == regular_type);
 	//				if(logInitialization)
@@ -328,7 +329,7 @@ extern "C" void thorMain() {
 					auto name = frg::string<KernelAlloc>{*kernelAlloc,
 							path.sub_string(it - path.data(), end - it)};
 					dir->link(std::move(name), frg::construct<MfsRegular>(*kernelAlloc,
-							std::move(memory), file_size));
+							std::move(memory), file_size, metadata));
 				}
 
 				p = data + ((file_size + 3) & ~uint32_t{3});

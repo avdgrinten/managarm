@@ -787,7 +787,7 @@ namespace posix {
 				}else{
 					module = resolveModule(req->path());
 				}
-				if(!module || module->type != MfsType::regular) {
+				if(!module) {
 					if(byFd) {
 						infoLogger() << "thor: cannot stat fd " << req->fd() << frg::endlog;
 					}else{
@@ -808,13 +808,19 @@ namespace posix {
 					continue;
 				}
 
-				auto file = static_cast<MfsRegular *>(module);
-
 				managarm::posix::FstatAtResponse resp(*kernelAlloc);
 				resp.set_error(managarm::posix::Errors::SUCCESS);
-				resp.set_file_size(file->size());
-				resp.set_file_type(managarm::posix::FileType::FT_REGULAR);
-				resp.set_fs_inode(file->inodeNumber);
+				if(module->type == MfsType::directory) {
+					resp.set_file_type(managarm::posix::FileType::FT_DIRECTORY);
+				}else{
+					assert(module->type == MfsType::regular);
+					resp.set_file_type(managarm::posix::FileType::FT_REGULAR);
+					resp.set_file_size(static_cast<MfsRegular *>(module)->size());
+				}
+				resp.set_fs_inode(module->inodeNumber);
+				resp.set_mode(module->metadata.mode);
+				resp.set_uid(module->metadata.uid);
+				resp.set_gid(module->metadata.gid);
 
 				frg::string<KernelAlloc> ser(*kernelAlloc);
 				resp.SerializeToString(&ser);
