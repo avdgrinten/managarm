@@ -639,6 +639,12 @@ public:
 		co_return {};
 	}
 
+	async::result<Error>
+	chmod(int mode) override {
+		std::cout << "posix: pts DeviceNode::chmod() not implemented (mode is: " << std::oct << mode << std::dec << ")" << std::endl;
+		co_return {};
+	}
+
 private:
 	VfsType _type;
 	DeviceId _id;
