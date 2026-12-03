@@ -183,7 +183,7 @@ async::result<protocols::fs::Error> chmod(std::shared_ptr<void> object, int mode
 	(void)object;
 	(void)mode;
 	std::println("libblockfs/btrfs: chmod unimplemented!");
-	co_return protocols::fs::Error::internalError;
+	co_return protocols::fs::Error::notSupported;
 }
 
 async::result<std::expected<protocols::fs::GetLinkResult, protocols::fs::Error>> getLinkOrCreate(

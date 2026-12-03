@@ -1738,10 +1738,10 @@ struct HandleNodeRequest {
 			HEL_CHECK(send_link.error());
 			logBragiSerializedReply(ser);
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_CHMOD) {
-			co_await node_ops->chmod(node, req.mode());
+			auto result = co_await node_ops->chmod(node, req.mode());
 
 			managarm::fs::SvrResponse resp;
-			resp.set_error(managarm::fs::Errors::SUCCESS);
+			resp.set_error(result | toFsError);
 
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(

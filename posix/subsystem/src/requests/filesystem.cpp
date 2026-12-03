@@ -1157,9 +1157,9 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		target_link = resolver.currentLink();
 	}
 
-	co_await target_link->getTarget()->chmod(req.mode());
-
-	co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	auto result = co_await target_link->getTarget()->chmod(req.mode());
+	co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(
+			conversation, result | toPosixProtoError);
 	co_return {};
 }
 
