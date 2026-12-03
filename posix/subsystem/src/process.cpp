@@ -127,11 +127,41 @@ namespace {
 		HEL_CHECK(helExtendHierarchy(rootHierarchy(), &params, &child));
 		return helix::UniqueDescriptor{child};
 	}
+
+	// Closes a descriptor that posix attached to the universe of a process.
+	void closeClientDescriptor(helix::BorrowedDescriptor universe, HelHandle handle) {
+		// The process may have closed the descriptor itself; handles are not reused.
+		auto error = helCloseDescriptor(universe.getHandle(), handle);
+		if(error != kHelErrNoDescriptor)
+			HEL_CHECK(error);
+	}
+
+	// Attaches the passthrough lane of a file to the universe of a process.
+	HelHandle transferPassthroughLane(File *file, helix::BorrowedDescriptor universe) {
+		HelHandle handle;
+		HEL_CHECK(helTransferDescriptor(
+			file->getPassthroughLane().getHandle(),
+			universe.getHandle(),
+			kHelTransferDescriptorOut,
+			kHelRightInvoke,
+			kHelRightInvoke,
+			&handle
+		));
+		return handle;
+	}
 }
 
 // ----------------------------------------------------------------------------
 // VmContext.
 // ----------------------------------------------------------------------------
+
+static HelHandle posixMbusClient = [] {
+	posix::ManagarmProcessData data;
+
+	HEL_CHECK(helSyscall1(kHelCallSuper + 1, reinterpret_cast<HelWord>(&data)));
+
+	return data.mbusLane;
+}();
 
 std::shared_ptr<VmContext> VmContext::create(helix::UniqueDescriptor hierarchy) {
 	auto context = std::make_shared<VmContext>();
@@ -141,7 +171,33 @@ std::shared_ptr<VmContext> VmContext::create(helix::UniqueDescriptor hierarchy) 
 	HEL_CHECK(helCreateSpace(&space));
 	context->_space = helix::UniqueDescriptor(space);
 
+	context->createUniverse_();
+
 	return context;
+}
+
+void VmContext::createUniverse_() {
+	HelHandle universe;
+	HEL_CHECK(helCreateUniverse(&universe));
+	_universe = helix::UniqueDescriptor(universe);
+
+	HEL_CHECK(helTransferDescriptor(
+	    posixMbusClient,
+		_universe.getHandle(),
+		kHelTransferDescriptorOut,
+		kHelRightInvoke,
+		kHelRightInvoke,
+		&_clientMbusLane
+	));
+
+	HEL_CHECK(helTransferDescriptor(
+		_hierarchy.getHandle(),
+		_universe.getHandle(),
+		kHelTransferDescriptorOut,
+		kHelRightDerive | kHelRightProvision,
+		kHelRightDerive | kHelRightProvision,
+		&_clientHierarchyHandle
+	));
 }
 
 async::result<std::shared_ptr<VmContext>> VmContext::clone(
@@ -154,6 +210,8 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 	HEL_CHECK(helCreateSpace(&space));
 	context->_space = helix::UniqueDescriptor(space);
 
+	context->createUniverse_();
+
 	// The forks borrow the copy views of the original areas.
 	co_await original->_mutex.async_lock_shared();
 	frg::shared_lock lock{frg::adopt_lock, original->_mutex};
@@ -161,6 +219,8 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 	co_await async::dynamic_scope<async::result<void>>(frg::stl_allocator{}, [&] (auto &spawn) {
 		for(const auto &entry : original->_areaTree) {
 			const auto &[address, area] = entry;
+			if(area.serverOwned)
+				continue;
 
 			Area copy;
 			copy.copyOnWrite = area.copyOnWrite;
@@ -224,6 +284,7 @@ auto VmContext::splitAreaOn_(uintptr_t addr, size_t size) ->
 		if (base < addr && (base + area.areaSize) > addr) {
 			Area right;
 			right.copyOnWrite = area.copyOnWrite;
+			right.serverOwned = area.serverOwned;
 			right.areaSize = area.areaSize - (addr - base);
 			right.nativeFlags = area.nativeFlags;
 			right.fileView = area.fileView.dup();
@@ -257,11 +318,8 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 	co_await _mutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
-	// Perform the actual mapping.
 	// POSIX specifies that non-page-size mappings are rounded up and filled with zeros.
 	helix::UniqueDescriptor copyView;
-	void *pointer = nullptr;
-	HelError error;
 	if(copyOnWrite) {
 		helix::BorrowedDescriptor memoryDesc;
 		if(memory) {
@@ -271,7 +329,7 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 		}
 
 		HelHandle handle;
-		error = helCopyOnWrite(_hierarchy.getHandle(),
+		auto error = helCopyOnWrite(_hierarchy.getHandle(),
 				getSwapSpaceHandle().getHandle(),
 				memoryDesc.getHandle(),
 				offset, alignedSize, &handle);
@@ -280,46 +338,8 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 			co_return Error::illegalArguments;
 		HEL_CHECK(error);
 		copyView = helix::UniqueDescriptor{handle};
-
-		auto mapResult = co_await helix_ng::mapMemory(copyView, _space,
-				reinterpret_cast<void *>(hint),
-				0, alignedSize, nativeFlags);
-		error = mapResult.error();
-		if(!error)
-			pointer = mapResult.pointer();
-	}else{
-		auto mapResult = co_await helix_ng::mapMemory(memory, _space,
-				reinterpret_cast<void *>(hint),
-				offset, alignedSize, nativeFlags);
-		error = mapResult.error();
-		if(!error)
-			pointer = mapResult.pointer();
 	}
 
-	if(error == kHelErrAlreadyExists) {
-		co_return Error::alreadyExists;
-	}else if(error == kHelErrNoMemory)
-		co_return Error::noMemory;
-	HEL_CHECK(error);
-
-	//std::cout << "posix: VM_MAP returns " << pointer
-	//		<< " (size: " << (void *)size << ")" << std::endl;
-
-	auto address = reinterpret_cast<uintptr_t>(pointer);
-
-	auto [startIt, endIt] = splitAreaOn_(address, alignedSize);
-
-	for (auto it = startIt; it != endIt;) {
-		auto &[addr, area] = *it;
-		if (addr >= address && (addr + area.areaSize) <= (address + alignedSize)) {
-			dropped.push_back(std::move(area.file));
-			it = _areaTree.erase(it);
-		} else {
-			++it;
-		}
-	}
-
-	// Construct the new area.
 	Area area;
 	area.copyOnWrite = copyOnWrite;
 	area.areaSize = alignedSize;
@@ -329,6 +349,44 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 	area.file = std::move(file);
 	area.offset = offset;
 	area.effectiveOffset = copyOnWrite ? 0 : offset;
+	co_return co_await mapArea_(hint, std::move(area), dropped);
+}
+
+async::result<frg::expected<Error, void *>>
+VmContext::mapArea_(uintptr_t hint, Area area,
+		std::vector<smarter::shared_ptr<File, FileHandle>> &dropped) {
+	// Perform the actual mapping.
+	auto mapResult = co_await helix_ng::mapMemory(
+			area.copyOnWrite ? area.copyView : area.fileView, _space,
+			reinterpret_cast<void *>(hint),
+			area.effectiveOffset, area.areaSize, area.nativeFlags);
+	if(mapResult.error() == kHelErrAlreadyExists) {
+		dropped.push_back(std::move(area.file));
+		co_return Error::alreadyExists;
+	}else if(mapResult.error() == kHelErrNoMemory) {
+		dropped.push_back(std::move(area.file));
+		co_return Error::noMemory;
+	}
+	HEL_CHECK(mapResult.error());
+	auto pointer = mapResult.pointer();
+
+	//std::cout << "posix: VM_MAP returns " << pointer
+	//		<< " (size: " << (void *)size << ")" << std::endl;
+
+	auto address = reinterpret_cast<uintptr_t>(pointer);
+
+	auto [startIt, endIt] = splitAreaOn_(address, area.areaSize);
+
+	for (auto it = startIt; it != endIt;) {
+		auto &[addr, replaced] = *it;
+		if (addr >= address && (addr + replaced.areaSize) <= (address + area.areaSize)) {
+			dropped.push_back(std::move(replaced.file));
+			it = _areaTree.erase(it);
+		} else {
+			++it;
+		}
+	}
+
 	_areaTree.emplace(address, std::move(area));
 
 	co_return pointer;
@@ -368,6 +426,7 @@ async::result<void *> VmContext::remapFile(void *oldPointer,
 	// Construct the new area from the old one.
 	Area area;
 	area.copyOnWrite = it->second.copyOnWrite;
+	area.serverOwned = it->second.serverOwned;
 	area.areaSize = alignedNewSize;
 	area.nativeFlags = it->second.nativeFlags;
 	area.fileView = std::move(it->second.fileView);
@@ -466,6 +525,22 @@ async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, si
 	co_return {};
 }
 
+async::result<void *> VmContext::mapServerArea(helix::BorrowedDescriptor memory,
+		size_t size, uint32_t nativeFlags) {
+	std::vector<smarter::shared_ptr<File, FileHandle>> dropped;
+	co_await _mutex.async_lock();
+	frg::unique_lock lock{frg::adopt_lock, _mutex};
+
+	Area area;
+	area.copyOnWrite = false;
+	area.serverOwned = true;
+	area.areaSize = size;
+	area.nativeFlags = nativeFlags;
+	area.fileView = memory.dup();
+	area.offset = 0;
+	co_return (co_await mapArea_(0, std::move(area), dropped)).unwrap();
+}
+
 async::result<std::vector<VmContext::AreaSnapshot>> VmContext::snapshotAreas() {
 	co_await _mutex.async_lock_shared();
 	frg::shared_lock lock{frg::adopt_lock, _mutex};
@@ -504,6 +579,8 @@ async::result<std::optional<VmContext::AreaMemory>> VmContext::findAreaMemory(ui
 	--it;
 	auto &area = it->second;
 	if(address >= it->first + area.areaSize)
+		co_return std::nullopt;
+	if(area.serverOwned)
 		co_return std::nullopt;
 
 	auto &memory = area.copyOnWrite ? area.copyView : area.fileView;
@@ -582,68 +659,64 @@ mode_t FsContext::setUmask(mode_t mask) {
 // FileContext.
 // ----------------------------------------------------------------------------
 
-static HelHandle posixMbusClient = [] {
-	posix::ManagarmProcessData data;
-
-	HEL_CHECK(helSyscall1(kHelCallSuper + 1, reinterpret_cast<HelWord>(&data)));
-
-	return data.mbusLane;
-}();
-
-std::shared_ptr<FileContext> FileContext::create() {
-	auto context = std::make_shared<FileContext>();
-
-	HelHandle universe;
-	HEL_CHECK(helCreateUniverse(&universe));
-	context->_universe = helix::UniqueDescriptor(universe);
-
+ClientFileTable::ClientFileTable(std::shared_ptr<FileContext> fileContext,
+		std::shared_ptr<VmContext> vmContext)
+: fileContext_{std::move(fileContext)}, vmContext_{std::move(vmContext)} {
 	HelHandle memory;
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &memory));
-	context->_fileTableMemory = helix::UniqueDescriptor(memory);
-	context->fileTableWindow_ = helix::Mapping{context->_fileTableMemory, 0, kHelPageSize};
+	memory_ = helix::UniqueDescriptor(memory);
+	window_ = helix::Mapping{memory_, 0, kHelPageSize};
+}
 
-	HEL_CHECK(helTransferDescriptor(
-	    posixMbusClient,
-		context->_universe.getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightInvoke,
-		kHelRightInvoke,
-		&context->_clientMbusLane
-	));
+ClientFileTable::~ClientFileTable() {
+	{
+		std::lock_guard lock{fileContext_->_mutex};
+		std::erase(fileContext_->clientTables_, this);
+	}
 
-	return context;
+	// If nobody else uses the address space, the handles and the table die together with it.
+	if(vmContext_.use_count() == 1)
+		return;
+
+	for(uint64_t fd = 0; fd < FileContext::maxFileDescriptors; fd++) {
+		if(table_()[fd])
+			closeClientDescriptor(vmContext_->getUniverse(), table_()[fd]);
+	}
+	if(clientAddress_) {
+		async::detach([] (std::shared_ptr<VmContext> vmContext, void *table) -> async::result<void> {
+			co_await vmContext->unmapFile(table, kHelPageSize);
+		}(std::move(vmContext_), clientAddress_));
+	}
+}
+
+std::shared_ptr<FileContext> FileContext::create() {
+	return std::make_shared<FileContext>();
 }
 
 std::shared_ptr<FileContext> FileContext::clone(std::shared_ptr<FileContext> original) {
 	auto context = std::make_shared<FileContext>();
 
-	HelHandle universe;
-	HEL_CHECK(helCreateUniverse(&universe));
-	context->_universe = helix::UniqueDescriptor(universe);
-
-	HelHandle memory;
-	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &memory));
-	context->_fileTableMemory = helix::UniqueDescriptor(memory);
-	context->fileTableWindow_ = helix::Mapping{context->_fileTableMemory, 0, kHelPageSize};
-
-	for(auto entry : original->snapshotFileTable()) {
-		//std::cout << "Clone FD " << entry.first << std::endl;
-
-		// the new number of fd in the file context is always <= the number of fd in the original
-		auto attachRes = context->attachFile(entry.first, entry.second.file, entry.second.closeOnExec);
-		assert(attachRes);
+	auto fileTable = original->snapshotFileTable();
+	{
+		std::lock_guard lock{context->_mutex};
+		context->_fileTable = std::move(fileTable);
 	}
 
-	HEL_CHECK(helTransferDescriptor(
-	    posixMbusClient,
-		context->_universe.getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightInvoke,
-		kHelRightInvoke,
-		&context->_clientMbusLane
-	));
-
 	return context;
+}
+
+async::result<std::shared_ptr<ClientFileTable>> FileContext::createClientTable(
+		std::shared_ptr<FileContext> context, std::shared_ptr<VmContext> vmContext) {
+	auto clientTable = std::make_shared<ClientFileTable>(context, vmContext);
+	clientTable->clientAddress_ = co_await vmContext->mapServerArea(clientTable->memory_,
+			kHelPageSize, kHelMapProtRead);
+
+	std::lock_guard lock{context->_mutex};
+	for(auto &[fd, descriptor] : context->_fileTable)
+		clientTable->table_()[fd] = transferPassthroughLane(descriptor.file.get(),
+				vmContext->getUniverse());
+	context->clientTables_.push_back(clientTable.get());
+	co_return clientTable;
 }
 
 FileContext::~FileContext() {
@@ -651,18 +724,21 @@ FileContext::~FileContext() {
 		std::cout << "\e[33mposix: FileContext is destructed\e[39m" << std::endl;
 }
 
+void FileContext::updateClientTables_(int fd, File *file) {
+	for(auto clientTable : clientTables_) {
+		auto universe = clientTable->vmContext_->getUniverse();
+		HelHandle handle = kHelNullHandle;
+		if(file)
+			handle = transferPassthroughLane(file, universe);
+		// The process never sees an empty entry when a file is replaced.
+		auto replaced = std::exchange(clientTable->table_()[fd], handle);
+		if(replaced)
+			closeClientDescriptor(universe, replaced);
+	}
+}
+
 std::expected<int, Error> FileContext::attachFile(smarter::shared_ptr<File, FileHandle> file,
 		bool closeOnExec, int startAt) {
-	HelHandle handle;
-	HEL_CHECK(helTransferDescriptor(
-	    file->getPassthroughLane().getHandle(),
-		_universe.getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightInvoke,
-		kHelRightInvoke,
-		&handle
-	));
-
 	std::lock_guard lock{_mutex};
 	for(int fd = startAt; ; fd++) {
 		if(_fileTable.find(fd) != _fileTable.end())
@@ -674,42 +750,29 @@ std::expected<int, Error> FileContext::attachFile(smarter::shared_ptr<File, File
 		if(logFileAttach)
 			std::cout << "posix: Attaching FD " << fd << std::endl;
 
+		updateClientTables_(fd, file.get());
 		_fileTable.insert({fd, {std::move(file), closeOnExec}});
-		fileTableWindow()[fd] = handle;
 		return fd;
 	}
 }
 
 std::expected<void, Error> FileContext::attachFile(int fd, smarter::shared_ptr<File, FileHandle> file,
 		bool close_on_exec) {
-	{
-		std::lock_guard lock{_mutex};
-		if (static_cast<uint64_t>(fd) >= fdLimit_)
-			return std::unexpected{Error::noFileDescriptorsAvailable};
-	}
-
-	HelHandle handle;
-	HEL_CHECK(helTransferDescriptor(
-	    file->getPassthroughLane().getHandle(),
-		_universe.getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightInvoke,
-		kHelRightInvoke,
-		&handle
-	));
-
 	if(logFileAttach)
 		std::cout << "posix: Attaching fixed FD " << fd << std::endl;
 
 	FileDescriptor displaced;
 	std::lock_guard lock{_mutex};
+	if (static_cast<uint64_t>(fd) >= fdLimit_)
+		return std::unexpected{Error::noFileDescriptorsAvailable};
+
+	updateClientTables_(fd, file.get());
 	auto it = _fileTable.find(fd);
 	if(it != _fileTable.end()) {
 		displaced = std::exchange(it->second, {std::move(file), close_on_exec});
 	}else{
 		_fileTable.insert({fd, {std::move(file), close_on_exec}});
 	}
-	fileTableWindow()[fd] = handle;
 
 	return {};
 }
@@ -750,9 +813,7 @@ Error FileContext::closeFile(int fd) {
 		return Error::noSuchFile;
 	}
 
-	HEL_CHECK(helCloseDescriptor(_universe.getHandle(), fileTableWindow()[fd]));
-
-	fileTableWindow()[fd] = 0;
+	updateClientTables_(fd, nullptr);
 	closed = std::move(it->second);
 	_fileTable.erase(it);
 	return Error::success;
@@ -764,9 +825,7 @@ void FileContext::closeOnExec() {
 	auto it = _fileTable.begin();
 	while(it != _fileTable.end()) {
 		if(it->second.closeOnExec) {
-			HEL_CHECK(helCloseDescriptor(_universe.getHandle(), fileTableWindow()[it->first]));
-
-			fileTableWindow()[it->first] = 0;
+			updateClientTables_(it->first, nullptr);
 			closed.push_back(std::move(it->second));
 			it = _fileTable.erase(it);
 		}else{
@@ -1683,7 +1742,7 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	auto [server_lane, client_lane] = helix::createStream();
 	HEL_CHECK(helTransferDescriptor(
 	    client_lane.getHandle(),
-	    process->_fileContext->getUniverse().getHandle(),
+	    process->_vmContext->getUniverse().getHandle(),
 	    kHelTransferDescriptorOut,
 		kHelRightInvoke,
 		kHelRightInvoke,
@@ -1691,27 +1750,13 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	));
 	client_lane.release();
 
-	HEL_CHECK(helTransferDescriptor(
-		process->_vmContext->getHierarchy().getHandle(),
-		process->_fileContext->getUniverse().getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightDerive | kHelRightProvision,
-		kHelRightDerive | kHelRightProvision,
-		&process->_clientHierarchyHandle
-	));
-
-	HEL_CHECK(helMapMemory(process->_threadPageMemory.getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite,
-			reinterpret_cast<void **>(&process->_clientThreadPage)));
-	HEL_CHECK(helMapMemory(process->_fileContext->fileTableMemory().getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&process->_clientFileTable));
-	HEL_CHECK(helMapMemory(clk::trackerPageMemory().getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&process->_clientClkTrackerPage));
+	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
+			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
+					kHelPageSize, kHelMapProtRead | kHelMapProtWrite));
+	process->_clientFileTable = co_await FileContext::createClientTable(
+			process->_fileContext, process->_vmContext);
+	process->_clientClkTrackerPage = co_await process->_vmContext->mapServerArea(
+			clk::trackerPageMemory(), kHelPageSize, kHelMapProtRead);
 
 	process->getTidHull()->initializeThreadGroup(threadGroup.get());
 	process->getTidHull()->initializeProcess(process.get());
@@ -1720,9 +1765,7 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	auto execOutcome = co_await execute(process->_fsContext->getRoot(),
 			process->_fsContext->getWorkingDirectory(),
 			path, std::vector<std::string>{}, std::vector<std::string>{},
-			process->_vmContext,
-			process->_fileContext->getUniverse(),
-			process->_fileContext->clientMbusLane(), process.get());
+			process->_vmContext, process.get());
 	if(!execOutcome)
 		throw std::logic_error("Could not execute() init process");
 	auto &execResult = execOutcome.value();
@@ -1796,7 +1839,7 @@ Process::fork(std::shared_ptr<Process> original) {
 	auto [server_lane, client_lane] = helix::createStream();
 	HEL_CHECK(helTransferDescriptor(
 	    client_lane.getHandle(),
-	    process->_fileContext->getUniverse().getHandle(),
+	    process->_vmContext->getUniverse().getHandle(),
 	    kHelTransferDescriptorOut,
 		kHelRightInvoke,
 		kHelRightInvoke,
@@ -1804,27 +1847,13 @@ Process::fork(std::shared_ptr<Process> original) {
 	));
 	client_lane.release();
 
-	HEL_CHECK(helTransferDescriptor(
-		process->_vmContext->getHierarchy().getHandle(),
-		process->_fileContext->getUniverse().getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightDerive | kHelRightProvision,
-		kHelRightDerive | kHelRightProvision,
-		&process->_clientHierarchyHandle
-	));
-
-	HEL_CHECK(helMapMemory(process->_threadPageMemory.getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite,
-			reinterpret_cast<void **>(&process->_clientThreadPage)));
-	HEL_CHECK(helMapMemory(process->_fileContext->fileTableMemory().getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&process->_clientFileTable));
-	HEL_CHECK(helMapMemory(clk::trackerPageMemory().getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&process->_clientClkTrackerPage));
+	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
+			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
+					kHelPageSize, kHelMapProtRead | kHelMapProtWrite));
+	process->_clientFileTable = co_await FileContext::createClientTable(
+			process->_fileContext, process->_vmContext);
+	process->_clientClkTrackerPage = co_await process->_vmContext->mapServerArea(
+			clk::trackerPageMemory(), kHelPageSize, kHelMapProtRead);
 
 	process->_clientAuxBegin = original->_clientAuxBegin;
 	process->_clientAuxEnd = original->_clientAuxEnd;
@@ -1833,7 +1862,7 @@ Process::fork(std::shared_ptr<Process> original) {
 
 	HelHandle new_thread;
 	HEL_CHECK(helCreateThread(process->vmContext()->getHierarchy().getHandle(),
-			process->fileContext()->getUniverse().getHandle(),
+			process->vmContext()->getUniverse().getHandle(),
 			process->vmContext()->getSpace().getHandle(),
 			nullptr, nullptr, kHelThreadStopped, &new_thread));
 	process->_threadDescriptor = helix::UniqueDescriptor{new_thread};
@@ -1942,7 +1971,7 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 	auto [server_lane, client_lane] = helix::createStream();
 	HEL_CHECK(helTransferDescriptor(
 	    client_lane.getHandle(),
-	    process->_fileContext->getUniverse().getHandle(),
+	    process->_vmContext->getUniverse().getHandle(),
 	    kHelTransferDescriptorOut,
 		kHelRightInvoke,
 		kHelRightInvoke,
@@ -1950,28 +1979,22 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 	));
 	client_lane.release();
 
-	// The hierarchy is owned by the VmContext but the universe is owned by the FileContext.
-	// Share the hierarchy handle only if both contexts are shared.
+	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
+			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
+					kHelPageSize, kHelMapProtRead | kHelMapProtWrite));
+
 	if ((args->flags & CLONE_VM) && (args->flags & CLONE_FILES)) {
-		process->_clientHierarchyHandle = original->_clientHierarchyHandle;
+		process->_clientFileTable = original->_clientFileTable;
 	} else {
-		HEL_CHECK(helTransferDescriptor(
-			process->_vmContext->getHierarchy().getHandle(),
-			process->_fileContext->getUniverse().getHandle(),
-			kHelTransferDescriptorOut,
-			kHelRightDerive | kHelRightProvision,
-			kHelRightDerive | kHelRightProvision,
-			&process->_clientHierarchyHandle
-		));
+		process->_clientFileTable = co_await FileContext::createClientTable(
+				process->_fileContext, process->_vmContext);
 	}
-
-	HEL_CHECK(helMapMemory(process->_threadPageMemory.getHandle(),
-			process->_vmContext->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite,
-			reinterpret_cast<void **>(&process->_clientThreadPage)));
-
-	process->_clientFileTable = original->_clientFileTable;
-	process->_clientClkTrackerPage = original->_clientClkTrackerPage;
+	if (args->flags & CLONE_VM) {
+		process->_clientClkTrackerPage = original->_clientClkTrackerPage;
+	} else {
+		process->_clientClkTrackerPage = co_await process->_vmContext->mapServerArea(
+				clk::trackerPageMemory(), kHelPageSize, kHelMapProtRead);
+	}
 
 	process->_clientAuxBegin = original->_clientAuxBegin;
 	process->_clientAuxEnd = original->_clientAuxEnd;
@@ -1983,7 +2006,7 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 
 	HelHandle new_thread;
 	HEL_CHECK(helCreateThread(process->vmContext()->getHierarchy().getHandle(),
-			process->fileContext()->getUniverse().getHandle(),
+			process->vmContext()->getUniverse().getHandle(),
 			process->vmContext()->getSpace().getHandle(),
 			ip, sp, kHelThreadStopped, &new_thread));
 	process->_threadDescriptor = helix::UniqueDescriptor{new_thread};
@@ -2005,8 +2028,12 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 	process->_currentGeneration = std::make_shared<Generation>();
 
 	// The thread exists before it is published, such that terminateGroup() can interrupt it.
-	if(!publishChild_(original.get(), process, newGroup, args->flags & CLONE_PARENT))
+	if(!publishChild_(original.get(), process, newGroup, args->flags & CLONE_PARENT)) {
+		// terminate() never runs for this thread but others may keep using the address space.
+		closeClientDescriptor(process->_vmContext->getUniverse(), process->_clientPosixLane);
+		co_await process->_vmContext->unmapFile(process->_clientThreadPage, kHelPageSize);
 		co_return std::unexpected{Error::interrupted};
+	}
 	process->getTidHull()->initializeProcess(process.get());
 
 	auto procfs_root = smarter::static_pointer_cast<procfs::DirectoryNode>(getProcfs()->getTarget());
@@ -2025,16 +2052,14 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	// can catch errors before trashing the calling process.
 	auto execResult = FRG_CO_TRY(co_await execute(process->_fsContext->getRoot(),
 			process->_fsContext->getWorkingDirectory(),
-			path, std::move(args), std::move(env), exec_vm_context,
-			process->_fileContext->getUniverse(),
-			process->_fileContext->clientMbusLane(), process.get()));
+			path, std::move(args), std::move(env), exec_vm_context, process.get()));
 
 	// Allocate resources.
 	HelHandle exec_posix_lane;
 	auto [server_lane, client_lane] = helix::createStream();
 	HEL_CHECK(helTransferDescriptor(
 	    client_lane.getHandle(),
-	    process->_fileContext->getUniverse().getHandle(),
+	    exec_vm_context->getUniverse().getHandle(),
 	    kHelTransferDescriptorOut,
 		kHelRightInvoke,
 		kHelRightInvoke,
@@ -2042,31 +2067,15 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	));
 	client_lane.release();
 
-	HelHandle exec_client_hierarchy;
-	HEL_CHECK(helTransferDescriptor(
-		exec_vm_context->getHierarchy().getHandle(),
-		process->_fileContext->getUniverse().getHandle(),
-		kHelTransferDescriptorOut,
-		kHelRightDerive | kHelRightProvision,
-		kHelRightDerive | kHelRightProvision,
-		&exec_client_hierarchy
-	));
-
 	posix::ThreadPage *exec_thread_page;
 	void *exec_clk_tracker_page;
-	void *exec_client_table;
-	HEL_CHECK(helMapMemory(process->_threadPageMemory.getHandle(),
-			exec_vm_context->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead | kHelMapProtWrite,
-			reinterpret_cast<void **>(&exec_thread_page)));
-	HEL_CHECK(helMapMemory(clk::trackerPageMemory().getHandle(),
-			exec_vm_context->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&exec_clk_tracker_page));
-	HEL_CHECK(helMapMemory(process->_fileContext->fileTableMemory().getHandle(),
-			exec_vm_context->getSpace().getHandle(),
-			nullptr, 0, kHelPageSize, kHelMapProtRead,
-			&exec_client_table));
+	exec_thread_page = static_cast<posix::ThreadPage *>(
+			co_await exec_vm_context->mapServerArea(process->_threadPageMemory,
+					kHelPageSize, kHelMapProtRead | kHelMapProtWrite));
+	exec_clk_tracker_page = co_await exec_vm_context->mapServerArea(
+			clk::trackerPageMemory(), kHelPageSize, kHelMapProtRead);
+	auto execClientFileTable = co_await FileContext::createClientTable(
+			process->_fileContext, exec_vm_context);
 
 	// Kill the old thread.
 	// After this is done, we cannot roll back the exec() operation.
@@ -2094,7 +2103,12 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 		process->_threadDescriptor = std::move(execResult.thread);
 		std::swap(process->_vmContext, exec_vm_context);
 	}
+	// exec_vm_context is the previous address space now; other threads may keep using it.
+	closeClientDescriptor(exec_vm_context->getUniverse(), process->_clientPosixLane);
+	co_await exec_vm_context->unmapFile(process->_clientThreadPage, kHelPageSize);
 	exec_vm_context = nullptr;
+	std::swap(process->_clientFileTable, execClientFileTable);
+	execClientFileTable = nullptr;
 	process->threadGroup()->_signalContext->resetHandlers();
 	process->setAltStackEnabled(false);
 	process->setAltStackSp(0, 0);
@@ -2106,8 +2120,8 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 
 	process->_clientThreadPage = exec_thread_page;
 	process->_clientPosixLane = exec_posix_lane;
-	process->_clientHierarchyHandle = exec_client_hierarchy;
-	process->_clientFileTable = exec_client_table;
+	// The queue handle of the previous image is meaningless in the new universe.
+	process->accessThreadPage()->queueHandle = kHelNullHandle;
 	process->_clientClkTrackerPage = exec_clk_tracker_page;
 	process->_clientAuxBegin = execResult.auxBegin;
 	process->_clientAuxEnd = execResult.auxEnd;
@@ -2150,11 +2164,15 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 	}
 
 	_posixLane = {};
+	// Other threads may keep using the universe and the address space.
+	closeClientDescriptor(_vmContext->getUniverse(), _clientPosixLane);
+	co_await _vmContext->unmapFile(_clientThreadPage, kHelPageSize);
 	// Dropping the contexts closes files, hence do it after releasing the lock.
 	helix::UniqueDescriptor threadDescriptor;
 	std::shared_ptr<VmContext> vmContext;
 	std::shared_ptr<FsContext> fsContext;
 	std::shared_ptr<FileContext> fileContext;
+	auto clientFileTable = std::move(_clientFileTable);
 	{
 		std::lock_guard lock{taskMutex_};
 		threadDescriptor = std::move(_threadDescriptor);
@@ -2166,6 +2184,7 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 	vmContext = nullptr;
 	fsContext = nullptr;
 	fileContext = nullptr;
+	clientFileTable = nullptr;
 	//_signalContext = nullptr; // TODO: Migrate the notifications to PID 1.
 	_currentGeneration = nullptr;
 
