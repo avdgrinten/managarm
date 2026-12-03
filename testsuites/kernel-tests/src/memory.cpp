@@ -148,3 +148,38 @@ async::result<void> testInvalidateRange() {
 DEFINE_TEST(invalidateRange, ([] {
 	async::run(testInvalidateRange(), helix::currentDispatcher);
 }))
+
+DEFINE_TEST(indirectionRejectsIndirectTargets, ([] {
+	HelHandle indirectHandle;
+	HEL_CHECK(helCreateIndirectMemory(1, &indirectHandle));
+	helix::UniqueDescriptor indirect{indirectHandle};
+
+	HelHandle memoryHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &memoryHandle));
+	helix::UniqueDescriptor memory{memoryHandle};
+	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0, kHelPageSize));
+
+	// Any of these would let lookups through the slot recurse back into the indirect object.
+	auto err = helAlterMemoryIndirection(indirect.getHandle(), 0, indirect.getHandle(), 0, kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+
+	HelHandle sliceHandle;
+	HEL_CHECK(helCreateSliceView(indirect.getHandle(), 0, kHelPageSize, 0, &sliceHandle));
+	helix::UniqueDescriptor slice{sliceHandle};
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+
+	HelHandle cowHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, indirect.getHandle(),
+			0, kHelPageSize, &cowHandle));
+	helix::UniqueDescriptor cow{cowHandle};
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, cow.getHandle(), 0, kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+
+	// A copy-on-write view of ordinary memory is still a valid target.
+	HelHandle plainCowHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, memory.getHandle(),
+			0, kHelPageSize, &plainCowHandle));
+	helix::UniqueDescriptor plainCow{plainCowHandle};
+	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, plainCow.getHandle(), 0, kHelPageSize));
+}))
