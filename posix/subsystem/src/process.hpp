@@ -476,13 +476,15 @@ struct SignalContext {
 	// while the signal handler invocation happens after exiting the SignalGuard.
 	SignalHandling acceptSignal(SignalItem *item, Process *process);
 
-	async::result<void> raiseContext(SignalItem *item, Process *process,
+	// Returns true if the process was killed.
+	async::result<bool> raiseContext(SignalItem *item, Process *process,
 			SignalHandling handling);
 
 	async::result<void> acceptSignalAndRaiseContext(SignalItem *item, Process *process,
 			bool &killed);
 
-	async::result<void> restoreContext(helix::BorrowedDescriptor thread, Process *process);
+	// Returns true if the process was killed.
+	async::result<bool> restoreContext(helix::BorrowedDescriptor thread, Process *process);
 
 private:
 	std::mutex _mutex;
