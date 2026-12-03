@@ -395,11 +395,17 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 			resp.set_base(area->baseAddress);
 			resp.set_size(area->size);
 			resp.set_offset(area->memoryOffset);
+			resp.set_native_flags(area->nativeFlags);
+
+			HelRights rights = kHelRightAssign;
+			if(area->nativeFlags & kHelMapProtRead)
+				rights |= kHelRightRead | kHelRightExecute;
+			if(area->nativeFlags & kHelMapProtWrite)
+				rights |= kHelRightWrite;
 
 			auto [send_resp, push_memory] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
-				helix_ng::pushDescriptor(area->memory,
-					kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign)
+				helix_ng::pushDescriptor(area->memory, rights)
 			);
 			HEL_CHECK(send_resp.error());
 			HEL_CHECK(push_memory.error());

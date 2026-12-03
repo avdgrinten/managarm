@@ -157,6 +157,7 @@ pub struct ProcessMemory {
     pub size: usize,
     /// Offset of `base` into `memory`.
     pub offset: usize,
+    pub flags: hel::MappingFlags,
 }
 
 /// Asks POSIX for the mapping that contains `address` in the process with the given credentials.
@@ -196,5 +197,6 @@ pub async fn access_process_memory(
         base: resp.base() as usize,
         size: resp.size() as usize,
         offset: resp.offset() as usize,
+        flags: hel::MappingFlags::from_bits_retain(resp.native_flags()),
     })
 }
