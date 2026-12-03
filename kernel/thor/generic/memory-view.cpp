@@ -1142,6 +1142,10 @@ Error MemoryView::setIndirection(size_t, smarter::shared_ptr<MemoryView>,
 	return Error::unsupportedOperation;
 }
 
+bool MemoryView::canBeIndirectionTarget() {
+	return true;
+}
+
 coroutine<frg::expected<Error>> copyBetweenViews(
 		MemoryView *destView, uintptr_t destOffset,
 		MemoryView *srcView, uintptr_t srcOffset, size_t size,
@@ -4183,6 +4187,10 @@ size_t IndirectMemory::getLength() {
 
 Error IndirectMemory::setIndirection(size_t slot, smarter::shared_ptr<MemoryView> memory,
 		uintptr_t offset, size_t size, CachingFlags flags) {
+	// Nested indirections would allow cycles, and lookups recurse once per level.
+	if(!memory->canBeIndirectionTarget())
+		return Error::illegalArgs;
+
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&mutex_);
 
@@ -4194,6 +4202,10 @@ Error IndirectMemory::setIndirection(size_t slot, smarter::shared_ptr<MemoryView
 	//       Until then, we must not observe it: an unserviced observer stalls all of its evictions.
 	indirections_[slot] = std::move(indirection);
 	return Error::success;
+}
+
+bool IndirectMemory::canBeIndirectionTarget() {
+	return false;
 }
 
 // --------------------------------------------------------
@@ -4773,6 +4785,11 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 		FRG_CO_TRY(co_await _materializePage(offset, cowPage, sharedPage, flags, ct));
 		co_return kPageSize - misalign;
 	}
+}
+
+// Passthrough lookups forward to _view, so it must not reach an IndirectMemory either.
+bool CopyOnWriteMemory::canBeIndirectionTarget() {
+	return _view->canBeIndirectionTarget();
 }
 
 coroutine<frg::expected<Error>>
