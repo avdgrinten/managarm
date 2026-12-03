@@ -75,10 +75,10 @@ async::result<bool> handlePendingSignalsFromObservation(Process *self) {
 		if (self->checkOrRequestSignalRaise()) {
 			if constexpr (logSignals)
 				std::println("posix: raising signal");
-			co_await self->threadGroup()->signalContext()->raiseContext(
+			bool killed = co_await self->threadGroup()->signalContext()->raiseContext(
 			    active, self, handling
 			);
-			if (handling.killed)
+			if (killed)
 				co_return false;
 			// Continue dequeuing signals here until only blocked signals remain.
 		} else {
@@ -408,8 +408,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			bool killed = false;
 
 			if(self->delayedSignal) {
-				killed = self->delayedSignalHandling->killed;
-				co_await self->threadGroup()->signalContext()->raiseContext(self->delayedSignal, self.get(), *self->delayedSignalHandling);
+				killed = co_await self->threadGroup()->signalContext()->raiseContext(self->delayedSignal, self.get(), *self->delayedSignalHandling);
 				self->delayedSignal = nullptr;
 				self->delayedSignalHandling = std::nullopt;
 			} else {
@@ -428,7 +427,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			if(logRequests || logSignals)
 				std::cout << "posix: SIG_RESTORE supercall" << std::endl;
 
-			co_await self->threadGroup()->signalContext()->restoreContext(thread, self.get());
+			if(co_await self->threadGroup()->signalContext()->restoreContext(thread, self.get()))
+				break;
 
 			if (!co_await handlePendingSignalsFromObservation(self.get()))
 				break;

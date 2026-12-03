@@ -1118,11 +1118,11 @@ SignalContext::SignalHandling SignalContext::acceptSignal(SignalItem *item, Proc
 	return result;
 }
 
-async::result<void> SignalContext::raiseContext(SignalItem *item, Process *process,
+async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *process,
 		SignalContext::SignalHandling handling) {
 	if (handling.ignored) {
 		delete item;
-		co_return;
+		co_return false;
 	}
 
 	if (handling.handler.disposition == SignalDisposition::none) {
@@ -1153,7 +1153,7 @@ async::result<void> SignalContext::raiseContext(SignalItem *item, Process *proce
 		co_await process->terminate();
 		co_await process->threadGroup()->terminateGroup(TerminationBySignal{item->signalNumber});
 		delete item;
-		co_return;
+		co_return true;
 	}
 
 	auto thread = process->threadDescriptor();
@@ -1230,8 +1230,13 @@ async::result<void> SignalContext::raiseContext(SignalItem *item, Process *proce
 			sizeof(SignalFrame), &sf);
 	auto storeSimd = co_await helix_ng::writeMemory(thread, frame + sizeof(SignalFrame),
 			simdStateSize, simdState.data());
-	HEL_CHECK(storeFrame.error());
-	HEL_CHECK(storeSimd.error());
+	if(storeFrame.error() != kHelErrNone || storeSimd.error() != kHelErrNone) {
+		std::println("posix: Thread {} killed as its signal frame at {:#x} is not writable",
+				process->tid(), frame);
+		// Linux uses force_sigsegv(), which can still run a SIGSEGV handler; we always kill.
+		item->signalNumber = SIGSEGV;
+		co_return co_await raiseContext(item, process, SignalHandling{.killed = true});
+	}
 
 	if(logSignals) {
 		std::cout << "posix: Saving pre-signal stack to " << (void *)frame << std::endl;
@@ -1275,16 +1280,16 @@ async::result<void> SignalContext::raiseContext(SignalItem *item, Process *proce
 #endif
 
 	delete item;
+	co_return false;
 }
 
 async::result<void> SignalContext::acceptSignalAndRaiseContext(SignalItem *item, Process *process,
 		bool &killed) {
 	auto handling = acceptSignal(item, process);
-	killed = handling.killed;
-	co_return co_await raiseContext(item, process, handling);
+	killed = co_await raiseContext(item, process, handling);
 }
 
-async::result<void> SignalContext::restoreContext(helix::BorrowedDescriptor thread, Process *process) {
+async::result<bool> SignalContext::restoreContext(helix::BorrowedDescriptor thread, Process *process) {
 	uintptr_t pcrs[2];
 	HEL_CHECK(helLoadRegisters(thread.getHandle(), kHelRegsProgram, &pcrs));
 	auto frame = pcrs[kHelRegSp] - stackCallMisalign;
@@ -1299,8 +1304,13 @@ async::result<void> SignalContext::restoreContext(helix::BorrowedDescriptor thre
 			sizeof(SignalFrame), &sf);
 	auto loadSimd = co_await helix_ng::readMemory(thread, frame + sizeof(SignalFrame),
 			simdStateSize, simdState.data());
-	HEL_CHECK(loadFrame.error());
-	HEL_CHECK(loadSimd.error());
+	if(loadFrame.error() != kHelErrNone || loadSimd.error() != kHelErrNone) {
+		std::println("posix: Thread {} killed as its signal frame at {:#x} is not readable",
+				process->tid(), frame);
+		auto item = new SignalItem;
+		item->signalNumber = SIGSEGV;
+		co_return co_await raiseContext(item, process, SignalHandling{.killed = true});
+	}
 
 	uint64_t rawSignalMask = 0;
 	memcpy(&rawSignalMask, &sf.ucontext.uc_sigmask, sizeof(rawSignalMask));
@@ -1317,6 +1327,7 @@ async::result<void> SignalContext::restoreContext(helix::BorrowedDescriptor thre
 #endif
 
 	HEL_CHECK(helStoreRegisters(thread.getHandle(), kHelRegsSimd, simdState.data()));
+	co_return false;
 }
 
 // ----------------------------------------------------------------------------
