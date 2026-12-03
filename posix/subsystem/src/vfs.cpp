@@ -486,8 +486,11 @@ async::result<frg::expected<protocols::fs::Error, void>> PathResolver::resolve(R
 			if(flags & resolveOpenCreate)
 				co_return protocols::fs::Error::isDirectory;
 			if((flags & resolveCreatesNonDirectory) && !_components.empty()) {
-				auto childResult = co_await _currentPath.second->getTarget()->getLink(_currentPath.second.get(), _components.front());
-				if(childResult && childResult.value())
+				auto parent = _currentPath.second->getTarget();
+				auto childResult = co_await parent->getLink(_currentPath.second.get(), _components.front());
+				if(!childResult)
+					co_return childResult.error() | protocols::fs::toFsProtoError;
+				if(childResult.value())
 					co_return protocols::fs::Error::alreadyExists;
 				co_return protocols::fs::Error::fileNotFound;
 			}

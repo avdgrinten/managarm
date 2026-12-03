@@ -917,7 +917,7 @@ async fn handle_node_open(
             hel::spawn(serve_control(control_local));
             hel::spawn(serve_passthrough(pt_local, file));
 
-            let resp = bindings::SvrResponse::new(Error::Success);
+            let resp = bindings::NodeOpenResponse::new(Error::Success);
             let head = bragi::head_to_bytes(&resp)?;
             let (send_resp, push_control, push_pt) = hel::submit_async(
                 &conversation,
@@ -937,7 +937,7 @@ async fn handle_node_open(
             send_resp.and(push_control).and(push_pt)?;
             Ok(())
         }
-        Err(e) => send_response(&conversation, &bindings::SvrResponse::new(e)).await,
+        Err(e) => send_response(&conversation, &bindings::NodeOpenResponse::new(e)).await,
     }
 }
 

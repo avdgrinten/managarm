@@ -264,7 +264,8 @@ struct NodeOperations {
 	async::result<std::expected<RmdirResult, protocols::fs::Error>> (*rmdir)(std::shared_ptr<void> object,
 			std::string name);
 
-	async::result<OpenResult> (*open)(std::shared_ptr<void> object, bool write, bool read, bool append);
+	async::result<std::expected<OpenResult, Error>>
+	(*open)(std::shared_ptr<void> object, bool write, bool read, bool append);
 
 	async::result<std::expected<std::string, protocols::fs::Error>> (*readSymlink)(std::shared_ptr<void> object);
 

@@ -594,12 +594,13 @@ private:
 		HEL_CHECK(send_req.error());
 		HEL_CHECK(recv_resp.error());
 
-		managarm::fs::NodeOpenResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		auto resp = bragi::parse_head_only<managarm::fs::NodeOpenResponse>(recv_resp);
 		recv_resp.reset();
+		if(!resp)
+			co_return Error::ioError;
 		// The lanes are only pushed if the open succeeded.
-		if(resp.error() != managarm::fs::Errors::SUCCESS)
-			co_return resp.error() | toPosixError;
+		if(resp->error() != managarm::fs::Errors::SUCCESS)
+			co_return resp->error() | toPosixError;
 
 		HEL_CHECK(pull_ctrl.error());
 		HEL_CHECK(pull_passthrough.error());
@@ -1232,12 +1233,13 @@ private:
 		HEL_CHECK(send_req.error());
 		HEL_CHECK(recv_resp.error());
 
-		managarm::fs::NodeOpenResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		auto resp = bragi::parse_head_only<managarm::fs::NodeOpenResponse>(recv_resp);
 		recv_resp.reset();
+		if(!resp)
+			co_return Error::ioError;
 		// The lanes are only pushed if the open succeeded.
-		if(resp.error() != managarm::fs::Errors::SUCCESS)
-			co_return resp.error() | toPosixError;
+		if(resp->error() != managarm::fs::Errors::SUCCESS)
+			co_return resp->error() | toPosixError;
 
 		HEL_CHECK(pull_ctrl.error());
 		HEL_CHECK(pull_passthrough.error());
