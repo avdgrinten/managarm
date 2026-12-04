@@ -1,4 +1,4 @@
-#include <limits.h>
+#include <bit>
 
 #include <frg/cmdline.hpp>
 #include <frg/string.hpp>
@@ -6,6 +6,7 @@
 #include <thor-internal/arch-generic/paging.hpp>
 #include <thor-internal/elf-notes.hpp>
 #include <thor-internal/kernel-heap.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/physical.hpp>
 
@@ -82,14 +83,9 @@ void thor::acpi::configureLogLevel() {
 
 // TODO: We do not want to keep things mapped forever.
 void *uacpi_kernel_map(uacpi_phys_addr physical, uacpi_size length) {
-	auto pow2ceil = [](unsigned long s) {
-		assert(s);
-		return 1 << (sizeof(unsigned long) * CHAR_BIT - __builtin_clzl(s - 1));
-	};
-
 	auto paddr = physical & ~(kPageSize - 1);
 	auto vsize = length + (physical & (kPageSize - 1));
-	size_t msize = pow2ceil(frg::max(vsize, static_cast<size_t>(0x10000)));
+	size_t msize = std::bit_ceil(frg::max(vsize, static_cast<size_t>(0x10000)));
 
 	auto caching = determineFirmwareCachingMode(physical, length);
 	if (!caching)
@@ -104,19 +100,13 @@ void *uacpi_kernel_map(uacpi_phys_addr physical, uacpi_size length) {
 }
 
 void uacpi_kernel_unmap(void *ptr, uacpi_size length) {
-	auto pow2ceil = [](unsigned long s) {
-		assert(s);
-		return 1 << (sizeof(unsigned long) * CHAR_BIT - __builtin_clzl(s - 1));
-	};
-
 	auto vaddr = reinterpret_cast<uintptr_t>(ptr) & ~(kPageSize - 1);
 	auto vsize = length + (reinterpret_cast<uintptr_t>(ptr) & (kPageSize - 1));
-	size_t msize = pow2ceil(frg::max(vsize, static_cast<size_t>(0x10000)));
+	size_t msize = std::bit_ceil(frg::max(vsize, static_cast<size_t>(0x10000)));
 
 	for (size_t pg = 0; pg < vsize; pg += kPageSize)
 		KernelPageSpace::global().unmapSingle4k(vaddr + pg);
-	// TODO: free the virtual memory range.
-	(void)msize;
+	shootdownAndDeallocate(*kernelAlloc, reinterpret_cast<void *>(vaddr), msize, [] {});
 }
 
 uacpi_status uacpi_kernel_get_rsdp(uacpi_phys_addr *out_rsdp_address) {

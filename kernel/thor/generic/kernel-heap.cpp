@@ -8,6 +8,7 @@
 #include <thor-internal/kasan.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/kernel-io.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/memory-controller.hpp>
 #include <thor-internal/physical.hpp>
@@ -114,8 +115,10 @@ frg::manual_box<KernelVirtualTree> virtualTree;
 
 } // anonymous namespace.
 
+static_assert(KernelVirtualMemory::granule == size_t{kPageSize} << kasanShift);
+
 KernelVirtualMemory::KernelVirtualMemory() {
-	// The size is chosen arbitrarily here; 2 GiB of kernel heap is sufficient for now.
+	// Eir sizes kernel virtual memory after RAM.
 	uintptr_t vmBase = memoryLayoutNote->kernelVirtual;
 	size_t desiredSize = memoryLayoutNote->kernelVirtualSize;
 
@@ -128,15 +131,55 @@ KernelVirtualMemory::KernelVirtualMemory() {
 	virtualTree->insert(initialHole);
 }
 
+size_t KernelVirtualMemory::numShadowPages(size_t size) {
+	if(!kasanEnabled)
+		return 0;
+	// Each allocation consists of whole granules and each granule has its own page of shadow.
+	return (size + granule - 1) / granule;
+}
+
 void *KernelVirtualMemory::allocate(size_t size) {
 	return allocate(size, kPageSize);
 }
 
 void *KernelVirtualMemory::allocate(size_t size, size_t align) {
+	PageMagazine magazine;
+	magazine.wanted = numShadowPages(size);
+	magazine.refillInfallible();
+	return allocate(size, align, magazine);
+}
+
+void *KernelVirtualMemory::allocate(size_t size, size_t align, PageMagazine &magazine) {
+	auto outcome = tryAllocate(size, align, magazine);
+	if(!outcome) {
+		infoLogger() << "thor: Failed to allocate 0x" << frg::hex_fmt(size)
+				<< " bytes of kernel virtual memory with alignment 0x" << frg::hex_fmt(align)
+				<< frg::endlog;
+		infoLogger() << "thor:"
+				" Physical usage: " << (physicalAllocator->numUsedPages() * 4) << " KiB,"
+				" kernel VM: " << (kernelVirtualUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
+				" kernel RSS: " << (kernelHeapUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
+				<< frg::endlog;
+		panicLogger() << "thor: Out of kernel virtual memory" << frg::endlog;
+	}
+	return *outcome;
+}
+
+std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align) {
+	PageMagazine magazine;
+	magazine.wanted = numShadowPages(size);
+	if(auto e = magazine.refill(); !e)
+		return std::unexpected{e.error()};
+	return tryAllocate(size, align, magazine);
+}
+
+std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align,
+		PageMagazine &magazine) {
 	assert(std::has_single_bit(align));
-	// Round up to page size.
-	size = (size + kPageSize - 1) & ~(kPageSize - 1);
-	align = frg::max(align, size_t{kPageSize});
+	// Round up to the granule. Only the pages of the requested size become accessible though.
+	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
+	size = (size + granule - 1) & ~(granule - 1);
+	align = frg::max(align, granule);
 
 	// Search for a hole that contains a naturally aligned power-of-two block covering the request.
 	// This is exact for naturally aligned power-of-two requests (such as sharded_slab chunks);
@@ -144,22 +187,14 @@ void *KernelVirtualMemory::allocate(size_t size, size_t align) {
 	int order = std::countr_zero(std::bit_ceil(frg::max(size, align)));
 	size_t block = size_t{1} << order;
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&mutex_);
 	void *pointer;
 	{
-		if(!virtualTree->get_root() || virtualTree->get_root()->largestOrder < order) {
-			// TODO: Before giving up, fall back to a linear search for a hole that fits without rounding.
-			infoLogger() << "thor: Failed to allocate 0x" << frg::hex_fmt(size)
-					<< " bytes of kernel virtual memory with alignment 0x" << frg::hex_fmt(align)
-					<< " (order " << order << ")" << frg::endlog;
-			infoLogger() << "thor:"
-					" Physical usage: " << (physicalAllocator->numUsedPages() * 4) << " KiB,"
-					" kernel VM: " << (kernelVirtualUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
-					" kernel RSS: " << (kernelHeapUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
-					<< frg::endlog;
-			panicLogger() << "thor: Out of kernel virtual memory" << frg::endlog;
-		}
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&mutex_);
+
+		// TODO: Before giving up, fall back to a linear search for a hole that fits without rounding.
+		if(!virtualTree->get_root() || virtualTree->get_root()->largestOrder < order)
+			return std::unexpected{Error::noMemory};
 
 		auto current = virtualTree->get_root();
 		while(true) {
@@ -210,14 +245,37 @@ void *KernelVirtualMemory::allocate(size_t size, size_t align) {
 	}
 
 	kernelVirtualUsage.fetch_add(size, std::memory_order_relaxed);
-	unpoisonKasanShadow(pointer, size);
+	// The shadow of a range only exists while the range is allocated.
+	if(kasanEnabled)
+		mapKasanShadow(pointer, size, magazine);
+	unpoisonKasanShadow(pointer, accessibleSize);
 	return pointer;
 }
 
 void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
-	// Round up to page size.
-	size = (size + kPageSize - 1) & ~(kPageSize - 1);
+	// Round in the same way as tryAllocate().
+	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
+	size = (size + granule - 1) & ~(granule - 1);
 
+	poisonKasanShadow(pointer, accessibleSize);
+
+	if(!kasanEnabled) {
+		release_(pointer, size);
+		return;
+	}
+
+	// The range must not be reused before all CPUs stop accessing its old shadow.
+	auto pages = unmapKasanShadow(pointer, size);
+	afterKernelShootdown(getCoreAllocator(), kasanShadowAddress(pointer), size >> kasanShift,
+		[this, pointer, size, pages = std::move(pages)] mutable {
+			release_(pointer, size);
+			while(!pages.empty())
+				physicalAllocator->free(pages.pop(), kPageSize);
+		}
+	);
+}
+
+void KernelVirtualMemory::release_(void *pointer, size_t size) {
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&mutex_);
 	{
@@ -267,7 +325,6 @@ void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
 
 	auto usage = kernelVirtualUsage.fetch_sub(size, std::memory_order_relaxed);
 	assert(usage >= size);
-	poisonKasanShadow(pointer, size);
 }
 
 frg::manual_box<KernelVirtualMemory> kernelVirtualMemory;
@@ -282,7 +339,8 @@ KernelVirtualMemory &KernelVirtualMemory::global() {
 
 void *HeapSlabPolicy::map(size_t length, size_t align) {
 	assert(!(length % kPageSize));
-	size_t numPages = length / kPageSize;
+	// The magazine also needs to supply the pages that KernelVirtualMemory takes.
+	size_t numPages = length / kPageSize + KernelVirtualMemory::numShadowPages(length);
 
 	auto ctx = currentExecutorContext();
 	PageMagazine scratch;
@@ -306,7 +364,7 @@ void *HeapSlabPolicy::map(size_t length, size_t align) {
 	if(account)
 		account->chargeKernel(length);
 
-	auto p = KernelVirtualMemory::global().allocate(length, align);
+	auto p = KernelVirtualMemory::global().allocate(length, align, magazine);
 
 	// TODO: The slab_pool unpoisons memory before calling this.
 	//       It would be better not to unpoison in the kernel's VMM code.
@@ -338,24 +396,13 @@ void HeapSlabPolicy::unmap(void *ptr, size_t length) {
 	if(account)
 		account->unchargeKernel(length);
 
-	spawnOnWorkQueue(
-		getCoreAllocator(),
-		WorkQueue::criticalQueue().lock(),
-		async::transform(
-			shootdown(
-				&KernelPageSpace::global(),
-				address,
-				length,
-				WorkQueue::criticalQueue().get()
-			),
-			[address, length, pages = std::move(pages)] mutable {
-				while(!pages.empty())
-					physicalAllocator->free(pages.pop(), kPageSize);
-				KernelVirtualMemory::global().deallocate(reinterpret_cast<void *>(address), length);
-				auto usage = kernelHeapUsage.fetch_sub(length, std::memory_order_relaxed);
-				assert(usage >= length);
-			}
-		)
+	shootdownAndDeallocate(getCoreAllocator(), ptr, length,
+		[length, pages = std::move(pages)] mutable {
+			while(!pages.empty())
+				physicalAllocator->free(pages.pop(), kPageSize);
+			auto usage = kernelHeapUsage.fetch_sub(length, std::memory_order_relaxed);
+			assert(usage >= length);
+		}
 	);
 }
 

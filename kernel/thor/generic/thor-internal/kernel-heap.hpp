@@ -1,6 +1,7 @@
 #pragma once
 
 #include <assert.h>
+#include <expected>
 #include <frg/sharded_slab.hpp>
 #include <frg/slab.hpp>
 #include <frg/spinlock.hpp>
@@ -9,9 +10,12 @@
 #include <thor-internal/arch/stack.hpp>
 #include <thor-internal/arch-generic/paging-consts.hpp>
 #include <thor-internal/cpu-data.hpp>
+#include <thor-internal/error.hpp>
 #include <thor-internal/ipl.hpp>
 
 namespace thor {
+
+struct PageMagazine;
 
 struct IrqSpinlock {
 	constexpr IrqSpinlock() = default;
@@ -33,6 +37,10 @@ private:
 struct KernelVirtualMemory {
 	using Mutex = frg::ticket_spinlock;
 public:
+	// Sizes and alignments of allocations are rounded up to the granule. A granule is the range
+	// that one page of KASAN shadow covers, so allocations never share shadow pages.
+	static constexpr size_t granule = size_t{kPageSize} << 3;
+
 	static KernelVirtualMemory &global();
 
 	// TODO: make this private
@@ -42,11 +50,30 @@ public:
 	
 	KernelVirtualMemory &operator= (const KernelVirtualMemory &other) = delete;
 
+	// Number of pages that an allocation of the given length takes from the magazine
+	// that is passed to tryAllocate(). These pages back the KASAN shadow of the allocation;
+	// hence, this is zero unless KASAN is enabled.
+	static size_t numShadowPages(size_t length);
+
+	// Fails with Error::noMemory if no suitable range is free.
+	// The magazine must contain numShadowPages(length) pages.
+	std::expected<void *, Error> tryAllocate(size_t length, size_t align, PageMagazine &magazine);
+
+	// Like tryAllocate() above but allocates the pages itself (and blocks for them if possible).
+	std::expected<void *, Error> tryAllocate(size_t length, size_t align = kPageSize);
+
+	// Like tryAllocate() but panics on failure. Only for boot-time code and code that cannot fail.
+	void *allocate(size_t length, size_t align, PageMagazine &magazine);
 	void *allocate(size_t length);
 	void *allocate(size_t length, size_t align);
+
+	// The range must be unmapped and shot down.
 	void deallocate(void *pointer, size_t length);
 
 private:
+	// Returns the range to the tree of holes.
+	void release_(void *pointer, size_t size);
+
 	Mutex mutex_;
 };
 

@@ -1,7 +1,29 @@
 #pragma once
 #include <thor-internal/arch-generic/cpu.hpp>
+#include <thor-internal/physical.hpp>
 
 namespace thor {
+
+#ifdef THOR_KASAN
+inline constexpr bool kasanEnabled = true;
+#else
+inline constexpr bool kasanEnabled = false;
+#endif
+
+// Each byte of KASAN shadow covers (1 << kasanShift) bytes of memory.
+inline constexpr int kasanShift = 3;
+
+// Address of the shadow of the given pointer. Only valid if KASAN is enabled.
+uintptr_t kasanShadowAddress(const void *pointer);
+
+// Maps shadow for the given range. The new shadow is poisoned. The address and the size of the
+// range must be multiples of (kPageSize << kasanShift), i.e., of what a page of shadow covers.
+// Takes one page from the magazine for each page of shadow.
+void mapKasanShadow(void *pointer, size_t size, PageMagazine &magazine);
+
+// Unmaps the shadow of the given range and returns its pages.
+// The shadow needs to be shot down before the pages are freed.
+PageChain unmapKasanShadow(void *pointer, size_t size);
 
 void unpoisonKasanShadow(void *pointer, size_t size);
 void poisonKasanShadow(void *pointer, size_t size);

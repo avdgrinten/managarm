@@ -3,12 +3,13 @@
 #include <thor-internal/arch-generic/cpu.hpp>
 #include <thor-internal/arch-generic/paging.hpp>
 #include <thor-internal/debug.hpp>
+#include <thor-internal/kasan.hpp>
+#include <thor-internal/physical.hpp>
 
 namespace thor {
 
 #ifdef THOR_KASAN
 namespace {
-	constexpr int kasanShift = 3;
 	constexpr uintptr_t kasanShadowDelta = 0xdfffe00000000000;
 	constexpr bool debugKasan = false;
 
@@ -25,6 +26,52 @@ namespace {
 	}
 }
 #endif // THOR_KASAN
+
+uintptr_t kasanShadowAddress(const void *pointer) {
+#ifdef THOR_KASAN
+	return reinterpret_cast<uintptr_t>(kasanShadowOf(const_cast<void *>(pointer)));
+#else
+	(void)pointer;
+	return 0;
+#endif // THOR_KASAN
+}
+
+void mapKasanShadow(void *pointer, size_t size, PageMagazine &magazine) {
+#ifdef THOR_KASAN
+	auto shadow = kasanShadowAddress(pointer);
+	assert(!(shadow & (kPageSize - 1)));
+	assert(!((size >> kasanShift) & (kPageSize - 1)));
+	assert(magazine.pages.size() >= (size >> kasanShift) / kPageSize);
+
+	for(size_t offset = 0; offset < (size >> kasanShift); offset += kPageSize) {
+		auto physical = magazine.pages.pop();
+		PageAccessor accessor{physical};
+		memset(accessor.get(), 0xFF, kPageSize);
+		KernelPageSpace::global().mapSingle4k(shadow + offset, physical,
+				page_access::write, CachingMode::null);
+	}
+#else
+	(void)pointer;
+	(void)size;
+	(void)magazine;
+#endif // THOR_KASAN
+}
+
+PageChain unmapKasanShadow(void *pointer, size_t size) {
+	PageChain pages;
+#ifdef THOR_KASAN
+	auto shadow = kasanShadowAddress(pointer);
+	assert(!(shadow & (kPageSize - 1)));
+	assert(!((size >> kasanShift) & (kPageSize - 1)));
+
+	for(size_t offset = 0; offset < (size >> kasanShift); offset += kPageSize)
+		pages.push(KernelPageSpace::global().unmapSingle4k(shadow + offset));
+#else
+	(void)pointer;
+	(void)size;
+#endif // THOR_KASAN
+	return pages;
+}
 
 [[gnu::no_sanitize_address]] void unpoisonKasanShadow(void *pointer, size_t size) {
 #ifdef THOR_KASAN

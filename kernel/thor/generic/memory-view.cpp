@@ -8,6 +8,7 @@
 #include <thor-internal/arch-generic/asid.hpp>
 #include <thor-internal/coroutine.hpp>
 #include <thor-internal/fiber.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/memory-view.hpp>
 #include <thor-internal/pfn-db.hpp>
@@ -1437,20 +1438,11 @@ ImmediateWindow::~ImmediateWindow() {
 		return;
 	for(size_t offset = 0; offset < _size; offset += kPageSize)
 		KernelPageSpace::global().unmapSingle4k(reinterpret_cast<VirtualAddr>(_base) + offset);
-	spawnOnWorkQueue(
-		*kernelAlloc,
-		WorkQueue::criticalQueue().lock(),
-		[](smarter::shared_ptr<ImmediateMemory> memory, void *base, size_t size) -> coroutine<void> {
+	shootdownAndDeallocate(*kernelAlloc, _base, _size,
+		[memory = std::move(_memory)] {
 			// The pages are still accessible until shootdown completes, so keep the shared_ptr around.
 			(void)memory;
-			co_await shootdown(
-				&KernelPageSpace::global(),
-				reinterpret_cast<VirtualAddr>(base),
-				size,
-				WorkQueue::criticalQueue().get()
-			);
-			KernelVirtualMemory::global().deallocate(base, size);
-		}(std::move(_memory), _base, _size)
+		}
 	);
 }
 
