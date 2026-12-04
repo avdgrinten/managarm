@@ -104,8 +104,6 @@ initgraph::Task setupKernelStackHeap{
 		    mapSinglePage(kernelStack + page, allocPage(), PageFlags::write);
 	    mapKasanShadow(kernelStack, kernelStackSize);
 	    unpoisonKasanShadow(kernelStack, kernelStackSize);
-
-	    mapKasanShadow(memoryLayout.kernelVirtual, memoryLayout.kernelVirtualSize);
     }
 };
 

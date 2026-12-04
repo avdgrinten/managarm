@@ -131,12 +131,26 @@ KernelVirtualMemory::KernelVirtualMemory() {
 	virtualTree->insert(initialHole);
 }
 
+size_t KernelVirtualMemory::numShadowPages(size_t size) {
+	if(!kasanEnabled)
+		return 0;
+	// Each allocation consists of whole granules and each granule has its own page of shadow.
+	return (size + granule - 1) / granule;
+}
+
 void *KernelVirtualMemory::allocate(size_t size) {
 	return allocate(size, kPageSize);
 }
 
 void *KernelVirtualMemory::allocate(size_t size, size_t align) {
-	auto outcome = tryAllocate(size, align);
+	PageMagazine magazine;
+	magazine.wanted = numShadowPages(size);
+	magazine.refillInfallible();
+	return allocate(size, align, magazine);
+}
+
+void *KernelVirtualMemory::allocate(size_t size, size_t align, PageMagazine &magazine) {
+	auto outcome = tryAllocate(size, align, magazine);
 	if(!outcome) {
 		infoLogger() << "thor: Failed to allocate 0x" << frg::hex_fmt(size)
 				<< " bytes of kernel virtual memory with alignment 0x" << frg::hex_fmt(align)
@@ -152,6 +166,15 @@ void *KernelVirtualMemory::allocate(size_t size, size_t align) {
 }
 
 std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align) {
+	PageMagazine magazine;
+	magazine.wanted = numShadowPages(size);
+	if(auto e = magazine.refill(); !e)
+		return std::unexpected{e.error()};
+	return tryAllocate(size, align, magazine);
+}
+
+std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align,
+		PageMagazine &magazine) {
 	assert(std::has_single_bit(align));
 	// Round up to the granule. Only the pages of the requested size become accessible though.
 	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
@@ -164,10 +187,11 @@ std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_
 	int order = std::countr_zero(std::bit_ceil(frg::max(size, align)));
 	size_t block = size_t{1} << order;
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&mutex_);
 	void *pointer;
 	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&mutex_);
+
 		// TODO: Before giving up, fall back to a linear search for a hole that fits without rounding.
 		if(!virtualTree->get_root() || virtualTree->get_root()->largestOrder < order)
 			return std::unexpected{Error::noMemory};
@@ -221,6 +245,9 @@ std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_
 	}
 
 	kernelVirtualUsage.fetch_add(size, std::memory_order_relaxed);
+	// The shadow of a range only exists while the range is allocated.
+	if(kasanEnabled)
+		mapKasanShadow(pointer, size, magazine);
 	unpoisonKasanShadow(pointer, accessibleSize);
 	return pointer;
 }
@@ -230,6 +257,25 @@ void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
 	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
 	size = (size + granule - 1) & ~(granule - 1);
 
+	poisonKasanShadow(pointer, accessibleSize);
+
+	if(!kasanEnabled) {
+		release_(pointer, size);
+		return;
+	}
+
+	// The range must not be reused before all CPUs stop accessing its old shadow.
+	auto pages = unmapKasanShadow(pointer, size);
+	afterKernelShootdown(getCoreAllocator(), kasanShadowAddress(pointer), size >> kasanShift,
+		[this, pointer, size, pages = std::move(pages)] mutable {
+			release_(pointer, size);
+			while(!pages.empty())
+				physicalAllocator->free(pages.pop(), kPageSize);
+		}
+	);
+}
+
+void KernelVirtualMemory::release_(void *pointer, size_t size) {
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&mutex_);
 	{
@@ -279,7 +325,6 @@ void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
 
 	auto usage = kernelVirtualUsage.fetch_sub(size, std::memory_order_relaxed);
 	assert(usage >= size);
-	poisonKasanShadow(pointer, accessibleSize);
 }
 
 frg::manual_box<KernelVirtualMemory> kernelVirtualMemory;
@@ -294,7 +339,8 @@ KernelVirtualMemory &KernelVirtualMemory::global() {
 
 void *HeapSlabPolicy::map(size_t length, size_t align) {
 	assert(!(length % kPageSize));
-	size_t numPages = length / kPageSize;
+	// The magazine also needs to supply the pages that KernelVirtualMemory takes.
+	size_t numPages = length / kPageSize + KernelVirtualMemory::numShadowPages(length);
 
 	auto ctx = currentExecutorContext();
 	PageMagazine scratch;
@@ -318,7 +364,7 @@ void *HeapSlabPolicy::map(size_t length, size_t align) {
 	if(account)
 		account->chargeKernel(length);
 
-	auto p = KernelVirtualMemory::global().allocate(length, align);
+	auto p = KernelVirtualMemory::global().allocate(length, align, magazine);
 
 	// TODO: The slab_pool unpoisons memory before calling this.
 	//       It would be better not to unpoison in the kernel's VMM code.
