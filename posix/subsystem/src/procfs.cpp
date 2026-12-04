@@ -551,12 +551,16 @@ async::result<frg::expected<Error>> DirectoryNode::unlink(std::string name) {
 }
 
 Error DirectoryNode::directUnlink(std::string name) {
+	// Dropped after unlocking. Dropping the children breaks their owner references to the directory.
 	decltype(_entries)::node_type entry;
+	decltype(_entries) children;
 	std::unique_lock lock{treeMutex};
 	auto it = _entries.find(name);
 	if (it == _entries.end())
 		return Error::noSuchFile;
-	static_cast<DirectoryNode *>((*it)->getTarget().get())->_unlinked = true;
+	auto dir = static_cast<DirectoryNode *>((*it)->getTarget().get());
+	dir->_unlinked = true;
+	children = std::exchange(dir->_entries, {});
 	entry = _entries.extract(it);
 	return Error::success;
 }
