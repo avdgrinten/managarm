@@ -23,6 +23,11 @@ struct LogRingBuffer {
 		});
 	}
 
+	// Rejects dequeue pointers that cannot be record boundaries (unaligned or beyond the head).
+	bool isPlausibleDequeuePtr(uint64_t deqPtr) {
+		return !(deqPtr & (recordAlign - 1)) && deqPtr <= headPtr_.load(std::memory_order_acquire);
+	}
+
 	// Enqueues a single record that consists of the concatenation of the pieces.
 	void enqueue(frg::span<const frg::span<const char>> pieces, bool suppressWakeup = false) {
 		size_t recordSize = 0;
