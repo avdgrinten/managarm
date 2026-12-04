@@ -35,6 +35,10 @@ private:
 struct KernelVirtualMemory {
 	using Mutex = frg::ticket_spinlock;
 public:
+	// Sizes and alignments of allocations are rounded up to the granule. A granule is the range
+	// that one page of KASAN shadow covers, so allocations never share shadow pages.
+	static constexpr size_t granule = size_t{kPageSize} << 3;
+
 	static KernelVirtualMemory &global();
 
 	// TODO: make this private

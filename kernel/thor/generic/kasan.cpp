@@ -3,12 +3,12 @@
 #include <thor-internal/arch-generic/cpu.hpp>
 #include <thor-internal/arch-generic/paging.hpp>
 #include <thor-internal/debug.hpp>
+#include <thor-internal/kasan.hpp>
 
 namespace thor {
 
 #ifdef THOR_KASAN
 namespace {
-	constexpr int kasanShift = 3;
 	constexpr uintptr_t kasanShadowDelta = 0xdfffe00000000000;
 	constexpr bool debugKasan = false;
 

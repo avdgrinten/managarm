@@ -115,6 +115,8 @@ frg::manual_box<KernelVirtualTree> virtualTree;
 
 } // anonymous namespace.
 
+static_assert(KernelVirtualMemory::granule == size_t{kPageSize} << kasanShift);
+
 KernelVirtualMemory::KernelVirtualMemory() {
 	// The size is chosen arbitrarily here; 2 GiB of kernel heap is sufficient for now.
 	uintptr_t vmBase = memoryLayoutNote->kernelVirtual;
@@ -151,9 +153,10 @@ void *KernelVirtualMemory::allocate(size_t size, size_t align) {
 
 std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align) {
 	assert(std::has_single_bit(align));
-	// Round up to page size.
-	size = (size + kPageSize - 1) & ~(kPageSize - 1);
-	align = frg::max(align, size_t{kPageSize});
+	// Round up to the granule. Only the pages of the requested size become accessible though.
+	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
+	size = (size + granule - 1) & ~(granule - 1);
+	align = frg::max(align, granule);
 
 	// Search for a hole that contains a naturally aligned power-of-two block covering the request.
 	// This is exact for naturally aligned power-of-two requests (such as sharded_slab chunks);
@@ -218,13 +221,14 @@ std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_
 	}
 
 	kernelVirtualUsage.fetch_add(size, std::memory_order_relaxed);
-	unpoisonKasanShadow(pointer, size);
+	unpoisonKasanShadow(pointer, accessibleSize);
 	return pointer;
 }
 
 void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
-	// Round up to page size.
-	size = (size + kPageSize - 1) & ~(kPageSize - 1);
+	// Round in the same way as tryAllocate().
+	auto accessibleSize = (size + kPageSize - 1) & ~(kPageSize - 1);
+	size = (size + granule - 1) & ~(granule - 1);
 
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&mutex_);
@@ -275,7 +279,7 @@ void KernelVirtualMemory::deallocate(void *pointer, size_t size) {
 
 	auto usage = kernelVirtualUsage.fetch_sub(size, std::memory_order_relaxed);
 	assert(usage >= size);
-	poisonKasanShadow(pointer, size);
+	poisonKasanShadow(pointer, accessibleSize);
 }
 
 frg::manual_box<KernelVirtualMemory> kernelVirtualMemory;
