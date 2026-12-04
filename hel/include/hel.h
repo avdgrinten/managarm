@@ -2205,6 +2205,8 @@ extern inline __attribute__ (( always_inline )) const char *_helErrorString(HelE
 		return "Illegal syscall";
 	case kHelErrIllegalArgs:
 		return "Illegal arguments";
+	case kHelErrIllegalObject:
+		return "Illegal object for this operation";
 	case kHelErrIllegalState:
 		return "Illegal state";
 	case kHelErrUnsupportedOperation:
@@ -2227,6 +2229,8 @@ extern inline __attribute__ (( always_inline )) const char *_helErrorString(HelE
 		return "Buffer too small";
 	case kHelErrFault:
 		return "Segfault";
+	case kHelErrRemoteFault:
+		return "Remote fault";
 	case kHelErrNoHardwareSupport:
 		return "Missing hardware support for this feature";
 	case kHelErrNoMemory:
@@ -2235,14 +2239,22 @@ extern inline __attribute__ (( always_inline )) const char *_helErrorString(HelE
 		return "Transmission mismatch";
 	case kHelErrCancelled:
 		return "Cancelled";
+	case kHelErrTimeout:
+		return "Timeout";
+	case kHelErrFutexRace:
+		return "Futex race";
 	case kHelErrOutOfBounds:
 		return "Out of bounds";
 	case kHelErrAlreadyExists:
 		return "Already exists";
 	case kHelErrBadRights:
 		return "Missing rights for this operation";
+	case kHelErrBadPermissions:
+		return "Bad permissions";
 	case kHelErrNoHandleSlots:
 		return "Out of handle slots";
+	case kHelErrOther:
+		return "Other error";
 	default:
 		return 0;
 	}
