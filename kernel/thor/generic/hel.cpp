@@ -3539,12 +3539,15 @@ HelError helCreateStream(HelHandle *lane1_handle, HelHandle *lane2_handle, uint3
 	return kHelErrNone;
 }
 
+// Bounds the per-action kernel state; real chains have fewer than ten actions.
+constexpr size_t maxExchangeMsgsActions = 64;
+
 HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue> queue,
 		std::span<std::byte> payloadSpan,
 		size_t count, uintptr_t context, uint32_t flags) {
 	if(flags)
 		return kHelErrIllegalArgs;
-	if(!count)
+	if(!count || count > maxExchangeMsgsActions)
 		return kHelErrIllegalArgs;
 
 	if(count > payloadSpan.size() / sizeof(HelAction)) {
@@ -4716,6 +4719,9 @@ HelError helAccessIo(
 		return translateError(accessOutcome.error());
 	if (accessOutcome->get() != hardwareAccessToken().get())
 		return kHelErrIllegalObject;
+	// There are only 2^16 I/O ports.
+	if(numPorts > 0x10000)
+		return kHelErrIllegalArgs;
 
 	auto ioSpaceOutcome = IoSpace::create();
 	if(!ioSpaceOutcome)
