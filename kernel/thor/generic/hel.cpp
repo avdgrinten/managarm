@@ -132,6 +132,7 @@ HelError translateError(Error error) {
 	case Error::noDescriptor: return kHelErrNoDescriptor;
 	case Error::badDescriptor: return kHelErrBadDescriptor;
 	case Error::badRights: return kHelErrBadRights;
+	case Error::noHandleSlots: return kHelErrNoHandleSlots;
 	case Error::unsupportedOperation: return kHelErrUnsupportedOperation;
 	case Error::other: return kHelErrOther;
 
@@ -270,9 +271,12 @@ HelError helCreateUniverse(HelHandle *handle) {
 	if(!universeOutcome)
 		return translateError(universeOutcome.error());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::universe>(
 					std::move(*universeOutcome), kHelRightGrant | kHelRightTake | kHelRightAssign));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -333,7 +337,10 @@ helTransferDescriptor(
 	if (!checkRights(descriptor.rights(), requiredRights))
 		return kHelErrBadRights;
 
-	*outHandle = dstUniverse->attachDescriptor(std::move(descriptor));
+	auto handleOutcome = dstUniverse->attachDescriptor(std::move(descriptor));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*outHandle = *handleOutcome;
 	return kHelErrNone;
 }
 
@@ -431,22 +438,30 @@ HelError helObtainHandle(int kind, HelHandle *handle) {
 	auto thisUniverse = thisThread->getUniverse();
 
 	switch(kind) {
-	case kHelObtainZeroMemory:
-		*handle = thisUniverse->attachDescriptor(
+	case kHelObtainZeroMemory: {
+		auto handleOutcome = thisUniverse->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::memoryView>(
 				getZeroMemory(),
 				kHelRightRead | kHelRightAssign
 			)
 		);
+		if(!handleOutcome)
+			return translateError(handleOutcome.error());
+		*handle = *handleOutcome;
 		break;
-	case kHelObtainClockPage:
-		*handle = thisUniverse->attachDescriptor(
+	}
+	case kHelObtainClockPage: {
+		auto handleOutcome = thisUniverse->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::memoryView>(
 				getUserClockMemory(),
 				kHelRightRead | kHelRightAssign
 			)
 		);
+		if(!handleOutcome)
+			return translateError(handleOutcome.error());
+		*handle = *handleOutcome;
 		break;
+	}
 	default:
 		return kHelErrIllegalArgs;
 	}
@@ -469,12 +484,15 @@ HelError helCreateQueue(const HelQueueParameters *paramsPtr, HelHandle *handle) 
 			params.numSqChunks);
 	if(!queueOutcome)
 		return translateError(queueOutcome.error());
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::queue>(
 			std::move(*queueOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightInvoke | kHelRightAssign | kHelRightWait | kHelRightSignal
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -564,12 +582,15 @@ HelError helAllocateMemory(HelHandle hierarchyHandle, size_t size, uint32_t flag
 	if(!memoryOutcome)
 		return translateError(memoryOutcome.error());
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*memoryOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -587,12 +608,15 @@ HelError helCreateKcovBuffer(size_t size, HelHandle *handle) {
 	if(!bufferOutcome)
 		return translateError(bufferOutcome.error());
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::kcovBuffer>(
 			std::move(*bufferOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 #endif
@@ -706,18 +730,21 @@ HelError helCreateManagedMemory(HelHandle hierarchyHandle, size_t size, uint32_t
 	if(!frontalOutcome)
 		return translateError(frontalOutcome.error());
 
-	*backing_handle = thisUniverse->attachDescriptor(
+	auto handlesOutcome = thisUniverse->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*backingOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
-		)
-	);
-	*frontal_handle = thisUniverse->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*frontalOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
 		)
-	);
+	});
+	if(!handlesOutcome)
+		return translateError(handlesOutcome.error());
+	auto [backing, frontal] = *handlesOutcome;
+	*backing_handle = backing;
+	*frontal_handle = frontal;
 
 	return kHelErrNone;
 }
@@ -744,18 +771,21 @@ HelError helCreateSwapSpace(HelHandle hierarchyHandle, uint32_t flags,
 	if(!backingOutcome)
 		return translateError(backingOutcome.error());
 
-	*backingHandle = thisUniverse->attachDescriptor(
+	auto handlesOutcome = thisUniverse->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*backingOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
-		)
-	);
-	*swapHandle = thisUniverse->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::swapSpace>(
 			std::move(space),
 			kHelRightAssign | kHelRightManage
 		)
-	);
+	});
+	if(!handlesOutcome)
+		return translateError(handlesOutcome.error());
+	auto [backing, swap] = *handlesOutcome;
+	*backingHandle = backing;
+	*swapHandle = swap;
 
 	return kHelErrNone;
 }
@@ -784,12 +814,15 @@ HelError helAllocateSwappableMemory(HelHandle hierarchyHandle, HelHandle swapSpa
 	if(!memoryOutcome)
 		return translateError(memoryOutcome.error());
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*memoryOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightDerive | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -855,12 +888,15 @@ HelError helCopyOnWrite(HelHandle hierarchyHandle, HelHandle swapSpaceHandle, He
 	if(!sliceOutcome)
 		return translateError(sliceOutcome.error());
 
-	*outHandle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*sliceOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightDerive | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*outHandle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -900,12 +936,15 @@ HelError helAccessPhysical(
 	auto memoryOutcome = HardwareMemory::create(physical, size, caching);
 	if(!memoryOutcome)
 		return translateError(memoryOutcome.error());
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*memoryOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -917,7 +956,7 @@ HelError helCreateIndirectMemory(size_t numSlots, HelHandle *handle) {
 	auto memoryOutcome = IndirectMemory::create(numSlots);
 	if(!memoryOutcome)
 		return translateError(memoryOutcome.error());
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*memoryOutcome),
 			// No kHelRightExecute: we only require kHelRightRead | kHelRightWrite in helAlterMemoryIndirection(),
@@ -925,6 +964,9 @@ HelError helCreateIndirectMemory(size_t numSlots, HelHandle *handle) {
 			kHelRightRead | kHelRightWrite | kHelRightAssign | kHelRightProvision | kHelRightFence | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -991,11 +1033,14 @@ HelError helCreateSliceView(HelHandle memoryHandle,
 	auto sliceOutcome = MemorySlice::create(std::move(view), offset, size, cachingFlags);
 	if(!sliceOutcome)
 		return translateError(sliceOutcome.error());
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::memorySlice>(
 			std::move(*sliceOutcome), rights & (kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightManage)
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -1041,14 +1086,20 @@ HelError doSubmitForkMemory(HelHandle hierarchyHandle, HelHandle handle, smarter
 			co_return;
 		}
 
-		HelHandle forkedHandle = universe->attachDescriptor(
+		auto handleOutcome = universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::memoryView>(
 				outcome.value(),
 				rights & (kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightDerive | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage)
 			)
 		);
+		if(!handleOutcome) {
+			HelHandleResult helResult{.error = translateError(handleOutcome.error())};
+			QueueSource ipcSource{&helResult, sizeof(HelHandleResult), nullptr};
+			co_await queue->submit(&ipcSource, context);
+			co_return;
+		}
 
-		HelHandleResult helResult{.error = kHelErrNone, .handle = forkedHandle};
+		HelHandleResult helResult{.error = kHelErrNone, .handle = *handleOutcome};
 		QueueSource ipcSource{&helResult, sizeof(HelHandleResult), nullptr};
 		co_await queue->submit(&ipcSource, context);
 	}(thisUniverse.lock(), std::move(*hierarchyOutcome), std::move(view), rights, std::move(queue), context,
@@ -1188,12 +1239,15 @@ HelError helExtendHierarchy(HelHandle hierarchyHandle,
 	if(!childOutcome)
 		return translateError(childOutcome.error());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::hierarchy>(
 			std::move(*childOutcome),
 			kHelRightDerive | kHelRightProvision | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -1230,12 +1284,15 @@ HelError helCreateSpace(HelHandle *handle) {
 	if(!spaceOutcome)
 		return translateError(spaceOutcome.error());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::addressSpace>(
 			std::move(*spaceOutcome),
 			kHelRightGrant | kHelRightRead | kHelRightWrite | kHelRightAssign | kHelRightProvision
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -1282,9 +1339,12 @@ HelError helAccessIommu(HelHandle accessHandle, uint32_t mode, uint64_t base, He
 	if(!iommu)
 		return kHelErrIllegalArgs;
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::iommu>(std::move(iommu), kHelRightManage)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -1345,12 +1405,15 @@ HelError helCreateDmaSpace(HelHandle iommuHandle, const HelDmaReservedRegion *re
 		space = std::move(*spaceOutcome);
 	}
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::dmaSpace>(
 			std::move(space),
 			kHelRightGrant | kHelRightProvision
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -1478,11 +1541,14 @@ HelError helCreateVirtualizedSpace(HelHandle *handle) {
 		return kHelErrNoHardwareSupport;
 	}
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::virtualizedSpace>(
 			std::move(vspace), kHelRightGrant | kHelRightRead | kHelRightWrite | kHelRightAssign
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 	return kHelErrNone;
 #elif defined(__riscv) && __riscv_xlen == 64
 	if(!getCpuData()->haveVirtualization) {
@@ -1496,11 +1562,14 @@ HelError helCreateVirtualizedSpace(HelHandle *handle) {
 		return translateError(vspaceOutcome.error());
 	smarter::shared_ptr<VirtualizedPageSpace> vspace = std::move(*vspaceOutcome);
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::virtualizedSpace>(
 			std::move(vspace), kHelRightGrant | kHelRightRead | kHelRightWrite | kHelRightAssign
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 	return kHelErrNone;
 #else
 	(void)handle;
@@ -1536,11 +1605,14 @@ HelError helCreateVirtualizedCpu(HelHandle handle, HelHandle *out) {
 		return kHelErrNoHardwareSupport;
 	}
 
-	*out = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::virtualizedCpu>(
 			std::move(vcpu), kHelRightRead | kHelRightWrite | kHelRightInvoke | kHelRightSignal
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*out = *handleOutcome;
 	return kHelErrNone;
 #elif defined(__riscv) && __riscv_xlen == 64
 	if(!getCpuData()->haveVirtualization) {
@@ -1560,11 +1632,14 @@ HelError helCreateVirtualizedCpu(HelHandle handle, HelHandle *out) {
 		return translateError(vcpuOutcome.error());
 	smarter::shared_ptr<VirtualizedCpu> vcpu = std::move(*vcpuOutcome);
 
-	*out = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::virtualizedCpu>(
 			std::move(vcpu), kHelRightRead | kHelRightWrite | kHelRightInvoke | kHelRightSignal
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*out = *handleOutcome;
 	return kHelErrNone;
 #else
 	(void)handle;
@@ -2507,12 +2582,17 @@ HelError doSubmitLockMemoryView(HelHandle handle, smarter::shared_ptr<IpcQueue> 
 		auto lockOutcome = NamedMemoryViewLock::create(std::move(lockHandle));
 		if(!lockOutcome)
 			panicLogger() << "thor: Failed to create memory view lock" << frg::endlog;
-		HelHandle handle;
-		handle = universe->attachDescriptor(
+		auto handleOutcome = universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::memoryViewLock>(std::move(*lockOutcome), kHelRightNull)
 		);
+		if(!handleOutcome) {
+			HelHandleResult helResult{.error = translateError(handleOutcome.error())};
+			QueueSource ipcSource{&helResult, sizeof(HelHandleResult), nullptr};
+			co_await queue->submit(&ipcSource, context);
+			co_return;
+		}
 
-		HelHandleResult helResult{.error = kHelErrNone, .handle = handle};
+		HelHandleResult helResult{.error = kHelErrNone, .handle = *handleOutcome};
 		QueueSource ipcSource{&helResult, sizeof(HelHandleResult), nullptr};
 		co_await queue->submit(&ipcSource, context);
 	}(this_universe.lock(), std::move(memory), std::move(queue),
@@ -2603,12 +2683,15 @@ HelError helCreateThread(HelHandle hierarchy_handle, HelHandle universe_handle,
 	if(!(flags & kHelThreadStopped))
 		Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(new_thread));
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::thread>(
 			std::move(new_thread),
 			kHelRightRead | kHelRightWrite | kHelRightWait | kHelRightSignal | kHelRightManage
 		)
 	);
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -3439,16 +3522,19 @@ HelError helCreateStream(HelHandle *lane1_handle, HelHandle *lane2_handle, uint3
 	auto lanesOutcome = createStream(attach_credentials);
 	if(!lanesOutcome)
 		return translateError(lanesOutcome.error());
-	*lane1_handle = this_universe->attachDescriptor(
+	auto handlesOutcome = this_universe->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::lane>(
 			std::move(lanesOutcome->get<0>()), kHelRightInvoke | kHelRightManage
-		)
-	);
-	*lane2_handle = this_universe->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::lane>(
 			std::move(lanesOutcome->get<1>()), kHelRightInvoke | kHelRightManage
 		)
-	);
+	});
+	if(!handlesOutcome)
+		return translateError(handlesOutcome.error());
+	auto [lane1, lane2] = *handlesOutcome;
+	*lane1_handle = lane1;
+	*lane2_handle = lane2;
 
 	return kHelErrNone;
 }
@@ -3946,9 +4032,10 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 				item->mainSource.setup(&item->helSimpleResult, sizeof(HelSimpleResult));
 				link(&item->mainSource);
 			}else if(recipe->type == kHelActionOffer) {
+				Error e = node->error();
 				HelHandle handle = kHelNullHandle;
 
-				if(node->error() == Error::success
+				if(e == Error::success
 						&& (recipe->flags & kHelItemWantLane)) {
 					auto universe = weakUniverse.lock();
 					if (!universe) {
@@ -3959,31 +4046,40 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 					}
 					assert(universe);
 
-					handle = universe->attachDescriptor(
+					auto handleOutcome = universe->attachDescriptor(
 						AnyDescriptor::make<DescriptorType::lane>(
 							node->lane(), kHelRightInvoke | kHelRightManage
 						)
 					);
+					if(handleOutcome)
+						handle = *handleOutcome;
+					else
+						e = handleOutcome.error();
 				}
 
-				item->helHandleResult = {translateError(node->error()), 0, handle};
+				item->helHandleResult = {translateError(e), 0, handle};
 				item->mainSource.setup(&item->helHandleResult, sizeof(HelHandleResult));
 				link(&item->mainSource);
 			}else if(recipe->type == kHelActionAccept) {
 				// TODO: This condition should be replaced. Just test if lane is valid.
+				Error e = node->error();
 				HelHandle handle = kHelNullHandle;
-				if(node->error() == Error::success) {
+				if(e == Error::success) {
 					auto universe = weakUniverse.lock();
 					assert(universe);
 
-					handle = universe->attachDescriptor(
+					auto handleOutcome = universe->attachDescriptor(
 						AnyDescriptor::make<DescriptorType::lane>(
 							node->lane(), kHelRightInvoke | kHelRightManage
 						)
 					);
+					if(handleOutcome)
+						handle = *handleOutcome;
+					else
+						e = handleOutcome.error();
 				}
 
-				item->helHandleResult = {translateError(node->error()), 0, handle};
+				item->helHandleResult = {translateError(e), 0, handle};
 				item->mainSource.setup(&item->helHandleResult, sizeof(HelHandleResult));
 				link(&item->mainSource);
 			}else if(recipe->type == kHelActionImbueCredentials) {
@@ -4033,7 +4129,11 @@ HelError doSubmitExchangeMsgs(HelHandle laneHandle, smarter::shared_ptr<IpcQueue
 						auto universe = weakUniverse.lock();
 						assert(universe);
 
-						handle = universe->attachDescriptor(std::move(descriptor));
+						auto handleOutcome = universe->attachDescriptor(std::move(descriptor));
+						if(handleOutcome)
+							handle = *handleOutcome;
+						else
+							e = handleOutcome.error();
 					}
 				}
 
@@ -4139,9 +4239,12 @@ HelError helCreateOneshotEvent(HelHandle *handle) {
 	if(!eventOutcome)
 		return translateError(eventOutcome.error());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::oneshotEvent>(
 					std::move(*eventOutcome), kHelRightWait | kHelRightSignal));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4154,9 +4257,12 @@ HelError helCreateBitsetEvent(HelHandle *handle) {
 	if(!eventOutcome)
 		return translateError(eventOutcome.error());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::bitsetEvent>(
 					std::move(*eventOutcome), kHelRightWait | kHelRightSignal));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4169,12 +4275,16 @@ HelError helCreateSequencedEvent(HelHandle *waitHandle, HelHandle *raiseHandle) 
 	if(!endsOutcome)
 		return translateError(endsOutcome.error());
 
-	*waitHandle = this_universe->attachDescriptor(
+	auto handlesOutcome = this_universe->attachDescriptors(std::array{
 			AnyDescriptor::make<DescriptorType::sequencedEvent>(
-					std::move(endsOutcome->get<0>()), kHelRightWait));
-	*raiseHandle = this_universe->attachDescriptor(
+					std::move(endsOutcome->get<0>()), kHelRightWait),
 			AnyDescriptor::make<DescriptorType::sequencedEvent>(
-					std::move(endsOutcome->get<1>()), kHelRightSignal));
+					std::move(endsOutcome->get<1>()), kHelRightSignal)});
+	if(!handlesOutcome)
+		return translateError(handlesOutcome.error());
+	auto [wait, raise] = *handlesOutcome;
+	*waitHandle = wait;
+	*raiseHandle = raise;
 
 	return kHelErrNone;
 }
@@ -4280,8 +4390,11 @@ HelError helAccessIrq(
 	if(!pin)
 		return kHelErrOutOfBounds;
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::irqPin>(std::move(pin), kHelRightAssign | kHelRightManage));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4302,8 +4415,11 @@ HelError helHandleIrq(HelHandle pinHandle, HelHandle *handle) {
 	auto irq = std::move(*irqOutcome);
 	IrqPin::attachSink(std::move(*pinOutcome), irq.get());
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::irq>(std::move(irq), kHelRightWait | kHelRightSignal));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4613,8 +4729,11 @@ HelError helAccessIo(
 			return translateError(outcome.error());
 	}
 
-	*handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::io>(std::move(io_space), kHelRightRead | kHelRightWrite | kHelRightAssign));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4712,8 +4831,11 @@ HelError helBindKernlet(HelHandle handle, const HelKernletData *data, size_t num
 		}
 	}
 
-	*bound_handle = this_universe->attachDescriptor(
+	auto handleOutcome = this_universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::boundKernlet>(std::move(bound), kHelRightAssign));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*bound_handle = *handleOutcome;
 
 	return kHelErrNone;
 }
@@ -4885,8 +5007,11 @@ HelError helCreateToken(HelHandle *handle) {
 	if(!credsOutcome)
 		return translateError(credsOutcome.error());
 
-	*handle = thisUniverse->attachDescriptor(
+	auto handleOutcome = thisUniverse->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::token>(std::move(*credsOutcome), kHelRightNull));
+	if(!handleOutcome)
+		return translateError(handleOutcome.error());
+	*handle = *handleOutcome;
 
 	return kHelErrNone;
 }

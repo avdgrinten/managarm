@@ -23,6 +23,13 @@ pub enum Error {
     NoHardwareSupport,
     NoMemory,
     AlreadyExists,
+    Timeout,
+    IllegalObject,
+    BadPermissions,
+    Other,
+    FutexRace,
+    BadRights,
+    NoHandleSlots,
 }
 
 impl core::fmt::Display for Error {
@@ -48,6 +55,13 @@ impl core::fmt::Display for Error {
             Error::NoHardwareSupport => write!(f, "No hardware support"),
             Error::NoMemory => write!(f, "No memory"),
             Error::AlreadyExists => write!(f, "Already exists"),
+            Error::Timeout => write!(f, "Timeout"),
+            Error::IllegalObject => write!(f, "Illegal object"),
+            Error::BadPermissions => write!(f, "Bad permissions"),
+            Error::Other => write!(f, "Other"),
+            Error::FutexRace => write!(f, "Futex race"),
+            Error::BadRights => write!(f, "Bad rights"),
+            Error::NoHandleSlots => write!(f, "Out of handle slots"),
         }
     }
 }
@@ -77,6 +91,13 @@ impl From<hel_sys::HelError> for Error {
             hel_sys::kHelErrNoHardwareSupport => Error::NoHardwareSupport,
             hel_sys::kHelErrNoMemory => Error::NoMemory,
             hel_sys::kHelErrAlreadyExists => Error::AlreadyExists,
+            hel_sys::kHelErrTimeout => Error::Timeout,
+            hel_sys::kHelErrIllegalObject => Error::IllegalObject,
+            hel_sys::kHelErrBadPermissions => Error::BadPermissions,
+            hel_sys::kHelErrOther => Error::Other,
+            hel_sys::kHelErrFutexRace => Error::FutexRace,
+            hel_sys::kHelErrBadRights => Error::BadRights,
+            hel_sys::kHelErrNoHandleSlots => Error::NoHandleSlots,
             _ => unreachable!(),
         }
     }

@@ -340,9 +340,12 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 
 	Handle xpipe_handle = 0;
 	if(xpipe_lane) {
-		xpipe_handle = universe->attachDescriptor(
+		auto handleOutcome = universe->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::lane>(xpipe_lane, kHelRightInvoke)
 		);
+		if(!handleOutcome)
+			panicLogger() << "thor: Failed to attach xpipe lane" << frg::endlog;
+		xpipe_handle = *handleOutcome;
 	}
 
 	enum {

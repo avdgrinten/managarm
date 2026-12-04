@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <optional>
+#include <span>
 #include <stdint.h>
 #include <type_traits>
 #include <utility>
@@ -659,7 +661,17 @@ public:
 
 	~Universe();
 
-	Handle attachDescriptor(AnyDescriptor descriptor);
+	// Fails with noHandleSlots if the Universe has no free slots left.
+	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
+
+	// Attaches either all descriptors or none of them.
+	template<size_t N>
+	std::expected<std::array<Handle, N>, Error>
+	attachDescriptors(std::array<AnyDescriptor, N> descriptors) {
+		std::array<Handle, N> handles;
+		FRG_TRY(attachDescriptors_(descriptors, handles));
+		return handles;
+	}
 
 	std::optional<AnyDescriptor> getDescriptor(Handle handle);
 
@@ -718,6 +730,12 @@ private:
 		return &chunk[index & (chunkSize - 1)];
 	}
 
+	std::expected<void, Error> attachDescriptors_(std::span<AnyDescriptor> descriptors,
+			std::span<Handle> handles);
+	// Requires lock_ to be held.
+	bool haveSlots_(size_t n);
+	// Requires lock_ to be held and a free slot (see haveSlots_()).
+	Handle attachLocked_(AnyDescriptor &descriptor);
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
 	Slot *allocateSlot_();
