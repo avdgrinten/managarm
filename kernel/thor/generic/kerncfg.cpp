@@ -314,6 +314,9 @@ private:
 	}
 };
 
+// Larger than the largest record of any ring (os-trace frames take up to 64 KiB plus a header).
+constexpr size_t maxBufferContentsSize = 128 * 1024;
+
 struct ByteRingBusObject : private KernelBusObject {
 	ByteRingBusObject(LogRingBuffer *buffer, frg::string_view purpose)
 	: buffer_{buffer}, purpose_{purpose} { }
@@ -354,7 +357,9 @@ private:
 			managarm::kerncfg::SvrResponse<KernelAlloc> resp(*kernelAlloc);
 			resp.set_error(managarm::kerncfg::Error::SUCCESS);
 
-			frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, req.size()};
+			// Short reads are fine for clients, so we clamp instead of failing.
+			auto size = frg::min(req.size(), maxBufferContentsSize);
+			frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, size};
 
 			size_t progress = 0;
 
@@ -363,10 +368,10 @@ private:
 			uint64_t currentPtr;
 			while(true) {
 				auto [success, recordPtr, nextPtr, actualSize] = buffer_->dequeueAt(
-						req.dequeue(), dataBuffer.data(), req.size());
+						req.dequeue(), dataBuffer.data(), size);
 				if(success) {
 					assert(actualSize); // For now, we do not support size zero records.
-					if(actualSize == req.size())
+					if(actualSize == size)
 						infoLogger() << "thor: kerncfg truncates a ring buffer record" << frg::endlog;
 					effectivePtr = recordPtr;
 					currentPtr = nextPtr;
@@ -387,12 +392,12 @@ private:
 				while(true) {
 					auto [success, recordPtr, nextPtr, actualSize] = buffer_->dequeueAt(
 							currentPtr, static_cast<std::byte *>(dataBuffer.data()) + progress,
-							req.size() - progress);
+							size - progress);
 					if(recordPtr != currentPtr)
 						break;
 					if(success) {
 						assert(actualSize); // For now, we do not support size zero records.
-						if(actualSize == req.size() - progress)
+						if(actualSize == size - progress)
 							break;
 						currentPtr = nextPtr;
 						progress += actualSize;
