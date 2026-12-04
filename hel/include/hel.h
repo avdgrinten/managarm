@@ -156,6 +156,7 @@ enum {
 	kHelErrOther = 24,
 	kHelErrFutexRace = 25,
 	kHelErrBadRights = 26,
+	kHelErrNoHandleSlots = 27,
 };
 
 typedef uint32_t HelRights;
@@ -2240,6 +2241,8 @@ extern inline __attribute__ (( always_inline )) const char *_helErrorString(HelE
 		return "Already exists";
 	case kHelErrBadRights:
 		return "Missing rights for this operation";
+	case kHelErrNoHandleSlots:
+		return "Out of handle slots";
 	default:
 		return 0;
 	}

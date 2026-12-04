@@ -23,6 +23,7 @@ pub enum Error {
     NoHardwareSupport,
     NoMemory,
     AlreadyExists,
+    NoHandleSlots,
 }
 
 impl core::fmt::Display for Error {
@@ -48,6 +49,7 @@ impl core::fmt::Display for Error {
             Error::NoHardwareSupport => write!(f, "No hardware support"),
             Error::NoMemory => write!(f, "No memory"),
             Error::AlreadyExists => write!(f, "Already exists"),
+            Error::NoHandleSlots => write!(f, "Out of handle slots"),
         }
     }
 }
@@ -77,6 +79,7 @@ impl From<hel_sys::HelError> for Error {
             hel_sys::kHelErrNoHardwareSupport => Error::NoHardwareSupport,
             hel_sys::kHelErrNoMemory => Error::NoMemory,
             hel_sys::kHelErrAlreadyExists => Error::AlreadyExists,
+            hel_sys::kHelErrNoHandleSlots => Error::NoHandleSlots,
             _ => unreachable!(),
         }
     }
