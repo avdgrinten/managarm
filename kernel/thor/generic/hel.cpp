@@ -706,18 +706,18 @@ HelError helCreateManagedMemory(HelHandle hierarchyHandle, size_t size, uint32_t
 	if(!frontalOutcome)
 		return translateError(frontalOutcome.error());
 
-	*backing_handle = thisUniverse->attachDescriptor(
+	auto [backing, frontal] = thisUniverse->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*backingOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
-		)
-	);
-	*frontal_handle = thisUniverse->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*frontalOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
 		)
-	);
+	});
+	*backing_handle = backing;
+	*frontal_handle = frontal;
 
 	return kHelErrNone;
 }
@@ -744,18 +744,18 @@ HelError helCreateSwapSpace(HelHandle hierarchyHandle, uint32_t flags,
 	if(!backingOutcome)
 		return translateError(backingOutcome.error());
 
-	*backingHandle = thisUniverse->attachDescriptor(
+	auto [backing, swap] = thisUniverse->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::memoryView>(
 			std::move(*backingOutcome),
 			kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence | kHelRightManage
-		)
-	);
-	*swapHandle = thisUniverse->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::swapSpace>(
 			std::move(space),
 			kHelRightAssign | kHelRightManage
 		)
-	);
+	});
+	*backingHandle = backing;
+	*swapHandle = swap;
 
 	return kHelErrNone;
 }
@@ -3439,16 +3439,16 @@ HelError helCreateStream(HelHandle *lane1_handle, HelHandle *lane2_handle, uint3
 	auto lanesOutcome = createStream(attach_credentials);
 	if(!lanesOutcome)
 		return translateError(lanesOutcome.error());
-	*lane1_handle = this_universe->attachDescriptor(
+	auto [lane1, lane2] = this_universe->attachDescriptors(std::array{
 		AnyDescriptor::make<DescriptorType::lane>(
 			std::move(lanesOutcome->get<0>()), kHelRightInvoke | kHelRightManage
-		)
-	);
-	*lane2_handle = this_universe->attachDescriptor(
+		),
 		AnyDescriptor::make<DescriptorType::lane>(
 			std::move(lanesOutcome->get<1>()), kHelRightInvoke | kHelRightManage
 		)
-	);
+	});
+	*lane1_handle = lane1;
+	*lane2_handle = lane2;
 
 	return kHelErrNone;
 }
@@ -4169,12 +4169,13 @@ HelError helCreateSequencedEvent(HelHandle *waitHandle, HelHandle *raiseHandle) 
 	if(!endsOutcome)
 		return translateError(endsOutcome.error());
 
-	*waitHandle = this_universe->attachDescriptor(
+	auto [wait, raise] = this_universe->attachDescriptors(std::array{
 			AnyDescriptor::make<DescriptorType::sequencedEvent>(
-					std::move(endsOutcome->get<0>()), kHelRightWait));
-	*raiseHandle = this_universe->attachDescriptor(
+					std::move(endsOutcome->get<0>()), kHelRightWait),
 			AnyDescriptor::make<DescriptorType::sequencedEvent>(
-					std::move(endsOutcome->get<1>()), kHelRightSignal));
+					std::move(endsOutcome->get<1>()), kHelRightSignal)});
+	*waitHandle = wait;
+	*raiseHandle = raise;
 
 	return kHelErrNone;
 }

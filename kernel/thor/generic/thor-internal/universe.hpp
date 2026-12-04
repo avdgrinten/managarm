@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <optional>
+#include <span>
 #include <stdint.h>
 #include <type_traits>
 #include <utility>
@@ -661,6 +663,14 @@ public:
 
 	Handle attachDescriptor(AnyDescriptor descriptor);
 
+	// Attaches all descriptors under a single acquisition of the lock.
+	template<size_t N>
+	std::array<Handle, N> attachDescriptors(std::array<AnyDescriptor, N> descriptors) {
+		std::array<Handle, N> handles;
+		attachDescriptors_(descriptors, handles);
+		return handles;
+	}
+
 	std::optional<AnyDescriptor> getDescriptor(Handle handle);
 
 	// fn runs within an RCU read-side section and must not block.
@@ -718,6 +728,9 @@ private:
 		return &chunk[index & (chunkSize - 1)];
 	}
 
+	void attachDescriptors_(std::span<AnyDescriptor> descriptors, std::span<Handle> handles);
+	// Requires lock_ to be held.
+	Handle attachLocked_(AnyDescriptor &descriptor);
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
 	Slot *allocateSlot_();

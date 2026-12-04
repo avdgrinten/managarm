@@ -90,10 +90,23 @@ void Universe::setLink_(Slot *slot, uint32_t next) {
 }
 
 Handle Universe::attachDescriptor(AnyDescriptor descriptor) {
-	assert(descriptor.type() != DescriptorType::none);
+	Handle handle;
+	attachDescriptors_({&descriptor, 1}, {&handle, 1});
+	return handle;
+}
+
+void Universe::attachDescriptors_(std::span<AnyDescriptor> descriptors, std::span<Handle> handles) {
+	assert(descriptors.size() == handles.size());
 
 	auto irqLock = frg::guard(&irqMutex());
 	auto guard = frg::guard(&lock_);
+
+	for(size_t i = 0; i < descriptors.size(); ++i)
+		handles[i] = attachLocked_(descriptors[i]);
+}
+
+Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
+	assert(descriptor.type() != DescriptorType::none);
 
 	Slot *slot;
 	uint32_t index;
