@@ -58,6 +58,9 @@ struct StdioFile : OpenFile {
 };
 
 namespace stdio {
+	// Longer lines are split.
+	constexpr size_t maxStdioLineSize = 1024;
+
 	coroutine<void> runStdioRequests(smarter::shared_ptr<Stream, LanePolicy> lane) {
 		frg::string<KernelAlloc> lineBuffer{*kernelAlloc};
 
@@ -102,6 +105,10 @@ namespace stdio {
 						lineBuffer.resize(0);
 					}else{
 						lineBuffer += c;
+						if(lineBuffer.size() >= maxStdioLineSize) {
+							infoLogger() << lineBuffer << frg::endlog;
+							lineBuffer.resize(0);
+						}
 					}
 				}
 
@@ -153,6 +160,9 @@ namespace stdio {
 } // namespace stdio
 
 namespace initrd {
+	// Reads return at most this many bytes; clients handle short reads.
+	constexpr size_t maxReadSize = 32 * 1024;
+
 	struct OpenRegular : OpenFile {
 		OpenRegular(MfsRegular *module)
 		: module(module), offset(0) {
@@ -214,7 +224,7 @@ namespace initrd {
 				}
 
 				frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc,
-						frg::min(req->size(), file->offset < file->module->size()
+						frg::min(frg::min(req->size(), maxReadSize), file->offset < file->module->size()
 							? file->module->size() - file->offset : size_t{0})};
 				auto copyOutcome = co_await file->module->getMemory()->copyFrom(file->offset,
 					dataBuffer.data(), dataBuffer.size(), fetchNone, {});
