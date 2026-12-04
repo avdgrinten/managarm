@@ -268,8 +268,8 @@ void initializeThisProcessor() {
 	asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
 	cpu_data->affinity = affinityFromMpidr(mpidr);
 
-	cpu_data->detachedStack = UniqueKernelStack::make();
-	cpu_data->idleStack = UniqueKernelStack::make();
+	cpu_data->detachedStack = UniqueKernelStack::makeInfallible();
+	cpu_data->idleStack = UniqueKernelStack::makeInfallible();
 
 	postWorkQueueFibers(cpu_data);
 }

@@ -646,10 +646,10 @@ void initializeThisProcessor() {
 	setCpuState(cpuData, CpuState::booting);
 
 	// Allocate per-CPU areas.
-	cpuData->dfStack = UniqueKernelStack::make();
-	cpuData->nmiStack = UniqueKernelStack::make();
-	cpuData->detachedStack = UniqueKernelStack::make();
-	cpuData->idleStack = UniqueKernelStack::make();
+	cpuData->dfStack = UniqueKernelStack::makeInfallible();
+	cpuData->nmiStack = UniqueKernelStack::makeInfallible();
+	cpuData->detachedStack = UniqueKernelStack::makeInfallible();
+	cpuData->idleStack = UniqueKernelStack::makeInfallible();
 
 	// if fred is supported / will be enabled do not embed data into the NMI stack
 	if(!globalCpuFeatures.haveFred) {

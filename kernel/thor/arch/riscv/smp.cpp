@@ -122,7 +122,7 @@ void bootAp(uint64_t hartId, size_t cpuIndex) {
 
 	// Setup the stack and related data.
 	auto statusBlock = frg::construct<StatusBlock>(*kernelAlloc);
-	auto stack = UniqueKernelStack::make();
+	auto stack = UniqueKernelStack::makeInfallible();
 	auto sp = stack.basePtr();
 
 	statusBlock->sp = sp;

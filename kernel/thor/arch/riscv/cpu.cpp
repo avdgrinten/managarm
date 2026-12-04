@@ -203,9 +203,9 @@ void initializeThisProcessor() {
 	// User mode runs with the kernel tp in sscratch.
 	riscv::writeCsr<riscv::Csr::sscratch>(0);
 
-	cpuData->irqStack = UniqueKernelStack::make();
-	cpuData->detachedStack = UniqueKernelStack::make();
-	cpuData->idleStack = UniqueKernelStack::make();
+	cpuData->irqStack = UniqueKernelStack::makeInfallible();
+	cpuData->detachedStack = UniqueKernelStack::makeInfallible();
+	cpuData->idleStack = UniqueKernelStack::makeInfallible();
 
 	cpuData->irqStackPtr = cpuData->irqStack.basePtr();
 

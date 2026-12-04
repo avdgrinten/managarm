@@ -156,7 +156,7 @@ public:
 			(*object)();
 			exitCurrent();
 		};
-		auto stack = UniqueKernelStack::make();
+		auto stack = UniqueKernelStack::makeInfallible();
 		auto target = stack.embed<F>(functor);
 		run(std::move(stack), frame, target, scheduler);
 	}
@@ -168,7 +168,7 @@ public:
 			(*object)();
 			exitCurrent();
 		};
-		auto stack = UniqueKernelStack::make();
+		auto stack = UniqueKernelStack::makeInfallible();
 		auto target = stack.embed<F>(functor);
 		return post(std::move(stack), frame, target, scheduler);
 	}

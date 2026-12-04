@@ -145,9 +145,13 @@ public:
 			smarter::shared_ptr<Universe> universe,
 			smarter::shared_ptr<AddressSpace, BindableHandle> address_space,
 			AbiParameters abi) {
+		auto stack = UniqueKernelStack::make();
+		if(!stack)
+			return std::unexpected{stack.error()};
+
 		smarter::borrowed_ptr<Hierarchy> hierarchyPtr{hierarchy};
 		auto thread = allocate_rcu_shared<Thread>(HierarchyAllocator{std::move(hierarchy)},
-				CtorToken{}, UniqueKernelStack::make(), hierarchyPtr, std::move(universe),
+				CtorToken{}, std::move(*stack), hierarchyPtr, std::move(universe),
 				std::move(address_space), abi);
 		thread->self = thread;
 		thread->_executorContext->exceptionalWq = &thread->_pagingWorkQueue;
