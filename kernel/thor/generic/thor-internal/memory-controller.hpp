@@ -74,6 +74,7 @@ struct AccountAllocator {
 	explicit AccountAllocator(MemoryController *account)
 	: account_{account} { }
 
+	// Like Allocator::allocate().
 	void *allocate(size_t size) const {
 		if(!account_)
 			return kernelAlloc->allocate(size);
@@ -82,7 +83,25 @@ struct AccountAllocator {
 			if(auto p = account_->kernelPoolFor(getCpuData())->allocate(size); p) [[likely]]
 				return p;
 		}
-		return refillAndAllocate_(size);
+		auto p = refillAndAllocate_(size);
+		if(!p) [[unlikely]]
+			panicHeapAllocationFailed(size);
+		return p;
+	}
+
+	// Like Allocator::tryAllocate().
+	std::expected<void *, Error> tryAllocate(size_t size) const {
+		if(!account_)
+			return kernelAlloc->tryAllocate(size);
+		{
+			Allocator::Guard guard;
+			if(auto p = account_->kernelPoolFor(getCpuData())->allocate(size); p) [[likely]]
+				return p;
+		}
+		auto p = refillAndAllocate_(size);
+		if(!p)
+			return std::unexpected{Error::noMemory};
+		return p;
 	}
 
 	// The controllers' pools are in the same shards as the kernel's pools, so any pool can free.
@@ -95,7 +114,7 @@ struct AccountAllocator {
 	}
 
 private:
-	// Slow path of allocate() if the pool needs a refill.
+	// Slow path of allocate() if the pool needs a refill. Returns null on failure.
 	void *refillAndAllocate_(size_t size) const;
 
 	MemoryController *account_{nullptr};
