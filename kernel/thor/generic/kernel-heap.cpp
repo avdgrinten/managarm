@@ -118,7 +118,7 @@ frg::manual_box<KernelVirtualTree> virtualTree;
 static_assert(KernelVirtualMemory::granule == size_t{kPageSize} << kasanShift);
 
 KernelVirtualMemory::KernelVirtualMemory() {
-	// The size is chosen arbitrarily here; 2 GiB of kernel heap is sufficient for now.
+	// Eir sizes kernel virtual memory after RAM.
 	uintptr_t vmBase = memoryLayoutNote->kernelVirtual;
 	size_t desiredSize = memoryLayoutNote->kernelVirtualSize;
 
