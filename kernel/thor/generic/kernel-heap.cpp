@@ -8,6 +8,7 @@
 #include <thor-internal/kasan.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/kernel-io.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/memory-controller.hpp>
 #include <thor-internal/physical.hpp>
@@ -338,24 +339,13 @@ void HeapSlabPolicy::unmap(void *ptr, size_t length) {
 	if(account)
 		account->unchargeKernel(length);
 
-	spawnOnWorkQueue(
-		getCoreAllocator(),
-		WorkQueue::criticalQueue().lock(),
-		async::transform(
-			shootdown(
-				&KernelPageSpace::global(),
-				address,
-				length,
-				WorkQueue::criticalQueue().get()
-			),
-			[address, length, pages = std::move(pages)] mutable {
-				while(!pages.empty())
-					physicalAllocator->free(pages.pop(), kPageSize);
-				KernelVirtualMemory::global().deallocate(reinterpret_cast<void *>(address), length);
-				auto usage = kernelHeapUsage.fetch_sub(length, std::memory_order_relaxed);
-				assert(usage >= length);
-			}
-		)
+	shootdownAndDeallocate(getCoreAllocator(), ptr, length,
+		[length, pages = std::move(pages)] mutable {
+			while(!pages.empty())
+				physicalAllocator->free(pages.pop(), kPageSize);
+			auto usage = kernelHeapUsage.fetch_sub(length, std::memory_order_relaxed);
+			assert(usage >= length);
+		}
 	);
 }
 

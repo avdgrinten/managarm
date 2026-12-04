@@ -1,11 +1,9 @@
-#include <async/algorithm.hpp>
 #include <thor-internal/arch-generic/paging.hpp>
-#include <thor-internal/coroutine.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/kernel-stack.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/physical.hpp>
-#include <thor-internal/work-queue.hpp>
 
 namespace thor {
 
@@ -35,23 +33,11 @@ UniqueKernelStack::~UniqueKernelStack() {
 		pages.push(KernelPageSpace::global().unmapSingle4k(
 				address + guardedSize - kSize + offset));
 
-	spawnOnWorkQueue(
-		*kernelAlloc,
-		WorkQueue::criticalQueue().lock(),
-		async::transform(
-			shootdown(
-				&KernelPageSpace::global(),
-				address,
-				guardedSize,
-				WorkQueue::criticalQueue().get()
-			),
-			[address, guardedSize, pages = std::move(pages)] mutable {
-				while(!pages.empty())
-					physicalAllocator->free(pages.pop(), kPageSize);
-				KernelVirtualMemory::global().deallocate(
-						reinterpret_cast<void *>(address), guardedSize);
-			}
-		)
+	shootdownAndDeallocate(*kernelAlloc, reinterpret_cast<void *>(address), guardedSize,
+		[pages = std::move(pages)] mutable {
+			while(!pages.empty())
+				physicalAllocator->free(pages.pop(), kPageSize);
+		}
 	);
 }
 
