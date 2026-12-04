@@ -755,7 +755,9 @@ private:
 
 	// Kept alive by the HierarchyAllocator that allocated this AllocatedMemory.
 	smarter::borrowed_ptr<Hierarchy> _hierarchy;
-	frg::vector<PhysicalAddr, AccountAllocator> _physicalChunks;
+	// Maps chunk indices to the physical addresses of chunks that are already allocated.
+	frg::rcu_radixtree<PhysicalAddr, AccountAllocator, RcuPolicy> _physicalChunks;
+	size_t _length;
 	int _addressBits;
 	size_t _chunkSize, _chunkAlign;
 };
