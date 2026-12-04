@@ -91,12 +91,14 @@ void *uacpi_kernel_map(uacpi_phys_addr physical, uacpi_size length) {
 	if (!caching)
 		return nullptr;
 
-	auto ptr = KernelVirtualMemory::global().allocate(msize);
+	auto ptr = KernelVirtualMemory::global().tryAllocate(msize);
+	if (!ptr)
+		return nullptr;
 	for (size_t pg = 0; pg < vsize; pg += kPageSize)
 		KernelPageSpace::global().mapSingle4k(
-		    (VirtualAddr)ptr + pg, paddr + pg, page_access::write, *caching
+		    (VirtualAddr)*ptr + pg, paddr + pg, page_access::write, *caching
 		);
-	return reinterpret_cast<char *>(ptr) + (physical & (kPageSize - 1));
+	return reinterpret_cast<char *>(*ptr) + (physical & (kPageSize - 1));
 }
 
 void uacpi_kernel_unmap(void *ptr, uacpi_size length) {
