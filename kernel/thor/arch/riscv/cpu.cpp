@@ -31,7 +31,7 @@ bool iseqCopyWeak(void *dst, const void *src, size_t size) {
 	return true;
 }
 
-UserContext::UserContext() : kernelStack(UniqueKernelStack::make()) {}
+UserContext::UserContext(UniqueKernelStack stack) : kernelStack(std::move(stack)) {}
 
 void UserContext::migrate(CpuData *) {
 	assert(!intsAreEnabled());

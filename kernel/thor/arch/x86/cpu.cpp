@@ -305,8 +305,8 @@ void UserContext::deactivate() {
 	activateTss(&cpuDescriptorTables.get().tss);
 }
 
-UserContext::UserContext()
-: kernelStack{UniqueKernelStack::make()} {
+UserContext::UserContext(UniqueKernelStack stack)
+: kernelStack{std::move(stack)} {
 	memset(&tss, 0, sizeof(common::x86::Tss64));
 	common::x86::initializeTss64(&tss);
 	tss.rsp0 = (Word)kernelStack.basePtr();
