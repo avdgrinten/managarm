@@ -9,18 +9,17 @@
 
 namespace thor {
 
-// Shoots down a range of the kernel page space and returns it to KernelVirtualMemory afterwards.
-// The range must be unmapped already. fn is invoked after the shootdown completes.
+// Shoots down a range of the kernel page space and invokes fn afterwards.
+// The range must be unmapped already.
 template<typename A, typename F>
-void shootdownAndDeallocate(A allocator, void *pointer, size_t size, F fn) {
+void afterKernelShootdown(A allocator, VirtualAddr address, size_t size, F fn) {
 	// Before the work queues exist, only the boot CPU runs; hence, no other TLB caches the range.
 	if(!getCpuData()->criticalWorkQueue) {
 		// The boot CPU creates its work queues before it starts the other CPUs.
 		assert(!getCpuData()->cpuIndex);
 		for(size_t offset = 0; offset < size; offset += kPageSize)
-			invalidatePage(globalBindingId, reinterpret_cast<const char *>(pointer) + offset);
+			invalidatePage(globalBindingId, reinterpret_cast<const void *>(address + offset));
 		fn();
-		KernelVirtualMemory::global().deallocate(pointer, size);
 		return;
 	}
 
@@ -30,15 +29,24 @@ void shootdownAndDeallocate(A allocator, void *pointer, size_t size, F fn) {
 		async::transform(
 			shootdown(
 				&KernelPageSpace::global(),
-				reinterpret_cast<VirtualAddr>(pointer),
+				address,
 				size,
 				WorkQueue::criticalQueue().get()
 			),
-			[pointer, size, fn = std::move(fn)] mutable {
-				fn();
-				KernelVirtualMemory::global().deallocate(pointer, size);
-			}
+			std::move(fn)
 		)
+	);
+}
+
+// Shoots down a range of the kernel page space and returns it to KernelVirtualMemory afterwards.
+// The range must be unmapped already. fn is invoked after the shootdown completes.
+template<typename A, typename F>
+void shootdownAndDeallocate(A allocator, void *pointer, size_t size, F fn) {
+	afterKernelShootdown(std::move(allocator), reinterpret_cast<VirtualAddr>(pointer), size,
+		[pointer, size, fn = std::move(fn)] mutable {
+			fn();
+			KernelVirtualMemory::global().deallocate(pointer, size);
+		}
 	);
 }
 
