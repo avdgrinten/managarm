@@ -10,6 +10,7 @@
 #include <thor-internal/universe.hpp>
 #include <thor-internal/coroutine.hpp>
 #include <thor-internal/fiber.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/kernlet.hpp>
 #include <thor-internal/physical.hpp>
 #include <thor-internal/stream.hpp>
@@ -85,6 +86,21 @@ BoundKernlet::BoundKernlet(CtorToken, smarter::shared_ptr<KernletObject> object)
 	_instance = reinterpret_cast<char *>(kernelAlloc->allocate(_object->instanceSize()));
 }
 
+BoundKernlet::~BoundKernlet() {
+	for(auto &binding : _memoryViewBindings) {
+		for(size_t off = 0; off < binding.size; off += kPageSize)
+			KernelPageSpace::global().unmapSingle4k(
+					reinterpret_cast<VirtualAddr>(binding.window) + off);
+		shootdownAndDeallocate(*kernelAlloc, binding.window, windowSize,
+			[memory = std::move(binding.memory), size = binding.size] {
+				// The pages are still accessible until shootdown completes, so only unlock them now.
+				memory->unlockRange(0, size);
+			}
+		);
+	}
+	kernelAlloc->free(_instance);
+}
+
 void BoundKernlet::setupOffsetBinding(size_t index, uint32_t offset) {
 	assert(index < _object->numberOfBindParameters());
 	const auto &defn = _object->defnOfBindParameter(index);
@@ -94,8 +110,10 @@ void BoundKernlet::setupOffsetBinding(size_t index, uint32_t offset) {
 	memcpy(_instance + defn.offset, &offset, sizeof(uint32_t));
 }
 
-void BoundKernlet::setupMemoryViewBinding(size_t index, void *p) {
+void BoundKernlet::setupMemoryViewBinding(size_t index, smarter::shared_ptr<MemoryView> memory,
+		size_t size, void *p) {
 	assert(index < _object->numberOfBindParameters());
+	_memoryViewBindings.push_back(MemoryViewBinding{std::move(memory), size, p});
 	const auto &defn = _object->defnOfBindParameter(index);
 	if(logBinding)
 		infoLogger() << "thor: Binding memory view " << p

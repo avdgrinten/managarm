@@ -4672,7 +4672,7 @@ HelError helBindKernlet(HelHandle handle, const HelKernletData *data, size_t num
 			auto memory = std::move(*memoryOutcome);
 
 			auto memorySize = memory->getLength();
-			if (memorySize > 0x10000)
+			if (memorySize > BoundKernlet::windowSize)
 				return kHelErrIllegalArgs;
 
 			if(auto e = memory->lockRange(0, memorySize); e != Error::success)
@@ -4686,7 +4686,8 @@ HelError helBindKernlet(HelHandle handle, const HelKernletData *data, size_t num
 				return translateError(touchOutcome.error());
 			}
 
-			auto window = reinterpret_cast<char *>(KernelVirtualMemory::global().allocate(0x10000));
+			auto window = reinterpret_cast<char *>(
+					KernelVirtualMemory::global().allocate(BoundKernlet::windowSize));
 
 			for(size_t off = 0; off < memorySize; off += kPageSize) {
 				auto range = memory->peekRange(off, fetchNone);
@@ -4698,7 +4699,7 @@ HelError helBindKernlet(HelHandle handle, const HelKernletData *data, size_t num
 						range.physical, pageFlags, range.cachingMode);
 			}
 
-			bound->setupMemoryViewBinding(i, window);
+			bound->setupMemoryViewBinding(i, std::move(memory), memorySize, window);
 		}else{
 			assert(defn.type == KernletParameterType::bitsetEvent);
 

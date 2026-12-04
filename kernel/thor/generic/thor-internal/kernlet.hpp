@@ -3,6 +3,7 @@
 #include <frg/vector.hpp>
 #include <frg/variant.hpp>
 #include <thor-internal/event.hpp>
+#include <thor-internal/memory-view.hpp>
 #include <thor-internal/rcu-base.hpp>
 
 namespace thor {
@@ -54,7 +55,12 @@ public:
 	static std::expected<smarter::shared_ptr<BoundKernlet>, Error> create(
 			smarter::shared_ptr<KernletObject> object);
 
+	// Size of the kernel virtual memory window of a bound memory view.
+	static constexpr size_t windowSize = 0x10000;
+
 	BoundKernlet(CtorToken, smarter::shared_ptr<KernletObject> object);
+
+	~BoundKernlet();
 
 	KernletObject *object() {
 		return _object.get();
@@ -65,14 +71,24 @@ public:
 	}
 
 	void setupOffsetBinding(size_t index, uint32_t offset);
-	void setupMemoryViewBinding(size_t index, void *p);
+	// Takes ownership of the window (of windowSize bytes) that maps the first size bytes of
+	// the memory view. The range must be locked; it is unlocked when the BoundKernlet is destructed.
+	void setupMemoryViewBinding(size_t index, smarter::shared_ptr<MemoryView> memory,
+			size_t size, void *p);
 	void setupBitsetEventBinding(size_t index, smarter::shared_ptr<BitsetEvent> event);
 
 	int invokeIrqAutomation();
 
 private:
+	struct MemoryViewBinding {
+		smarter::shared_ptr<MemoryView> memory;
+		size_t size;
+		void *window;
+	};
+
 	smarter::shared_ptr<KernletObject> _object;
 	char *_instance;
+	frg::vector<MemoryViewBinding, KernelAlloc> _memoryViewBindings{*kernelAlloc};
 };
 
 void initializeKernletCtl();
