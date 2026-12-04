@@ -13,6 +13,17 @@ namespace thor {
 // The range must be unmapped already. fn is invoked after the shootdown completes.
 template<typename A, typename F>
 void shootdownAndDeallocate(A allocator, void *pointer, size_t size, F fn) {
+	// Before the work queues exist, only the boot CPU runs; hence, no other TLB caches the range.
+	if(!getCpuData()->criticalWorkQueue) {
+		// The boot CPU creates its work queues before it starts the other CPUs.
+		assert(!getCpuData()->cpuIndex);
+		for(size_t offset = 0; offset < size; offset += kPageSize)
+			invalidatePage(globalBindingId, reinterpret_cast<const char *>(pointer) + offset);
+		fn();
+		KernelVirtualMemory::global().deallocate(pointer, size);
+		return;
+	}
+
 	spawnOnWorkQueue(
 		std::move(allocator),
 		WorkQueue::criticalQueue().lock(),
