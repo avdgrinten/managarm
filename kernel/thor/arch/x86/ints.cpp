@@ -2,6 +2,7 @@
 #include <thor-internal/cpu-data.hpp>
 #include <thor-internal/int-call.hpp>
 #include <thor-internal/ipl.hpp>
+#include <thor-internal/kasan.hpp>
 #include <thor-internal/kcov.hpp>
 #include <thor-internal/metrics.hpp>
 #include <thor-internal/profile.hpp>
@@ -230,6 +231,9 @@ extern "C" void onPlatformFault(FaultImageAccessor image, int number) {
 				<< "Error code: 0x" << frg::hex_fmt(*image.code())
 				<< ", SS: 0x" << frg::hex_fmt(*image.ss())
 				<< ", RSP: " << (void *)*image.sp() << frg::endlog;
+	// Faults on KASAN shadow are bugs in any context, so report them before context-dependent checks.
+	if(number == 14 && cs == kSelKernelCode)
+		reportKasanShadowFault(pfAddress, reinterpret_cast<void *>(*image.ip()));
 	if(!(*image.rflags() & 0x200))
 		panicLogger() << "Fault #" << number
 				<< ", with IF=0, cs: 0x" << frg::hex_fmt(cs)
