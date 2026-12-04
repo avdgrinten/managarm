@@ -91,7 +91,7 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+		auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 

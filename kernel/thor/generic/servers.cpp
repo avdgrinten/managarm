@@ -21,6 +21,9 @@ namespace thor {
 
 static bool debugLaunch = true;
 
+// Tails of svrctl requests carry file names and server descriptions.
+constexpr size_t maxSvrctlTailSize = kPageSize;
+
 frg::manual_box<smarter::shared_ptr<Stream, LanePolicy>> mbusClient;
 static frg::manual_box<smarter::shared_ptr<Stream, LanePolicy>> futureMbusServer;
 
@@ -542,13 +545,13 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(lane);
+		auto [reqError, reqBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 
 		auto preamble = bragi::read_preamble(reqBuffer);
 		if(preamble.id() == bragi::message_id<managarm::svrctl::FileUploadRequest>) {
-			auto [tailError, tailBuffer] = co_await recvBuffer(lane);
+			auto [tailError, tailBuffer] = co_await recvBuffer(lane, maxSvrctlTailSize);
 			if(tailError != Error::success)
 				co_return tailError;
 
@@ -560,7 +563,8 @@ private:
 			resp.set_error(managarm::svrctl::Errors::SUCCESS);
 
 			if(req->with_data()) {
-				auto [dataError, dataBuffer] = co_await recvBuffer(lane);
+				// TODO: Uploads are not bounded; pass the file as a memory object instead.
+				auto [dataError, dataBuffer] = co_await recvBuffer(lane, SIZE_MAX);
 				if(dataError != Error::success)
 					co_return dataError;
 
@@ -585,7 +589,7 @@ private:
 			if(respError != Error::success)
 				co_return respError;
 		}else if(preamble.id() == bragi::message_id<managarm::svrctl::RunServerRequest>) {
-			auto [tailError, tailBuffer] = co_await recvBuffer(lane);
+			auto [tailError, tailBuffer] = co_await recvBuffer(lane, maxSvrctlTailSize);
 			if(tailError != Error::success)
 				co_return tailError;
 

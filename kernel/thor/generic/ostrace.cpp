@@ -141,7 +141,7 @@ private:
 			co_return Error::protocolViolation;
 		}
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(lane);
+		auto [reqError, reqBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(reqError != Error::success) {
 			assert(isRemoteIpcError(reqError));
 			co_return Error::protocolViolation;
@@ -184,7 +184,7 @@ private:
 				co_return Error::protocolViolation;
 			auto &req = maybeReq.value();
 
-			auto [dataError, dataBuffer] = co_await recvBuffer(lane);
+			auto [dataError, dataBuffer] = co_await recvBuffer(lane, maxPageSize);
 			if(dataError != Error::success) {
 				assert(isRemoteIpcError(dataError));
 				co_return Error::protocolViolation;
@@ -193,8 +193,6 @@ private:
 			managarm::ostrace::Response<KernelAlloc> resp(*kernelAlloc);
 			if (!wantOsTrace) {
 				resp.set_error(managarm::ostrace::Error::OSTRACE_GLOBALLY_DISABLED);
-			}else if(dataBuffer.size() > maxPageSize) {
-				resp.set_error(managarm::ostrace::Error::ILLEGAL_REQUEST);
 			}else{
 				commitFrame(source, req.writer(), req.first_event(), req.num_events(),
 						{reinterpret_cast<char *>(dataBuffer.data()), dataBuffer.size()});

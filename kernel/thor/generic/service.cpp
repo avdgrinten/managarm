@@ -31,6 +31,9 @@ coroutine<bool> createMfsFile(frg::string_view path, const void *buffer, size_t 
 
 static MfsRegular *urandomNode = nullptr;
 
+// Tails of POSIX requests carry paths of up to PATH_MAX bytes, plus the tail's framing.
+constexpr size_t maxPosixTailSize = 2 * kPageSize;
+
 coroutine<void> runService(
 	managarm::svrctl::Description<KernelAlloc> desc,
 	smarter::shared_ptr<Stream, LanePolicy> controlLane,
@@ -66,7 +69,7 @@ namespace stdio {
 				infoLogger() << "thor: Could not accept stdio lane" << frg::endlog;
 				co_return;
 			}
-			auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+			auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 			if(reqError != Error::success) {
 				infoLogger() << "thor: Could not receive stdio request" << frg::endlog;
 				co_return;
@@ -85,7 +88,8 @@ namespace stdio {
 							<< frg::endlog;
 					co_return;
 				}
-				auto [dataError, dataBuffer] = co_await recvBuffer(conversation);
+				// TODO: Bound this once clients split large writes; mlibc treats failed writes as fatal.
+				auto [dataError, dataBuffer] = co_await recvBuffer(conversation, SIZE_MAX);
 				if(dataError != Error::success) {
 					infoLogger() << "thor: Could not receive stdio data" << frg::endlog;
 					co_return;
@@ -182,7 +186,7 @@ namespace initrd {
 				infoLogger() << "thor: Could not accept regular lane" << frg::endlog;
 				co_return;
 			}
-			auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+			auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 			if(reqError != Error::success) {
 				infoLogger() << "thor: Could not receive regular request" << frg::endlog;
 				co_return;
@@ -296,7 +300,7 @@ namespace initrd {
 				infoLogger() << "thor: Could not accept directory lane" << frg::endlog;
 				co_return;
 			}
-			auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+			auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 			if(reqError != Error::success) {
 				infoLogger() << "thor: Could not receive directory request" << frg::endlog;
 				co_return;
@@ -389,7 +393,7 @@ namespace urandom {
 				infoLogger() << "thor: Could not accept urandom lane" << frg::endlog;
 				co_return;
 			}
-			auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+			auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 			if(reqError != Error::success) {
 				infoLogger() << "thor: Could not receive urandom request" << frg::endlog;
 				co_return;
@@ -587,7 +591,7 @@ namespace posix {
 				infoLogger() << "thor: Could not accept POSIX lane" << frg::endlog;
 				co_return;
 			}
-			auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+			auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 			if(reqError != Error::success) {
 				infoLogger() << "thor: Could not receive POSIX request" << frg::endlog;
 				co_return;
@@ -668,7 +672,7 @@ namespace posix {
 				// TODO: improve error handling here.
 				assert(respError == Error::success);
 			}else if(preamble.id() == bragi::message_id<managarm::posix::OpenAtRequest>) {
-				auto [tailError, tailBuffer] = co_await recvBuffer(conversation);
+				auto [tailError, tailBuffer] = co_await recvBuffer(conversation, maxPosixTailSize);
 				if(tailError != Error::success) {
 					infoLogger() << "thor: Could not receive POSIX tail" << frg::endlog;
 					co_return;
@@ -781,7 +785,7 @@ namespace posix {
 					assert(respError == Error::success);
 				}
 			}else if(preamble.id() == bragi::message_id<managarm::posix::FstatAtRequest>) {
-				auto [tailError, tailBuffer] = co_await recvBuffer(conversation);
+				auto [tailError, tailBuffer] = co_await recvBuffer(conversation, maxPosixTailSize);
 				if(tailError != Error::success) {
 					infoLogger() << "thor: Could not receive POSIX tail" << frg::endlog;
 					co_return;
@@ -1003,7 +1007,7 @@ namespace posix {
 					co_return;
 				}
 			}else if(preamble.id() == bragi::message_id<managarm::posix::EpollCallRequest>) {
-				auto [tailError, tailBuffer] = co_await recvBuffer(conversation);
+				auto [tailError, tailBuffer] = co_await recvBuffer(conversation, maxPosixTailSize);
 				if(tailError != Error::success) {
 					infoLogger() << "thor: Could not receive POSIX tail" << frg::endlog;
 					co_return;

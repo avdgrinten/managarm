@@ -337,12 +337,17 @@ inline coroutine<Error> sendBuffer(smarter::shared_ptr<Stream, LanePolicy> lane,
 	co_return node.error();
 }
 
-inline coroutine<frg::tuple<Error, frg::unique_memory<KernelAlloc>>> recvBuffer(smarter::shared_ptr<Stream, LanePolicy> lane) {
+// Upper bound on the bragi heads of all protocols that thor serves.
+inline constexpr size_t maxBragiHeadSize = 128;
+
+// Fails with Error::bufferTooSmall if the peer sends more than maxLength bytes.
+inline coroutine<frg::tuple<Error, frg::unique_memory<KernelAlloc>>> recvBuffer(smarter::shared_ptr<Stream, LanePolicy> lane,
+		size_t maxLength) {
 	StreamPacket packet;
 	StreamNode node;
 	packet.setup(1);
 	node.setup(kTagRecvKernelBuffer, &packet);
-	node._maxLength = SIZE_MAX;
+	node._maxLength = maxLength;
 
 	StreamList list;
 	list.push_back(&node);

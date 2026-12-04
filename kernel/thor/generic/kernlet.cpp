@@ -405,11 +405,12 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [headError, headBuffer] = co_await recvBuffer(lane);
+		auto [headError, headBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(headError != Error::success)
 			co_return headError;
 
-		auto [tailError, tailBuffer] = co_await recvBuffer(lane);
+		// The tail only holds the list of bind parameter types.
+		auto [tailError, tailBuffer] = co_await recvBuffer(lane, kPageSize);
 		if(tailError != Error::success)
 			co_return tailError;
 
@@ -442,7 +443,8 @@ private:
 				}
 			}
 
-			auto [elfError, elfBuffer] = co_await recvBuffer(lane);
+			// TODO: Uploads are not bounded; pass the ELF as a memory object instead.
+			auto [elfError, elfBuffer] = co_await recvBuffer(lane, SIZE_MAX);
 			if(elfError != Error::success)
 				co_return elfError;
 			auto kernlet = processElfDso(reinterpret_cast<char *>(elfBuffer.data()), bind_types);
