@@ -509,7 +509,7 @@ doTraverseLinks(std::shared_ptr<void> object, std::deque<std::string> components
 }
 
 template <FileSystem T>
-async::result<protocols::fs::OpenResult>
+async::result<std::expected<protocols::fs::OpenResult, protocols::fs::Error>>
 doOpen(std::shared_ptr<void> object, bool write, bool read, bool append) {
 	using File = typename T::File;
 	using Inode = typename T::Inode;

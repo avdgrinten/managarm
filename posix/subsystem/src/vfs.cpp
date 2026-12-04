@@ -1,12 +1,15 @@
 
 #include <atomic>
+#include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <coroutine>
 #include <future>
 #include <bragi/helpers-std.hpp>
+#include <core/logging.hpp>
 #include <helix/passthrough-fd.hpp>
 
 #include "common.hpp"
@@ -165,17 +168,21 @@ async::result<void> populateRootView() {
 			if(item.second.empty() && resp.path() == "dev")
 				continue;
 
-			if(resp.file_type() == managarm::fs::FileType::DIRECTORY) {
-				// TODO: Check for errors from mkdir().
-				auto link = std::get<smarter::shared_ptr<FsLink, LinkRc>>(
-				    co_await item.first->getTarget()->mkdir(item.first.get(), nullptr, resp.path(), 0755)
-				);
-				stack.push_back({link, item.second + "/" + resp.path()});
-			}else{
-				assert(resp.file_type() == managarm::fs::FileType::REGULAR);
+			auto path = item.second + "/" + resp.path();
+			struct stat st;
+			if(stat(path.c_str(), &st))
+				logPanic("posix: Failed to stat initrd entry {}: {}", path, strerror(errno));
+			auto mode = st.st_mode & 07777;
 
-				auto file_path = "/" + item.second + "/" + resp.path();
-				auto node = tmp_fs::createMemoryNode(std::move(file_path));
+			if(S_ISDIR(st.st_mode)) {
+				auto link = tmp_fs::createDirectory(item.first.get(), resp.path(),
+						mode, st.st_uid, st.st_gid);
+				assert(link);
+				stack.push_back({std::move(*link), std::move(path)});
+			}else{
+				assert(S_ISREG(st.st_mode));
+
+				auto node = tmp_fs::createInheritedNode(std::move(path), mode, st.st_uid, st.st_gid);
 				auto result = co_await item.first->getTarget()->link(item.first.get(), resp.path(), node);
 				assert(result);
 			}
@@ -486,8 +493,11 @@ async::result<frg::expected<protocols::fs::Error, void>> PathResolver::resolve(R
 			if(flags & resolveOpenCreate)
 				co_return protocols::fs::Error::isDirectory;
 			if((flags & resolveCreatesNonDirectory) && !_components.empty()) {
-				auto childResult = co_await _currentPath.second->getTarget()->getLink(_currentPath.second.get(), _components.front());
-				if(childResult && childResult.value())
+				auto parent = _currentPath.second->getTarget();
+				auto childResult = co_await parent->getLink(_currentPath.second.get(), _components.front());
+				if(!childResult)
+					co_return childResult.error() | protocols::fs::toFsProtoError;
+				if(childResult.value())
 					co_return protocols::fs::Error::alreadyExists;
 				co_return protocols::fs::Error::fileNotFound;
 			}

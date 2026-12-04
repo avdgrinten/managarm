@@ -117,7 +117,8 @@ DEFINE_TEST(symlink_trailing_slash, ([] {
 	}};
 
 	create_file(file);
-	assert(mkdir(subdir.c_str(), 0755) == 0);
+	int ret = mkdir(subdir.c_str(), 0755);
+	assert(ret == 0);
 
 	errno = 0;
 	assert(symlink("target", (missing + "/").c_str()) == -1);

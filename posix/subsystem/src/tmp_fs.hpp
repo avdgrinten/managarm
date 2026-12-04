@@ -4,7 +4,10 @@
 
 namespace tmp_fs {
 
-smarter::shared_ptr<FsNode> createMemoryNode(std::string path);
+smarter::shared_ptr<FsNode> createInheritedNode(std::string path, mode_t mode, uid_t uid, gid_t gid);
+
+std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error>
+createDirectory(FsLink *parent, std::string name, mode_t mode, uid_t uid, gid_t gid);
 
 std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error> createRoot(Process *p, std::string options);
 smarter::shared_ptr<FsLink, LinkRc> createDevTmpFsRoot();

@@ -1738,10 +1738,10 @@ struct HandleNodeRequest {
 			HEL_CHECK(send_link.error());
 			logBragiSerializedReply(ser);
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_CHMOD) {
-			co_await node_ops->chmod(node, req.mode());
+			auto result = co_await node_ops->chmod(node, req.mode());
 
 			managarm::fs::SvrResponse resp;
-			resp.set_error(managarm::fs::Errors::SUCCESS);
+			resp.set_error(result | toFsError);
 
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(
@@ -1802,8 +1802,7 @@ struct HandleNodeRequest {
 		auto result = co_await node_ops->getLink(node, req.path());
 		if(!result) {
 			managarm::fs::SvrResponse resp;
-			assert(result.error() == protocols::fs::Error::notDirectory);
-			resp.set_error(managarm::fs::Errors::NOT_DIRECTORY);
+			resp.set_error(result.error() | toFsError);
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(
 				conversation,
@@ -1877,13 +1876,9 @@ struct HandleNodeRequest {
 
 		if (!result) {
 			managarm::fs::NodeTraverseLinksResponse resp;
-			if (result.error().error == protocols::fs::Error::notDirectory) {
-				resp.set_error(managarm::fs::Errors::NOT_DIRECTORY);
-			} else {
-				assert(result.error().error == protocols::fs::Error::fileNotFound);
-				resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+			resp.set_error(result.error().error | toFsError);
+			if (result.error().error == protocols::fs::Error::fileNotFound)
 				resp.set_serial(result.error().serial);
-			}
 
 			auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
 				conversation,
@@ -2137,24 +2132,31 @@ struct HandleNodeRequest {
 			const NodeOperations *node_ops) {
 		id = preamble.id();
 		logBragiRequest(req);
-
-
 		auto result = co_await node_ops->open(node, req.write(), req.read(), req.append());
 
-		managarm::fs::SvrResponse resp;
-		resp.set_error(managarm::fs::Errors::SUCCESS);
+		managarm::fs::NodeOpenResponse resp;
+		resp.set_error(result ? managarm::fs::Errors::SUCCESS : result.error() | toFsError);
 
-		auto ser = resp.SerializeAsString();
+		if(!result) {
+			auto [send_resp] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+			);
+			HEL_CHECK(send_resp.error());
+			logBragiReply(resp);
+			co_return {};
+		}
+
 		auto [send_resp, push_file, push_pt] = co_await helix_ng::exchangeMsgs(
 			conversation,
-			helix_ng::sendBuffer(ser.data(), ser.size()),
-			helix_ng::pushDescriptor(std::get<0>(result), kHelRightInvoke | kHelRightManage),
-			helix_ng::pushDescriptor(std::get<1>(result), kHelRightInvoke | kHelRightManage)
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
+			helix_ng::pushDescriptor(result->first, kHelRightInvoke | kHelRightManage),
+			helix_ng::pushDescriptor(result->second, kHelRightInvoke | kHelRightManage)
 		);
 		HEL_CHECK(send_resp.error());
 		HEL_CHECK(push_file.error());
 		HEL_CHECK(push_pt.error());
-		logBragiSerializedReply(ser);
+		logBragiReply(resp);
 		co_return {};
 	}
 
