@@ -7,6 +7,7 @@
 #include <thor-internal/cpu-data.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/fiber.hpp>
+#include <thor-internal/kernel-virtual.hpp>
 #include <thor-internal/physical.hpp>
 #include <thor-internal/thread.hpp>
 #include <thor-internal/timer.hpp>
@@ -816,11 +817,15 @@ PhysicalWindow::PhysicalWindow(PhysicalAddr physical, size_t size, CachingMode c
 }
 
 PhysicalWindow::~PhysicalWindow() {
+	if(!window_)
+		return;
 	auto windowBase = reinterpret_cast<uintptr_t>(window_) & ~(kPageSize - 1);
 
 	for(size_t i = 0; i < pages_; i++) {
 		KernelPageSpace::global().unmapSingle4k(VirtualAddr(windowBase) + i * kPageSize);
 	}
+	shootdownAndDeallocate(*kernelAlloc, reinterpret_cast<void *>(windowBase),
+			pages_ * kPageSize, [] { });
 }
 
 } // namespace thor
