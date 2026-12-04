@@ -134,6 +134,22 @@ void *KernelVirtualMemory::allocate(size_t size) {
 }
 
 void *KernelVirtualMemory::allocate(size_t size, size_t align) {
+	auto outcome = tryAllocate(size, align);
+	if(!outcome) {
+		infoLogger() << "thor: Failed to allocate 0x" << frg::hex_fmt(size)
+				<< " bytes of kernel virtual memory with alignment 0x" << frg::hex_fmt(align)
+				<< frg::endlog;
+		infoLogger() << "thor:"
+				" Physical usage: " << (physicalAllocator->numUsedPages() * 4) << " KiB,"
+				" kernel VM: " << (kernelVirtualUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
+				" kernel RSS: " << (kernelHeapUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
+				<< frg::endlog;
+		panicLogger() << "thor: Out of kernel virtual memory" << frg::endlog;
+	}
+	return *outcome;
+}
+
+std::expected<void *, Error> KernelVirtualMemory::tryAllocate(size_t size, size_t align) {
 	assert(std::has_single_bit(align));
 	// Round up to page size.
 	size = (size + kPageSize - 1) & ~(kPageSize - 1);
@@ -149,18 +165,9 @@ void *KernelVirtualMemory::allocate(size_t size, size_t align) {
 	auto lock = frg::guard(&mutex_);
 	void *pointer;
 	{
-		if(!virtualTree->get_root() || virtualTree->get_root()->largestOrder < order) {
-			// TODO: Before giving up, fall back to a linear search for a hole that fits without rounding.
-			infoLogger() << "thor: Failed to allocate 0x" << frg::hex_fmt(size)
-					<< " bytes of kernel virtual memory with alignment 0x" << frg::hex_fmt(align)
-					<< " (order " << order << ")" << frg::endlog;
-			infoLogger() << "thor:"
-					" Physical usage: " << (physicalAllocator->numUsedPages() * 4) << " KiB,"
-					" kernel VM: " << (kernelVirtualUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
-					" kernel RSS: " << (kernelHeapUsage.load(std::memory_order_relaxed) / 1024) << " KiB"
-					<< frg::endlog;
-			panicLogger() << "thor: Out of kernel virtual memory" << frg::endlog;
-		}
+		// TODO: Before giving up, fall back to a linear search for a hole that fits without rounding.
+		if(!virtualTree->get_root() || virtualTree->get_root()->largestOrder < order)
+			return std::unexpected{Error::noMemory};
 
 		auto current = virtualTree->get_root();
 		while(true) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <assert.h>
+#include <expected>
 #include <frg/sharded_slab.hpp>
 #include <frg/slab.hpp>
 #include <frg/spinlock.hpp>
@@ -9,6 +10,7 @@
 #include <thor-internal/arch/stack.hpp>
 #include <thor-internal/arch-generic/paging-consts.hpp>
 #include <thor-internal/cpu-data.hpp>
+#include <thor-internal/error.hpp>
 #include <thor-internal/ipl.hpp>
 
 namespace thor {
@@ -42,8 +44,13 @@ public:
 	
 	KernelVirtualMemory &operator= (const KernelVirtualMemory &other) = delete;
 
+	// Fails with Error::noMemory if no suitable range is free.
+	std::expected<void *, Error> tryAllocate(size_t length, size_t align = kPageSize);
+
+	// Like tryAllocate() but panics on failure. Only for boot-time code and code that cannot fail.
 	void *allocate(size_t length);
 	void *allocate(size_t length, size_t align);
+
 	void deallocate(void *pointer, size_t length);
 
 private:
