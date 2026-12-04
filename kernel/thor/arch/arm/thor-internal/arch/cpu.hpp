@@ -180,7 +180,7 @@ struct AbiParameters {
 struct UserContext {
 	static void deactivate();
 
-	UserContext();
+	explicit UserContext(UniqueKernelStack stack);
 
 	UserContext(const UserContext &other) = delete;
 

@@ -305,8 +305,8 @@ void UserContext::deactivate() {
 	activateTss(&cpuDescriptorTables.get().tss);
 }
 
-UserContext::UserContext()
-: kernelStack{UniqueKernelStack::make()} {
+UserContext::UserContext(UniqueKernelStack stack)
+: kernelStack{std::move(stack)} {
 	memset(&tss, 0, sizeof(common::x86::Tss64));
 	common::x86::initializeTss64(&tss);
 	tss.rsp0 = (Word)kernelStack.basePtr();
@@ -646,10 +646,10 @@ void initializeThisProcessor() {
 	setCpuState(cpuData, CpuState::booting);
 
 	// Allocate per-CPU areas.
-	cpuData->dfStack = UniqueKernelStack::make();
-	cpuData->nmiStack = UniqueKernelStack::make();
-	cpuData->detachedStack = UniqueKernelStack::make();
-	cpuData->idleStack = UniqueKernelStack::make();
+	cpuData->dfStack = UniqueKernelStack::makeInfallible();
+	cpuData->nmiStack = UniqueKernelStack::makeInfallible();
+	cpuData->detachedStack = UniqueKernelStack::makeInfallible();
+	cpuData->idleStack = UniqueKernelStack::makeInfallible();
 
 	// if fred is supported / will be enabled do not embed data into the NMI stack
 	if(!globalCpuFeatures.haveFred) {

@@ -7,17 +7,45 @@
 
 namespace thor {
 
-UniqueKernelStack UniqueKernelStack::make() {
-	size_t guardedSize = kSize + kPageSize;
+namespace {
+
+constexpr size_t guardedSize = UniqueKernelStack::kSize + kPageSize;
+
+// The lowest page of the range stays unmapped and acts as a guard page.
+void mapStackPages(void *pointer, PageMagazine &magazine) {
+	for(size_t offset = 0; offset < UniqueKernelStack::kSize; offset += kPageSize) {
+		KernelPageSpace::global().mapSingle4k(
+				reinterpret_cast<VirtualAddr>(pointer) + guardedSize
+						- UniqueKernelStack::kSize + offset,
+				magazine.pages.pop(), page_access::write, CachingMode::null);
+	}
+}
+
+} // namespace
+
+std::expected<UniqueKernelStack, Error> UniqueKernelStack::make() {
+	// Allocate the pages first: we block for them but not for kernel virtual memory.
+	PageMagazine magazine;
+	magazine.wanted = kSize / kPageSize;
+	if(auto e = magazine.refill(); !e)
+		return std::unexpected{e.error()};
+
+	auto pointer = KernelVirtualMemory::global().tryAllocate(guardedSize);
+	if(!pointer)
+		return std::unexpected{pointer.error()};
+
+	mapStackPages(*pointer, magazine);
+	return UniqueKernelStack(reinterpret_cast<char *>(*pointer) + guardedSize);
+}
+
+UniqueKernelStack UniqueKernelStack::makeInfallible() {
+	PageMagazine magazine;
+	magazine.wanted = kSize / kPageSize;
+	magazine.refillInfallible();
+
 	auto pointer = KernelVirtualMemory::global().allocate(guardedSize);
 
-	for(size_t offset = 0; offset < kSize; offset += kPageSize) {
-		PhysicalAddr physical = physicalAllocator->allocateInfallible(PhysicalKind::pinned);
-		KernelPageSpace::global().mapSingle4k(
-				reinterpret_cast<VirtualAddr>(pointer) + guardedSize - kSize + offset,
-				physical, page_access::write, CachingMode::null);
-	}
-
+	mapStackPages(pointer, magazine);
 	return UniqueKernelStack(reinterpret_cast<char *>(pointer) + guardedSize);
 }
 
@@ -25,7 +53,6 @@ UniqueKernelStack::~UniqueKernelStack() {
 	if(!_base)
 		return;
 
-	size_t guardedSize = kSize + kPageSize;
 	auto address = reinterpret_cast<uintptr_t>(_base - guardedSize);
 
 	PageChain pages;

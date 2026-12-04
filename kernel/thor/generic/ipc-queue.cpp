@@ -38,7 +38,10 @@ IpcQueue::create(unsigned int numChunks, size_t chunkSize, unsigned int numSqChu
 	if(!memoryOutcome)
 		return std::unexpected{memoryOutcome.error()};
 	ptr->_memory = std::move(*memoryOutcome);
-	ptr->_mapping = ImmediateWindow{ptr->_memory};
+	auto mappingOutcome = ImmediateWindow::create(ptr->_memory);
+	if(!mappingOutcome)
+		return std::unexpected{mappingOutcome.error()};
+	ptr->_mapping = std::move(*mappingOutcome);
 	ptr->_chunkOffsets.resize(totalChunks);
 	for(unsigned int i = 0; i < totalChunks; ++i)
 		ptr->_chunkOffsets[i] = chunksOffset + i * reservedPerChunk;

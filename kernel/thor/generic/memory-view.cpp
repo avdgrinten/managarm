@@ -1416,21 +1416,26 @@ size_t ImmediateMemory::getLength() {
 // ImmediateWindow
 // --------------------------------------------------------
 
-ImmediateWindow::ImmediateWindow(smarter::shared_ptr<ImmediateMemory> memory)
-: _memory{std::move(memory)} {
-	_size = _memory->getLength();
-	_base = KernelVirtualMemory::global().allocate(_size);
-	assert(_base);
-	for(size_t offset = 0; offset < _size; offset += kPageSize) {
-		auto physicalRange = _memory->peekRange(offset, fetchRequireMutable);
+std::expected<ImmediateWindow, Error> ImmediateWindow::create(
+		smarter::shared_ptr<ImmediateMemory> memory) {
+	ImmediateWindow window;
+	window._size = memory->getLength();
+	auto base = KernelVirtualMemory::global().tryAllocate(window._size);
+	if(!base)
+		return std::unexpected{base.error()};
+	window._base = *base;
+	for(size_t offset = 0; offset < window._size; offset += kPageSize) {
+		auto physicalRange = memory->peekRange(offset, fetchRequireMutable);
 		assert(physicalRange.isMutable);
 		KernelPageSpace::global().mapSingle4k(
-			reinterpret_cast<VirtualAddr>(_base) + offset,
+			reinterpret_cast<VirtualAddr>(window._base) + offset,
 			physicalRange.physical,
 			page_access::write,
 			CachingMode::null
 		);
 	}
+	window._memory = std::move(memory);
+	return window;
 }
 
 ImmediateWindow::~ImmediateWindow() {

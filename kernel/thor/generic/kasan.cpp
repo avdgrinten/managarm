@@ -73,6 +73,21 @@ PageChain unmapKasanShadow(void *pointer, size_t size) {
 	return pages;
 }
 
+void reportKasanShadowFault(uintptr_t address, void *ip) {
+#ifdef THOR_KASAN
+	// Only addresses of shadow (of the higher half) survive the round trip through the mapping.
+	auto pointer = kasanPointerOf(reinterpret_cast<int8_t *>(address));
+	if(!inHigherHalf(reinterpret_cast<uintptr_t>(pointer)) || kasanShadowAddress(pointer) != address)
+		return;
+	urgentLogger() << "thor: KASAN failure at IP " << ip << ", access to address " << pointer
+			<< " whose shadow is not mapped" << frg::endlog;
+	panicLogger() << "thor: Panic due to KASAN failure" << frg::endlog;
+#else
+	(void)address;
+	(void)ip;
+#endif // THOR_KASAN
+}
+
 [[gnu::no_sanitize_address]] void unpoisonKasanShadow(void *pointer, size_t size) {
 #ifdef THOR_KASAN
 	assert(!(reinterpret_cast<uintptr_t>(pointer) & (kasanScale - 1)));

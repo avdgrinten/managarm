@@ -25,6 +25,11 @@ void mapKasanShadow(void *pointer, size_t size, PageMagazine &magazine);
 // The shadow needs to be shot down before the pages are freed.
 PageChain unmapKasanShadow(void *pointer, size_t size);
 
+// Reports a KASAN failure (and panics) if the address of a page fault is in the KASAN shadow.
+// Faults on shadow happen if instrumented code accesses memory whose shadow is not mapped
+// (e.g., kernel virtual memory that is not allocated).
+void reportKasanShadowFault(uintptr_t address, void *ip);
+
 void unpoisonKasanShadow(void *pointer, size_t size);
 void poisonKasanShadow(void *pointer, size_t size);
 void cleanKasanShadow(void *pointer, size_t size);

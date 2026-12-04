@@ -361,10 +361,22 @@ void *HeapSlabPolicy::map(size_t length, size_t align) {
 		magazine.pages.splice(std::move(*pages));
 	}
 
+	// Slab chunks must not fail. All other extents (of large objects) fail
+	// if kernel virtual memory is exhausted.
+	using Pool = frg::sharded_slab_pool<HeapSlabPolicy>;
+	void *p;
+	if(length == Pool::chunk_size && align == Pool::chunk_boundary) {
+		p = KernelVirtualMemory::global().allocate(length, align, magazine);
+	}else{
+		// Since wanted is zero, refillHeapMagazine() does not retry but drops the pages.
+		auto outcome = KernelVirtualMemory::global().tryAllocate(length, align, magazine);
+		if(!outcome)
+			return nullptr;
+		p = *outcome;
+	}
+
 	if(account)
 		account->chargeKernel(length);
-
-	auto p = KernelVirtualMemory::global().allocate(length, align, magazine);
 
 	// TODO: The slab_pool unpoisons memory before calling this.
 	//       It would be better not to unpoison in the kernel's VMM code.
@@ -413,13 +425,22 @@ bool refillHeapMagazine() {
 		panicLogger() << "thor: Kernel heap allocation failed outside of ExecutorContext" << frg::endlog;
 	auto &magazine = ctx->heapMagazine;
 
-	// The pool failed without calling map() (e.g., due to an overflowing size).
-	if(!magazine.wanted)
+	// The pool failed without wanting pages: the size overflows or kernel virtual memory
+	// is exhausted. Do not hold on to the pages that the allocation would have used.
+	if(!magazine.wanted) {
+		while(!magazine.pages.empty())
+			physicalAllocator->free(magazine.pages.pop(), kPageSize);
 		return false;
+	}
 
 	if(auto refilled = magazine.refill(); !refilled)
 		panicLogger() << "thor: Out of memory for the kernel heap" << frg::endlog;
 	return true;
+}
+
+void panicHeapAllocationFailed(size_t size) {
+	panicLogger() << "thor: Kernel heap allocation of " << size << " bytes failed" << frg::endlog;
+	__builtin_trap();
 }
 
 void *Allocator::refillAndAllocate_(size_t size) const {

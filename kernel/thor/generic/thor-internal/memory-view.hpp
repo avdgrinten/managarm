@@ -646,9 +646,12 @@ struct ImmediateWindow {
 		swap(x._size, y._size);
 	}
 
-	ImmediateWindow() : _base{nullptr}, _size{0} { }
+	// Maps the entire memory into the kernel.
+	// Fails with Error::noMemory if kernel virtual memory is exhausted.
+	static std::expected<ImmediateWindow, Error> create(
+			smarter::shared_ptr<ImmediateMemory> memory);
 
-	ImmediateWindow(smarter::shared_ptr<ImmediateMemory> memory);
+	ImmediateWindow() : _base{nullptr}, _size{0} { }
 
 	ImmediateWindow(const ImmediateWindow &) = delete;
 

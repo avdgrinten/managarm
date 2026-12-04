@@ -147,7 +147,15 @@ CoreAllocator &getCoreAllocator();
 // Returns false if the pool failed without wanting pages, i.e., if retrying is pointless.
 bool refillHeapMagazine();
 
+[[noreturn]] void panicHeapAllocationFailed(size_t size);
+
 struct Allocator {
+	// Objects up to this size are served from slab chunks; their allocation never fails.
+	// Larger objects get their own kernel virtual memory, which can be exhausted.
+	// Code that allocates them should use tryAllocate().
+	static constexpr size_t maxInfallibleSize
+			= frg::slab_policy_traits<HeapSlabPolicy>::max_bucket_size;
+
 	struct Guard : IplGuard<ipl::noSchedule> {
 		Guard() {
 			auto cpu = getCpuData();
@@ -162,6 +170,7 @@ struct Allocator {
 		}
 	};
 
+	// Panics if the allocation fails, which only happens for sizes above maxInfallibleSize.
 	void *allocate(size_t size) const {
 		{
 			Guard guard;
@@ -169,7 +178,24 @@ struct Allocator {
 			if(auto p = pool.allocate(size); p) [[likely]]
 				return p;
 		}
-		return refillAndAllocate_(size);
+		auto p = refillAndAllocate_(size);
+		if(!p) [[unlikely]]
+			panicHeapAllocationFailed(size);
+		return p;
+	}
+
+	// Fails with Error::noMemory, which only happens for sizes above maxInfallibleSize.
+	std::expected<void *, Error> tryAllocate(size_t size) const {
+		{
+			Guard guard;
+			auto &pool = heapSlabPool.get();
+			if(auto p = pool.allocate(size); p) [[likely]]
+				return p;
+		}
+		auto p = refillAndAllocate_(size);
+		if(!p)
+			return std::unexpected{Error::noMemory};
+		return p;
 	}
 
 	void deallocate(void *p, size_t size) const {
@@ -186,7 +212,7 @@ struct Allocator {
 	}
 
 private:
-	// Slow path of allocate() if the pool needs a refill.
+	// Slow path of allocate() if the pool needs a refill. Returns null on failure.
 	void *refillAndAllocate_(size_t size) const;
 };
 

@@ -4805,8 +4805,13 @@ HelError helBindKernlet(HelHandle handle, const HelKernletData *data, size_t num
 				return translateError(touchOutcome.error());
 			}
 
-			auto window = reinterpret_cast<char *>(
-					KernelVirtualMemory::global().allocate(BoundKernlet::windowSize));
+			auto windowOutcome = KernelVirtualMemory::global().tryAllocate(
+					BoundKernlet::windowSize);
+			if(!windowOutcome) {
+				memory->unlockRange(0, memorySize);
+				return translateError(windowOutcome.error());
+			}
+			auto window = reinterpret_cast<char *>(*windowOutcome);
 
 			for(size_t off = 0; off < memorySize; off += kPageSize) {
 				auto range = memory->peekRange(off, fetchNone);

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <expected>
 #include <stdint.h>
 #include <stddef.h>
 #include <utility>
+#include <thor-internal/error.hpp>
 
 namespace thor {
 
@@ -13,7 +15,11 @@ struct StackBase {
 struct UniqueKernelStack {
 	static constexpr size_t kSize = 0xF000;
 
-	static UniqueKernelStack make();
+	// Fails with Error::noMemory if physical or kernel virtual memory is exhausted.
+	static std::expected<UniqueKernelStack, Error> make();
+
+	// Like make() but panics on failure. Only for boot-time stacks and kernel fibers.
+	static UniqueKernelStack makeInfallible();
 
 	friend void swap(UniqueKernelStack &a, UniqueKernelStack &b) {
 		using std::swap;
