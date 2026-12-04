@@ -10,6 +10,8 @@ struct KernelRing {
 	size_t size;
 	smarter::shared_ptr<ImmediateMemory> producerMemory;
 	smarter::shared_ptr<ImmediateMemory> consumerMemory;
+	ImmediateWindow producerWindow;
+	ImmediateWindow consumerWindow;
 	// The kernel keeps the raise end of the event of its own side and the wait end of the other.
 	smarter::shared_ptr<SequencedEvent, TwoPeerPolicy> producerEvent;
 	smarter::shared_ptr<SequencedEvent, TwoPeerPolicy> consumerEvent;
@@ -36,10 +38,19 @@ namespace {
 		if(!consumerMemory)
 			return std::unexpected{consumerMemory.error()};
 
+		auto producerWindow = ImmediateWindow::create(*producerMemory);
+		if(!producerWindow)
+			return std::unexpected{producerWindow.error()};
+		auto consumerWindow = ImmediateWindow::create(*consumerMemory);
+		if(!consumerWindow)
+			return std::unexpected{consumerWindow.error()};
+
 		return KernelRing{
 			.size = size,
 			.producerMemory = std::move(*producerMemory),
 			.consumerMemory = std::move(*consumerMemory),
+			.producerWindow = std::move(*producerWindow),
+			.consumerWindow = std::move(*consumerWindow),
 			.producerEvent = {},
 			.consumerEvent = {},
 		};
@@ -142,8 +153,8 @@ namespace {
 // ----------------------------------------------------------------------------
 
 KernelProducer::KernelProducer(KernelRing ring)
-: producerWindow_{std::move(ring.producerMemory)},
-		consumerWindow_{std::move(ring.consumerMemory)},
+: producerWindow_{std::move(ring.producerWindow)},
+		consumerWindow_{std::move(ring.consumerWindow)},
 		core_{producerWindow_.access<protocols::shm::ProducerHeader>(0),
 			consumerWindow_.access<protocols::shm::ConsumerHeader>(0),
 			producerWindow_.bytes_data(protocols::shm::dataOffset), ring.size},
@@ -190,8 +201,8 @@ coroutine<frg::expected<Error>> KernelProducer::awaitSpace(size_t size) {
 // ----------------------------------------------------------------------------
 
 KernelConsumer::KernelConsumer(KernelRing ring)
-: producerWindow_{std::move(ring.producerMemory)},
-		consumerWindow_{std::move(ring.consumerMemory)},
+: producerWindow_{std::move(ring.producerWindow)},
+		consumerWindow_{std::move(ring.consumerWindow)},
 		core_{producerWindow_.access<protocols::shm::ProducerHeader>(0),
 			consumerWindow_.access<protocols::shm::ConsumerHeader>(0),
 			producerWindow_.bytes_data(protocols::shm::dataOffset), ring.size},

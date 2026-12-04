@@ -16,12 +16,17 @@ std::expected<smarter::shared_ptr<KcovBuffer>, Error> KcovBuffer::create(size_t 
 	if(!memoryOutcome)
 		return std::unexpected{memoryOutcome.error()};
 
+	auto windowOutcome = ImmediateWindow::create(*memoryOutcome);
+	if(!windowOutcome)
+		return std::unexpected{windowOutcome.error()};
+
 	return allocate_rcu_shared<KcovBuffer>(*kernelAlloc, CtorToken{},
-			std::move(*memoryOutcome), length / sizeof(uint64_t));
+			std::move(*memoryOutcome), std::move(*windowOutcome), length / sizeof(uint64_t));
 }
 
-KcovBuffer::KcovBuffer(CtorToken, smarter::shared_ptr<ImmediateMemory> memory, size_t numWords)
-: _memory{std::move(memory)}, _window{_memory},
+KcovBuffer::KcovBuffer(CtorToken, smarter::shared_ptr<ImmediateMemory> memory,
+		ImmediateWindow window, size_t numWords)
+: _memory{std::move(memory)}, _window{std::move(window)},
 		_area{reinterpret_cast<uint64_t *>(_window.bytes_data())},
 		_numWords{numWords} { }
 

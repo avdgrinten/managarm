@@ -33,7 +33,8 @@ public:
 	// Called by a thread when it exits.
 	static void exitCurrent(Thread *thread);
 
-	KcovBuffer(CtorToken, smarter::shared_ptr<ImmediateMemory> memory, size_t numWords);
+	KcovBuffer(CtorToken, smarter::shared_ptr<ImmediateMemory> memory,
+			ImmediateWindow window, size_t numWords);
 	KcovBuffer(const KcovBuffer &) = delete;
 
 	KcovBuffer &operator= (const KcovBuffer &) = delete;
