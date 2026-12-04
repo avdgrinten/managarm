@@ -491,8 +491,11 @@ namespace posix {
 			if(!posixStreamOutcome)
 				panicLogger() << "thor: Failed to create stream" << frg::endlog;
 			auto posixStream = std::move(*posixStreamOutcome);
-			Handle posixHandle = thread->getUniverse()->attachDescriptor(
+			auto posixHandleOutcome = thread->getUniverse()->attachDescriptor(
 					AnyDescriptor::make<DescriptorType::lane>(std::move(posixStream.get<1>()), kHelRightInvoke));
+			if(!posixHandleOutcome)
+				panicLogger() << "thor: Failed to attach POSIX lane" << frg::endlog;
+			Handle posixHandle = *posixHandleOutcome;
 
 			ThreadInfo info {
 				.thread = thread,
@@ -509,28 +512,40 @@ namespace posix {
 		}
 
 		void attachControl(smarter::shared_ptr<Thread, ActiveHandle> thread, smarter::shared_ptr<Stream, LanePolicy> lane) {
-			controlHandle = thread->getUniverse()->attachDescriptor(
+			auto handleOutcome = thread->getUniverse()->attachDescriptor(
 					AnyDescriptor::make<DescriptorType::lane>(lane, kHelRightInvoke));
+			if(!handleOutcome)
+				panicLogger() << "thor: Failed to attach control lane" << frg::endlog;
+			controlHandle = *handleOutcome;
 		}
 
 		void attachHierarchy(smarter::shared_ptr<Thread, ActiveHandle> thread,
 				smarter::shared_ptr<Hierarchy> hierarchy) {
 			this->hierarchy = hierarchy;
-			hierarchyHandle = thread->getUniverse()->attachDescriptor(
+			auto handleOutcome = thread->getUniverse()->attachDescriptor(
 				AnyDescriptor::make<DescriptorType::hierarchy>(
 					std::move(hierarchy), kHelRightDerive | kHelRightProvision
 				)
 			);
+			if(!handleOutcome)
+				panicLogger() << "thor: Failed to attach hierarchy" << frg::endlog;
+			hierarchyHandle = *handleOutcome;
 		}
 
 		void attachMbus(smarter::shared_ptr<Thread, ActiveHandle> thread) {
-			mbusHandle = thread->getUniverse()->attachDescriptor(
+			auto handleOutcome = thread->getUniverse()->attachDescriptor(
 					AnyDescriptor::make<DescriptorType::lane>(*mbusClient, kHelRightInvoke));
+			if(!handleOutcome)
+				panicLogger() << "thor: Failed to attach mbus lane" << frg::endlog;
+			mbusHandle = *handleOutcome;
 		}
 
 		coroutine<int> attachFile(smarter::shared_ptr<Thread, ActiveHandle> thread, OpenFile *file) {
-			Handle handle = thread->getUniverse()->attachDescriptor(
+			auto handleOutcome = thread->getUniverse()->attachDescriptor(
 					AnyDescriptor::make<DescriptorType::lane>(file->clientLane, kHelRightInvoke));
+			if(!handleOutcome)
+				panicLogger() << "thor: Failed to attach file lane" << frg::endlog;
+			Handle handle = *handleOutcome;
 
 			for(int fd = 0; fd < (int)openFiles.size(); ++fd) {
 				if(openFiles[fd])
@@ -1314,9 +1329,12 @@ coroutine<void> runService(managarm::svrctl::Description<KernelAlloc> desc,
 	auto process = frg::construct<posix::Process>(*kernelAlloc, desc.exec());
 	co_await process->setupAddressSpace(thread);
 	if (hasHardwareAccess) {
-		process->hardwareAccessHandle = thread->getUniverse()->attachDescriptor(
+		auto handleOutcome = thread->getUniverse()->attachDescriptor(
 			AnyDescriptor::make<DescriptorType::token>(hardwareAccessToken(), kHelRightInvoke)
 		);
+		if(!handleOutcome)
+			panicLogger() << "thor: Failed to attach hardware access token" << frg::endlog;
+		process->hardwareAccessHandle = *handleOutcome;
 	}
 	process->attachControl(thread, std::move(controlLane));
 	process->attachHierarchy(thread, std::move(hierarchy));

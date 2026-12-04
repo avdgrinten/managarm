@@ -89,20 +89,38 @@ void Universe::setLink_(Slot *slot, uint32_t next) {
 	slot->state.store((value & ~slotIndexMask) | next, std::memory_order_relaxed);
 }
 
-Handle Universe::attachDescriptor(AnyDescriptor descriptor) {
+std::expected<Handle, Error> Universe::attachDescriptor(AnyDescriptor descriptor) {
 	Handle handle;
-	attachDescriptors_({&descriptor, 1}, {&handle, 1});
+	FRG_TRY(attachDescriptors_({&descriptor, 1}, {&handle, 1}));
 	return handle;
 }
 
-void Universe::attachDescriptors_(std::span<AnyDescriptor> descriptors, std::span<Handle> handles) {
+// On failure, the caller drops the descriptors after the locks are released.
+std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor> descriptors,
+		std::span<Handle> handles) {
 	assert(descriptors.size() == handles.size());
 
 	auto irqLock = frg::guard(&irqMutex());
 	auto guard = frg::guard(&lock_);
 
+	if(!haveSlots_(descriptors.size()))
+		return std::unexpected{Error::noHandleSlots};
 	for(size_t i = 0; i < descriptors.size(); ++i)
 		handles[i] = attachLocked_(descriptors[i]);
+	return {};
+}
+
+bool Universe::haveSlots_(size_t n) {
+	auto available = (size_t{1} << slotIndexBits) - numSlots_;
+	// Only walk the free list when we are close to running out of fresh slots.
+	for(auto index = freeHead_; available < n && index != nilIndex; ) {
+		++available;
+		if(index == freeTail_)
+			break;
+		index = static_cast<uint32_t>(
+				slotAt_(index)->state.load(std::memory_order_relaxed) & slotIndexMask);
+	}
+	return available >= n;
 }
 
 Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
@@ -122,9 +140,7 @@ Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
 		}
 	}else{
 		slot = allocateSlot_();
-		// TODO: Fail with an error instead once callers can handle attach failure.
-		if(!slot)
-			panicLogger() << "thor: Universe ran out of descriptor slots" << frg::endlog;
+		assert(slot);
 		index = static_cast<uint32_t>(numSlots_ - 1);
 	}
 

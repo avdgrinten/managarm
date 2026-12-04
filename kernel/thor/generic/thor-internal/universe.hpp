@@ -661,13 +661,15 @@ public:
 
 	~Universe();
 
-	Handle attachDescriptor(AnyDescriptor descriptor);
+	// Fails with noHandleSlots if the Universe has no free slots left.
+	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
 
-	// Attaches all descriptors under a single acquisition of the lock.
+	// Attaches either all descriptors or none of them.
 	template<size_t N>
-	std::array<Handle, N> attachDescriptors(std::array<AnyDescriptor, N> descriptors) {
+	std::expected<std::array<Handle, N>, Error>
+	attachDescriptors(std::array<AnyDescriptor, N> descriptors) {
 		std::array<Handle, N> handles;
-		attachDescriptors_(descriptors, handles);
+		FRG_TRY(attachDescriptors_(descriptors, handles));
 		return handles;
 	}
 
@@ -728,8 +730,11 @@ private:
 		return &chunk[index & (chunkSize - 1)];
 	}
 
-	void attachDescriptors_(std::span<AnyDescriptor> descriptors, std::span<Handle> handles);
+	std::expected<void, Error> attachDescriptors_(std::span<AnyDescriptor> descriptors,
+			std::span<Handle> handles);
 	// Requires lock_ to be held.
+	bool haveSlots_(size_t n);
+	// Requires lock_ to be held and a free slot (see haveSlots_()).
 	Handle attachLocked_(AnyDescriptor &descriptor);
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
