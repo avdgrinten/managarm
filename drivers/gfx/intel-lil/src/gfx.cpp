@@ -5,6 +5,7 @@
 #include <frg/bitops.hpp>
 #include <lil/imports.h>
 #include <lil/intel.h>
+#include <protocols/svrctl/server.hpp>
 
 #include "debug.hpp"
 #include "gfx.hpp"
@@ -59,6 +60,12 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	std::vector<drm_core::Assignment> assignments;
 
 	apertureHandle_ = co_await _hwDevice.accessBar(2);
+
+	auto sd = protocols::svrctl::getServerData();
+	std::array<uintptr_t, 2> ports = { 0x3C4, 0x3C5 };
+	HelHandle handle;
+	HEL_CHECK(helAccessIo(sd.hardwareAccess, ports.data(), ports.size(), &handle));
+	HEL_CHECK(helEnableIo(handle));
 
 	std::println("gfx/intel-lil: attempting GPU init");
 	auto success = lil_init_gpu(&_gpu, &_hwDevice, _pchDevId);
