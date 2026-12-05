@@ -449,16 +449,26 @@ async::detached runNetconsole(uint32_t target, uint16_t port) {
 		uint16_t header[4] = {htons(port), htons(port), htons(headerSize + size), 0};
 		memcpy(buffer.data(), header, headerSize);
 
-		// Retry instead of dropping records that are logged before the link is up. Back off since
-		// each failed attempt logs a line itself.
+		// Retry instead of dropping records that are logged before the link is up, e.g. while
+		// DHCP is in progress. Configuration changes retry right away; the timeout covers failed
+		// ARP resolution and backs off since each failed attempt logs a line itself.
 		uint64_t delay = 1'000'000'000;
 		while(true) {
+			auto seq = ip4().configChanged.next_sequence() - 1;
 			auto ti = co_await ip4().targetByRemote(target);
 			if(ti && co_await ip4().sendFrame(std::move(*ti), buffer.data(), headerSize + size,
 					static_cast<uint16_t>(IpProto::udp)) == protocols::fs::Error::none)
 				break;
-			co_await helix::sleepFor(delay);
-			delay = std::min(delay * 2, uint64_t{60'000'000'000});
+			co_await async::race_and_cancel(
+				async::lambda([&](async::cancellation_token ct) -> async::result<void> {
+					co_await helix::sleepFor(delay, ct);
+				}),
+				async::lambda([&](async::cancellation_token ct) -> async::result<void> {
+					co_await ip4().configChanged.async_wait(seq, ct);
+				})
+			);
+			if(ip4().configChanged.next_sequence() - 1 == seq)
+				delay = std::min(delay * 2, uint64_t{60'000'000'000});
 		}
 	}
 }
