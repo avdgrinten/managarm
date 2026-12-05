@@ -1,3 +1,4 @@
+#include <atomic>
 #include <frg/span.hpp>
 
 #include "gdbserver.hpp"
@@ -521,12 +522,11 @@ async::result<frg::expected<ProtocolError>> GdbServer::handleRequest_() {
 
 } // anonymous namespace
 
-static bool launched = false;
+static std::atomic<bool> launched = false;
 
 void launchGdbServer(Process *process) {
-	if(launched)
+	if(launched.exchange(true))
 		return;
-	launched = true;
 	async::detach([] (Process *process) -> async::result<void> {
 		std::cout << "posix: Starting GDB server" << std::endl;
 
