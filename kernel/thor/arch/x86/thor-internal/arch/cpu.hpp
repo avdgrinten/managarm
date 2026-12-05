@@ -69,6 +69,12 @@ struct CpuDescriptorTables {
 
 extern PerCpu<CpuDescriptorTables> cpuDescriptorTables;
 
+// The GDTR limit is the offset of the last byte of the GDT.
+constexpr uint16_t kGdtLimit = sizeof(CpuDescriptorTables::gdt) - 1;
+
+// Reloads TR from the task descriptor in the GDT. Must be called with interrupts disabled.
+void reloadTaskRegister();
+
 struct Executor;
 
 struct Continuation {

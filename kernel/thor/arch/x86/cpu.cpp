@@ -30,6 +30,12 @@ namespace {
 	}
 }
 
+void reloadTaskRegister() {
+	// LTR raises #GP unless the descriptor is marked as available (i.e., not busy).
+	cpuDescriptorTables.get().gdt[kGdtIndexTask * 2 + 1] &= ~(uint32_t(1) << 9);
+	asm volatile ("ltr %w0" : : "r"(kSelTask) : "memory");
+}
+
 // --------------------------------------------------------
 // FaultImageAccessor
 // --------------------------------------------------------
@@ -669,7 +675,7 @@ void initializeThisProcessor() {
 	tss->ist3 = (uintptr_t)cpuData->nmiStack.basePtr();
 
 	common::x86::Gdtr gdtr;
-	gdtr.limit = 9 * 8;
+	gdtr.limit = kGdtLimit;
 	gdtr.pointer = cpuDescriptorTables.get().gdt;
 	asm volatile ( "lgdt (%0)" : : "r"( &gdtr ) );
 

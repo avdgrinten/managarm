@@ -702,8 +702,10 @@ namespace thor::vmx {
 				//Vm exits don't restore the gdt limit
 				common::x86::Gdtr gdtr;
 				asm volatile("sgdt %[gdt]": [gdt]"=m"(gdtr));
-				gdtr.limit = HOST_GDT_LIMIT;
-				asm volatile("lgdt %[gdt]": [gdt]"=m"(gdtr));
+				gdtr.limit = kGdtLimit;
+				asm volatile("lgdt %[gdt]" : : [gdt]"m"(gdtr));
+				// VM exits set the limit of TR to 0x67, which cuts off the I/O bitmap of the TSS.
+				reloadTaskRegister();
 
 				if(!havePreemptionTimer_ && timerDeadline)
 					setGuestDeadline(frg::null_opt);

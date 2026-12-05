@@ -43,7 +43,6 @@ namespace thor::vmx {
 	constexpr uint64_t HOST_RIP                          = 0x00006c16;
 	constexpr uint64_t RFLAG_RESERVED                    = (1 << 1);
 	constexpr uint64_t GUEST_RFLAG                       = 0x00006820;
-	constexpr uint64_t HOST_GDT_LIMIT                    = 14 * 8;
 
 	constexpr uint64_t IA32_VMX_BASIC_MSR                = 0x480;
 	constexpr uint64_t IA32_VMX_CR0_FIXED0_MSR           = 0x486;
