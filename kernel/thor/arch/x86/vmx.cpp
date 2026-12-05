@@ -95,6 +95,19 @@ namespace {
 	// The IA32_VMX_CR{0,4}_FIXED{0,1} MSRs, read once by vmxon().
 	uint64_t cr0Fixed0, cr0Fixed1, cr4Fixed0, cr4Fixed1;
 
+	constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
+	constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
+	constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
+	constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
+	constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
+	constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
+	constexpr uint64_t CR4_LA57 = UINT64_C(1) << 12;
+	constexpr uint64_t CR4_PCIDE = UINT64_C(1) << 17;
+	constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
+	constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
+	constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
+	constexpr uint32_t MSR_CSTAR = 0xC0000083;
+
 	// Bits of CR0/CR4 that VMX forces to 1 in the guest.
 	// The guest sees its own values of these bits through the read shadows.
 	uint64_t cr0Forced() {
@@ -106,30 +119,52 @@ namespace {
 		return cr4Fixed0;
 	}
 
+	// CR0 bits whose writes exit: the bits that VMX forces to 1, and CD and NW.
+	// The latter never reach the CPU since they would disable the caches of the host CPU.
+	uint64_t cr0Mask() {
+		return cr0Forced() | CR0_CD | CR0_NW;
+	}
+
 	uint64_t guestCr0(uint64_t cr0) {
-		return (cr0 | cr0Forced()) & cr0Fixed1;
+		return (cr0 | cr0Forced()) & cr0Fixed1 & ~(CR0_CD | CR0_NW);
 	}
 
 	uint64_t guestCr4(uint64_t cr4) {
 		return (cr4 | cr4Forced()) & cr4Fixed1;
 	}
 
-	constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
-	constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
-	constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
-	constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
-	constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
-	constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
-	constexpr uint64_t CR4_VMXE = UINT64_C(1) << 13;
-	constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
-	constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
-	constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
-	constexpr uint32_t MSR_CSTAR = 0xC0000083;
+	// CR4 bits that the guest changes without exits. Unlike e.g., PKE, KL, UINTR, CET or FRED,
+	// these features have no state that we would have to switch on entries and exits.
+	constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
+			| (UINT64_C(1) << 1) // PVI.
+			| (UINT64_C(1) << 2) // TSD.
+			| (UINT64_C(1) << 3) // DE.
+			| (UINT64_C(1) << 4) // PSE.
+			| CR4_PAE
+			| (UINT64_C(1) << 6) // MCE.
+			| (UINT64_C(1) << 7) // PGE.
+			| (UINT64_C(1) << 8) // PCE.
+			| (UINT64_C(1) << 9) // OSFXSR.
+			| (UINT64_C(1) << 10) // OSXMMEXCPT.
+			| (UINT64_C(1) << 11) // UMIP.
+			| CR4_LA57
+			| (UINT64_C(1) << 16) // FSGSBASE.
+			| CR4_PCIDE
+			| (UINT64_C(1) << 20) // SMEP.
+			| (UINT64_C(1) << 21); // SMAP.
 
-	// CR4 bits whose writes exit: the bits that VMX forces to 1 and OSXSAVE
+	// CR4 bits whose writes exit: all bits that the guest does not own. This includes OSXSAVE,
 	// which tells us whether XCR0 needs to be switched.
 	uint64_t cr4Mask() {
-		return cr4Forced() | CR4_OSXSAVE;
+		return ~cr4GuestOwned;
+	}
+
+	// CR4 bits that the guest can set; writes that set other bits raise #GP.
+	uint64_t cr4Supported() {
+		uint64_t supported = cr4GuestOwned;
+		if(thor::getGlobalCpuFeatures()->haveXsave)
+			supported |= CR4_OSXSAVE;
+		return supported & cr4Fixed1;
 	}
 
 	// The host values of the MSRs that are used by SYSCALL; read once by vmxon().
@@ -355,8 +390,8 @@ namespace thor::vmx {
 				entryControls, entryControls, "VM-entry") & ~VM_ENTRY_IA32E_MODE;
 		vmwrite(VM_ENTRY_CONTROLS, entryControls_);
 
-		// Hide the bits that VMX forces to 1 from the guest.
-		vmwrite(CR0_GUEST_HOST_MASK, cr0Forced());
+		// Writes to the bits that the guest does not own exit; it reads them from the shadows.
+		vmwrite(CR0_GUEST_HOST_MASK, cr0Mask());
 		vmwrite(CR4_GUEST_HOST_MASK, cr4Mask());
 
 		// The CPU switches these MSRs through the MSR areas. Unlike WRMSR, this does not
@@ -960,10 +995,12 @@ namespace thor::vmx {
 		}
 		if(differs(regs->cr3, regsCache_.cr3))
 			vmwrite(GUEST_CR3, regs->cr3);
-		if(differs(regs->cr4, regsCache_.cr4)) {
-			vmwrite(GUEST_CR4, guestCr4(regs->cr4));
-			vmwrite(CR4_READ_SHADOW, regs->cr4);
-			guestOsxsave_ = regs->cr4 & CR4_OSXSAVE;
+		// The bits that we do not virtualize are dropped.
+		uint64_t cr4 = regs->cr4 & cr4Supported();
+		if(differs(cr4, regsCache_.cr4)) {
+			vmwrite(GUEST_CR4, guestCr4(cr4));
+			vmwrite(CR4_READ_SHADOW, cr4);
+			guestOsxsave_ = cr4 & CR4_OSXSAVE;
 		}
 		lapic_.setCr8(regs->cr8);
 		// regs->apic_base is ignored: the APIC base is fixed.
@@ -977,6 +1014,7 @@ namespace thor::vmx {
 		release_();
 
 		regsCache_ = *regs;
+		regsCache_.cr4 = cr4;
 		regsCacheValid_ = true;
 		cachedRsp_ = regs->rsp;
 		cachedRip_ = regs->rip;
@@ -1054,7 +1092,7 @@ namespace thor::vmx {
 		regs->idt.base = vmread(GUEST_IDTR_BASE);
 		regs->idt.limit = vmread(GUEST_IDTR_LIMIT);
 
-		// The guest sees the read shadows for the bits that VMX forces to 1.
+		// The guest sees the read shadows for the bits that it does not own.
 		regs->cr0 = guestCr0Value();
 		regs->cr3 = vmread(GUEST_CR3);
 		regs->cr4 = (vmread(GUEST_CR4) & ~cr4Mask()) | (vmread(CR4_READ_SHADOW) & cr4Mask());
@@ -1234,8 +1272,8 @@ namespace thor::vmx {
 	}
 
 	uint64_t Vmcs::guestCr0Value() {
-		// The guest sees the read shadow for the bits that VMX forces to 1.
-		return (vmread(GUEST_CR0) & ~cr0Forced()) | (vmread(CR0_READ_SHADOW) & cr0Forced());
+		// The guest sees the read shadow for the bits that it does not own.
+		return (vmread(GUEST_CR0) & ~cr0Mask()) | (vmread(CR0_READ_SHADOW) & cr0Mask());
 	}
 
 	uint64_t Vmcs::guestEfer() {
@@ -1311,6 +1349,11 @@ namespace thor::vmx {
 		// like the CPU would.
 		auto old = guestCr0Value();
 		auto efer = guestEfer();
+		// Paging cannot be disabled while PCIDs are enabled.
+		if(!(value & CR0_PG) && (old & CR0_PG) && (vmread(GUEST_CR4) & CR4_PCIDE)) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
 		if((value & CR0_PG) && !(old & CR0_PG) && (efer & EFER_LME)) {
 			if(!(vmread(GUEST_CR4) & CR4_PAE)) {
 				queueException(GP_VECTOR, true, 0);
@@ -1330,9 +1373,16 @@ namespace thor::vmx {
 	}
 
 	bool Vmcs::writeCr4(uint64_t value) {
-		// We do not support nested virtualization.
-		if((value >> 32) || (value & CR4_VMXE)
-				|| ((guestEfer() & EFER_LMA) && !(value & CR4_PAE))) {
+		// PCIDE and LA57 are guest-owned; hence, GUEST_CR4 holds their current values.
+		auto old = vmread(GUEST_CR4);
+		bool longMode = guestEfer() & EFER_LMA;
+		// PCIDs can only be enabled in long mode while CR3[11:0] is zero.
+		bool invalidPcide = (value & CR4_PCIDE) && !(old & CR4_PCIDE)
+				&& (!longMode || (vmread(GUEST_CR3) & 0xFFF));
+		// The paging mode cannot change in long mode.
+		bool invalidPaging = longMode && (!(value & CR4_PAE) || ((value ^ old) & CR4_LA57));
+		// This rejects VMXE; we do not support nested virtualization.
+		if((value & ~cr4Supported()) || invalidPcide || invalidPaging) {
 			queueException(GP_VECTOR, true, 0);
 			return false;
 		}
