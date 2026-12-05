@@ -279,7 +279,7 @@ namespace thor::svm {
 
 		PhysicalAddr vmcb_region, host_additional_save_region, iopm_bitmap, msrpm_bitmap;
 		volatile Vmcb *vmcb;
-		GprState gprState;
+		GprState gprState{};
 
 		uint8_t *host_fpu_state, *guest_fpu_state;
 
