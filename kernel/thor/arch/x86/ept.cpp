@@ -20,6 +20,7 @@ constexpr uint64_t eptDirty = UINT64_C(1) << 9;
 constexpr uint64_t eptAddress = 0x000F'FFFF'FFFF'F000;
 
 bool eptAccessedDirty = false;
+bool eptInveptSingleContext = false;
 
 uint64_t eptPointer(PhysicalAddr rootTable) {
 	// Write-back paging structures, 4-level walks.
@@ -29,14 +30,20 @@ uint64_t eptPointer(PhysicalAddr rootTable) {
 	return eptp;
 }
 
-void inveptSingleContext(PhysicalAddr rootTable) {
+void invalidateEpt(PhysicalAddr rootTable) {
 	// The descriptor needs to contain the full EPT pointer, not just the root table.
 	EptPtr ptr = {eptPointer(rootTable), 0};
+	uint64_t type = eptInveptSingleContext ? 1 : 2;
+	uint8_t failed;
 	asm volatile(
-		"invept (%0), %1;"
-		:
-		: "r"(&ptr), "r"((uint64_t)1) : "memory"
+		"invept (%[ptr]), %[type];"
+		"setna %[failed];"
+		: [failed]"=rm"(failed)
+		: [ptr]"r"(&ptr), [type]"r"(type)
+		: "cc", "memory"
 	);
+	// The guest would keep access to pages that are not mapped anymore.
+	assert(!failed);
 }
 
 struct EptCursorPolicy {
@@ -140,13 +147,13 @@ EptOperations::EptOperations(EptPageSpace *pageSpace)
 // if the generation changed.
 void EptOperations::retire(RetireNode *node) {
 	pageSpace_->generation.fetch_add(1, std::memory_order_seq_cst);
-	inveptSingleContext(pageSpace_->rootTable());
+	invalidateEpt(pageSpace_->rootTable());
 	node->complete();
 }
 
 bool EptOperations::submitShootdown(ShootNode *node) {
 	pageSpace_->generation.fetch_add(1, std::memory_order_seq_cst);
-	inveptSingleContext(pageSpace_->rootTable());
+	invalidateEpt(pageSpace_->rootTable());
 
 	// If the guest is currently running, we interrupt it and let the CPU running it
 	// complete the shootdown. Otherwise, we do nothing because the next guest entry
@@ -217,7 +224,7 @@ bool EptSpace::enterGuest(CpuData *cpu) {
 	auto generation = pageSpace_.generation.load(std::memory_order_seq_cst) + 1;
 	auto &invalidated = invalidatedGenerations_[cpu->cpuIndex];
 	if(invalidated.load(std::memory_order_relaxed) != generation) {
-		inveptSingleContext(rootTable());
+		invalidateEpt(rootTable());
 		invalidated.store(generation, std::memory_order_relaxed);
 	}
 	return true;

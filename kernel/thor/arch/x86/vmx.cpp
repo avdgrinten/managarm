@@ -76,16 +76,11 @@ namespace {
 		asm volatile("int $2" : : : "memory");
 	}
 
-	inline uint32_t adjustControls(uint64_t msr, uint32_t desired, uint32_t required, const char *name) {
+	inline uint32_t adjustControls(uint64_t msr, uint32_t desired) {
 		auto caps = common::x86::rdmsr(msr);
 		// The low half of the IA32_VMX_*_CTLS MSRs holds the controls that must be 1
 		// and the high half holds the controls that may be 1.
-		uint32_t controls = (desired | static_cast<uint32_t>(caps)) & static_cast<uint32_t>(caps >> 32);
-		if((controls & required) != required) {
-			thor::infoLogger() << "vmx: CPU lacks required " << name << " controls 0x"
-					<< frg::hex_fmt{required & ~controls} << frg::endlog;
-		}
-		return controls;
+		return (desired | static_cast<uint32_t>(caps)) & static_cast<uint32_t>(caps >> 32);
 	}
 
 	inline bool haveTrueControls() {
@@ -94,6 +89,19 @@ namespace {
 
 	// The IA32_VMX_CR{0,4}_FIXED{0,1} MSRs, read once by vmxon().
 	uint64_t cr0Fixed0, cr0Fixed1, cr4Fixed0, cr4Fixed1;
+
+	constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
+	constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
+	constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
+	constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
+	constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
+	constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
+	constexpr uint64_t CR4_LA57 = UINT64_C(1) << 12;
+	constexpr uint64_t CR4_PCIDE = UINT64_C(1) << 17;
+	constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
+	constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
+	constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
+	constexpr uint32_t MSR_CSTAR = 0xC0000083;
 
 	// Bits of CR0/CR4 that VMX forces to 1 in the guest.
 	// The guest sees its own values of these bits through the read shadows.
@@ -106,30 +114,52 @@ namespace {
 		return cr4Fixed0;
 	}
 
+	// CR0 bits whose writes exit: the bits that VMX forces to 1, and CD and NW.
+	// The latter never reach the CPU since they would disable the caches of the host CPU.
+	uint64_t cr0Mask() {
+		return cr0Forced() | CR0_CD | CR0_NW;
+	}
+
 	uint64_t guestCr0(uint64_t cr0) {
-		return (cr0 | cr0Forced()) & cr0Fixed1;
+		return (cr0 | cr0Forced()) & cr0Fixed1 & ~(CR0_CD | CR0_NW);
 	}
 
 	uint64_t guestCr4(uint64_t cr4) {
 		return (cr4 | cr4Forced()) & cr4Fixed1;
 	}
 
-	constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
-	constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
-	constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
-	constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
-	constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
-	constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
-	constexpr uint64_t CR4_VMXE = UINT64_C(1) << 13;
-	constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
-	constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
-	constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
-	constexpr uint32_t MSR_CSTAR = 0xC0000083;
+	// CR4 bits that the guest changes without exits. Unlike e.g., PKE, KL, UINTR, CET or FRED,
+	// these features have no state that we would have to switch on entries and exits.
+	constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
+			| (UINT64_C(1) << 1) // PVI.
+			| (UINT64_C(1) << 2) // TSD.
+			| (UINT64_C(1) << 3) // DE.
+			| (UINT64_C(1) << 4) // PSE.
+			| CR4_PAE
+			| (UINT64_C(1) << 6) // MCE.
+			| (UINT64_C(1) << 7) // PGE.
+			| (UINT64_C(1) << 8) // PCE.
+			| (UINT64_C(1) << 9) // OSFXSR.
+			| (UINT64_C(1) << 10) // OSXMMEXCPT.
+			| (UINT64_C(1) << 11) // UMIP.
+			| CR4_LA57
+			| (UINT64_C(1) << 16) // FSGSBASE.
+			| CR4_PCIDE
+			| (UINT64_C(1) << 20) // SMEP.
+			| (UINT64_C(1) << 21); // SMAP.
 
-	// CR4 bits whose writes exit: the bits that VMX forces to 1 and OSXSAVE
+	// CR4 bits whose writes exit: all bits that the guest does not own. This includes OSXSAVE,
 	// which tells us whether XCR0 needs to be switched.
 	uint64_t cr4Mask() {
-		return cr4Forced() | CR4_OSXSAVE;
+		return ~cr4GuestOwned;
+	}
+
+	// CR4 bits that the guest can set; writes that set other bits raise #GP.
+	uint64_t cr4Supported() {
+		uint64_t supported = cr4GuestOwned;
+		if(thor::getGlobalCpuFeatures()->haveXsave)
+			supported |= CR4_OSXSAVE;
+		return supported & cr4Fixed1;
 	}
 
 	// The host values of the MSRs that are used by SYSCALL; read once by vmxon().
@@ -164,17 +194,20 @@ namespace {
 		common::x86::Idtr idtr;
 		asm volatile("sidt %[idt]": [idt]"=m"(idtr));
 
-		uint32_t* gdt = gdtr.pointer;
+		vmwrite(thor::vmx::HOST_GDTR_BASE, (size_t)gdtr.pointer);
+		vmwrite(thor::vmx::HOST_IDTR_BASE, (size_t)idtr.pointer);
+	}
+
+	// Returns the base of the TSS that TR refers to; each thread has its own TSS.
+	uint64_t hostTrBase() {
+		uint32_t* gdt = thor::cpuDescriptorTables.get().gdt;
 		uint32_t entry1 = (gdt[thor::kGdtIndexTask * 2] >> 16) & 0xFFFF;
 		uint32_t entry2 = (gdt[thor::kGdtIndexTask * 2 + 1]) & 0xFF;
 		uint32_t entry3 = (gdt[thor::kGdtIndexTask * 2 + 1] >> 24) & 0xFF;
 		uint32_t entry4 = (gdt[thor::kGdtIndexTask * 2 + 2]);
 		uint64_t trAddr = ((uint64_t)entry4 << 32) |
 			(entry1 | ((entry2) << 16) | ((entry3) << 24));
-
-		vmwrite(thor::vmx::HOST_TR_BASE, trAddr);
-		vmwrite(thor::vmx::HOST_GDTR_BASE, (size_t)gdtr.pointer);
-		vmwrite(thor::vmx::HOST_IDTR_BASE, (size_t)idtr.pointer);
+		return trAddr;
 	}
 
 	// Translates the qualification of an EPT violation to kHelVmFault* flags.
@@ -219,6 +252,76 @@ extern "C" void vmxUpdateHostRsp(thor::vmx::Vmcs* vm, uintptr_t rsp) {
 }
 
 namespace thor::vmx {
+	namespace {
+		// The controls that vCPUs rely on; checkCapabilities() fails on CPUs that lack them.
+		// External interrupt exiting and NMI exiting.
+		constexpr uint32_t requiredPinControls = 1 | PIN_BASED_NMI_EXITING;
+		// Without a TPR shadow, CR8 accesses would otherwise reach the host's TPR.
+		// Likewise, RDPMC would read the host's performance counters.
+		// Interrupt-window exiting is only enabled on demand.
+		constexpr uint32_t requiredProcControls = VMEXIT_ON_HLT
+				| RDPMC_EXITING
+				| VMEXIT_ON_PIO
+				| SECONDARY_CONTROLS_ON
+				| CR8_LOAD_EXITING
+				| CR8_STORE_EXITING
+				| INTERRUPT_WINDOW_EXITING;
+		constexpr uint32_t requiredSecondaryControls = EPT_ENABLE | UNRESTRICTED_GUEST;
+		// Saving the guest's EFER keeps EFER.LMA up to date (the CPU sets it when entering long mode).
+		constexpr uint32_t requiredExitControls = VMEXIT_CONTROLS_LONG_MODE
+				| VMEXIT_CONTROLS_SAVE_IA32_EFER
+				| VMEXIT_CONTROLS_LOAD_IA32_EFER;
+		constexpr uint32_t requiredEntryControls = VM_ENTRY_LOAD_IA32_EFER;
+
+		constexpr uint64_t eptCapWalkLength4 = UINT64_C(1) << 6;
+		constexpr uint64_t eptCapWriteBack = UINT64_C(1) << 14;
+		constexpr uint64_t eptCapInvept = UINT64_C(1) << 20;
+		constexpr uint64_t eptCapAccessedDirty = UINT64_C(1) << 21;
+		constexpr uint64_t eptCapInveptSingleContext = UINT64_C(1) << 25;
+		constexpr uint64_t eptCapInveptAllContexts = UINT64_C(1) << 26;
+	}
+
+	bool checkCapabilities() {
+		bool supported = true;
+		auto checkControls = [&] (uint64_t msr, uint32_t required, const char *name) {
+			uint32_t available = common::x86::rdmsr(msr) >> 32;
+			if((available & required) == required)
+				return;
+			infoLogger() << "vmx: CPU lacks required " << name << " controls 0x"
+					<< frg::hex_fmt{required & ~available} << frg::endlog;
+			supported = false;
+		};
+
+		auto trueControls = haveTrueControls();
+		checkControls(trueControls ? IA32_VMX_TRUE_PINBASED_CTLS_MSR : MSR_IA32_VMX_PINBASED_CTLS,
+				requiredPinControls, "pin-based");
+		checkControls(trueControls ? IA32_VMX_TRUE_PROCBASED_CTLS_MSR : MSR_IA32_VMX_PROCBASED_CTLS,
+				requiredProcControls, "processor-based");
+		checkControls(trueControls ? IA32_VMX_TRUE_EXIT_CTLS_MSR : MSR_IA32_VMX_EXIT_CTLS,
+				requiredExitControls, "VM-exit");
+		checkControls(trueControls ? IA32_VMX_TRUE_ENTRY_CTLS_MSR : MSR_IA32_VMX_ENTRY_CTLS,
+				requiredEntryControls, "VM-entry");
+		// The MSRs below only exist if the CPU has secondary controls and EPT, respectively.
+		if(!supported)
+			return false;
+		checkControls(IA32_VMX_SEC_PROCBASED_CTLS_MSR, requiredSecondaryControls,
+				"secondary processor-based");
+		if(!supported)
+			return false;
+
+		auto eptCaps = common::x86::rdmsr(IA32_VMX_EPT_VPID_CAP_MSR);
+		if(!(eptCaps & eptCapWalkLength4) || !(eptCaps & eptCapWriteBack)) {
+			infoLogger() << "vmx: CPU lacks 4-level EPT or write-back EPT structures" << frg::endlog;
+			return false;
+		}
+		if(!(eptCaps & eptCapInvept) || !(eptCaps
+				& (eptCapInveptSingleContext | eptCapInveptAllContexts))) {
+			infoLogger() << "vmx: CPU lacks INVEPT" << frg::endlog;
+			return false;
+		}
+		return true;
+	}
+
 	bool vmxon() {
 		infoLogger() << "vmx: enabling vmx" << frg::endlog;
 
@@ -250,7 +353,9 @@ namespace thor::vmx {
 		cr4 |= common::x86::rdmsr(0x488);
 		asm volatile ("mov %0, %%cr4" : : "r" (cr4));
 
-		eptAccessedDirty = common::x86::rdmsr(IA32_VMX_EPT_VPID_CAP_MSR) & (1 << 21);
+		auto eptCaps = common::x86::rdmsr(IA32_VMX_EPT_VPID_CAP_MSR);
+		eptAccessedDirty = eptCaps & eptCapAccessedDirty;
+		eptInveptSingleContext = eptCaps & eptCapInveptSingleContext;
 		cr0Fixed0 = common::x86::rdmsr(IA32_VMX_CR0_FIXED0_MSR);
 		cr0Fixed1 = common::x86::rdmsr(IA32_VMX_CR0_FIXED1_MSR);
 		cr4Fixed0 = common::x86::rdmsr(IA32_VMX_CR4_FIXED0_MSR);
@@ -263,26 +368,25 @@ namespace thor::vmx {
 		//Set vmx revision
 		uint32_t vmxRevision = common::x86::rdmsr(0x480);
 		*(uint32_t*)vmxonAccessor.get() = static_cast<uint32_t>(vmxRevision);
-		uint16_t successful = 0;
+		uint8_t failed;
 		asm volatile(
-			"vmxon %1;"
-			"jnc success;"
-			"movq $0, %%rdx;"
-			"success:"
-			"movq $1, %%rdx;"
-			:"=d"(successful)
-			:"m"(vmxonRegion)
-			:"memory", "cc"
+			"vmxon %[region];"
+			"setna %[failed];"
+			: [failed]"=rm"(failed)
+			: [region]"m"(vmxonRegion)
+			: "memory", "cc"
 		);
 
-		if(successful) {
-			infoLogger() << "thor: CPU entered vmxon operation" << frg::endlog;
-		} else {
-			urgentLogger() << "thor: vmxon failed; this will be a hard error in the future"
-					<< frg::endlog;
+		if(failed) {
+			urgentLogger() << "thor: vmxon failed" << frg::endlog;
+			cr4 &= ~(uint64_t(1) << 13);
+			asm volatile ("mov %0, %%cr4" : : "r" (cr4));
+			physicalAllocator->free(vmxonRegion, kPageSize);
+			return false;
 		}
 
-		return successful;
+		infoLogger() << "thor: CPU entered vmxon operation" << frg::endlog;
+		return true;
 	}
 
 	Vmcs::Vmcs(CtorToken, smarter::shared_ptr<EptSpace> ept)
@@ -310,50 +414,37 @@ namespace thor::vmx {
 
 		//Set up basic controls.
 		auto trueControls = haveTrueControls();
-		// External interrupt exiting, NMI exiting and (if available) the VMX-preemption timer.
+		// The VMX-preemption timer is optional.
 		uint32_t pinControls = adjustControls(
 				trueControls ? IA32_VMX_TRUE_PINBASED_CTLS_MSR : MSR_IA32_VMX_PINBASED_CTLS,
-				1 | PIN_BASED_NMI_EXITING | PIN_BASED_PREEMPTION_TIMER,
-				1 | PIN_BASED_NMI_EXITING, "pin-based");
+				requiredPinControls | PIN_BASED_PREEMPTION_TIMER);
 		vmwrite(PIN_BASED_VM_EXEC_CONTROLS, pinControls);
 		havePreemptionTimer_ = pinControls & PIN_BASED_PREEMPTION_TIMER;
 		if(havePreemptionTimer_) {
 			preemptionTimerShift_ = common::x86::rdmsr(IA32_VMX_MISC_MSR) & 0x1F;
 			vmwrite(GUEST_VMX_PREEMPTION_TIMER, UINT32_MAX);
 		}
-		// Without a TPR shadow, CR8 accesses would otherwise reach the host's TPR.
-		uint32_t procControls = VMEXIT_ON_HLT
-				| VMEXIT_ON_PIO
-				| SECONDARY_CONTROLS_ON
-				| CR8_LOAD_EXITING
-				| CR8_STORE_EXITING;
-		// Fail early if interrupt-window exiting is unsupported; it is only enabled on demand.
 		procControls_ = adjustControls(
 				trueControls ? IA32_VMX_TRUE_PROCBASED_CTLS_MSR : MSR_IA32_VMX_PROCBASED_CTLS,
-				procControls | INTERRUPT_WINDOW_EXITING,
-				procControls | INTERRUPT_WINDOW_EXITING, "processor-based")
-				& ~INTERRUPT_WINDOW_EXITING;
+				requiredProcControls) & ~INTERRUPT_WINDOW_EXITING;
 		vmwrite(PROC_BASED_VM_EXEC_CONTROLS, procControls_);
 		currentProcControls_ = procControls_;
-		uint32_t secondaryControls = EPT_ENABLE | UNRESTRICTED_GUEST;
+		// WBINVD stalls the host CPU while it flushes all caches; the guest does not need it.
 		vmwrite(PROC_BASED_VM_EXEC_CONTROLS2, adjustControls(IA32_VMX_SEC_PROCBASED_CTLS_MSR,
-				secondaryControls, secondaryControls, "secondary processor-based"));
+				requiredSecondaryControls | WBINVD_EXITING));
 		vmwrite(EXCEPTION_BITMAP, 0);
 
-		uint32_t exitControls = VMEXIT_CONTROLS_LONG_MODE | VMEXIT_CONTROLS_LOAD_IA32_EFER;
-		// Saving the guest's EFER keeps EFER.LMA up to date (the CPU sets it when entering long mode).
 		vmwrite(VM_EXIT_CONTROLS, adjustControls(
 				trueControls ? IA32_VMX_TRUE_EXIT_CTLS_MSR : MSR_IA32_VMX_EXIT_CTLS,
-				exitControls | VMEXIT_CONTROLS_SAVE_IA32_EFER, exitControls, "VM-exit"));
+				requiredExitControls));
 
-		uint32_t entryControls = 1 << 15; // Load IA32_EFER.
 		entryControls_ = adjustControls(
 				trueControls ? IA32_VMX_TRUE_ENTRY_CTLS_MSR : MSR_IA32_VMX_ENTRY_CTLS,
-				entryControls, entryControls, "VM-entry") & ~VM_ENTRY_IA32E_MODE;
+				requiredEntryControls) & ~VM_ENTRY_IA32E_MODE;
 		vmwrite(VM_ENTRY_CONTROLS, entryControls_);
 
-		// Hide the bits that VMX forces to 1 from the guest.
-		vmwrite(CR0_GUEST_HOST_MASK, cr0Forced());
+		// Writes to the bits that the guest does not own exit; it reads them from the shadows.
+		vmwrite(CR0_GUEST_HOST_MASK, cr0Mask());
 		vmwrite(CR4_GUEST_HOST_MASK, cr4Mask());
 
 		// The CPU switches these MSRs through the MSR areas. Unlike WRMSR, this does not
@@ -453,11 +544,6 @@ namespace thor::vmx {
 		vmwrite(GUEST_CR4, guestCr4(0));
 		vmwrite(CR4_READ_SHADOW, 0);
 
-		auto eptCaps = common::x86::rdmsr(IA32_VMX_EPT_VPID_CAP_MSR);
-		if(!(eptCaps & (1 << 6)) || !(eptCaps & (1 << 14)))
-			infoLogger() << "vmx: CPU lacks 4-level EPT or write-back EPT structures" << frg::endlog;
-		if(!(eptCaps & (1 << 25)))
-			infoLogger() << "vmx: CPU lacks single-context INVEPT" << frg::endlog;
 		uint64_t eptp = eptPointer(space->rootTable());
 		vmwrite(CTLS_EPTP, eptp);
 
@@ -585,6 +671,11 @@ namespace thor::vmx {
 					hostFsBase_ = hostFsBase;
 					hostFsBaseWritten_ = true;
 				}
+				// A stale TSS would make interrupts use the stacks of another thread.
+				if(auto trBase = hostTrBase(); hostTrBase_ != trBase) {
+					vmwrite(HOST_TR_BASE, trBase);
+					hostTrBase_ = trBase;
+				}
 				// CR3 differs between threads.
 				// Even for the same thread, it changes when the PCID of our address space is rebound.
 				uint64_t cr3;
@@ -702,8 +793,10 @@ namespace thor::vmx {
 				//Vm exits don't restore the gdt limit
 				common::x86::Gdtr gdtr;
 				asm volatile("sgdt %[gdt]": [gdt]"=m"(gdtr));
-				gdtr.limit = HOST_GDT_LIMIT;
-				asm volatile("lgdt %[gdt]": [gdt]"=m"(gdtr));
+				gdtr.limit = kGdtLimit;
+				asm volatile("lgdt %[gdt]" : : [gdt]"m"(gdtr));
+				// VM exits set the limit of TR to 0x67, which cuts off the I/O bitmap of the TSS.
+				reloadTaskRegister();
 
 				if(!havePreemptionTimer_ && timerDeadline)
 					setGuestDeadline(frg::null_opt);
@@ -725,7 +818,7 @@ namespace thor::vmx {
 				lapicMsr = msrExit && isVirtualLapicMsr(state.rcx & 0xFFFF'FFFF);
 				// Instructions that we emulate in the kernel (and skip unless they fault).
 				bool skipInstruction = reason == VMEXIT_HLT || reason == VMEXIT_CR_ACCESS
-						|| reason == VMEXIT_XSETBV || lapicMsr;
+						|| reason == VMEXIT_XSETBV || reason == VMEXIT_WBINVD || lapicMsr;
 				// Instructions that userspace completes.
 				needsCompletion = (msrExit && !lapicMsr) || reason == VMEXIT_CPUID
 						|| reason == VMEXIT_IO_INSTRUCTION || reason == VMEXIT_VMCALL;
@@ -744,7 +837,8 @@ namespace thor::vmx {
 				bool instructionExit = msrExit || reason == VMEXIT_CPUID
 						|| reason == VMEXIT_IO_INSTRUCTION || reason == VMEXIT_HLT
 						|| reason == VMEXIT_VMCALL || reason == VMEXIT_XSETBV
-						|| reason == VMEXIT_CR_ACCESS;
+						|| reason == VMEXIT_CR_ACCESS || reason == VMEXIT_RDPMC
+						|| reason == VMEXIT_WBINVD;
 				reinjectValid_ = false;
 				if(!entryFailed && !instructionExit) {
 					auto vectoring = vmread(IDT_VECTORING_INFO);
@@ -766,6 +860,8 @@ namespace thor::vmx {
 					skipInstruction = emulateCrAccess(qualification);
 				else if(reason == VMEXIT_XSETBV)
 					skipInstruction = emulateXsetbv();
+				else if(reason == VMEXIT_RDPMC)
+					queueException(GP_VECTOR, true, 0); // The guest has no performance counters.
 				else if(lapicMsr)
 					skipInstruction = emulateLapicMsr(state.rcx & 0xFFFF'FFFF, reason == VMEXIT_WRMSR,
 							getClockNanos(), lapicEffects, state.rax, state.rdx);
@@ -843,7 +939,8 @@ namespace thor::vmx {
 			} else if(reason == VMEXIT_TRIPLE_FAULT) {
 				exitInfo.exitReason = kHelVmexitShutdown;
 				return exitInfo;
-			} else if(reason == VMEXIT_CR_ACCESS || reason == VMEXIT_XSETBV) {
+			} else if(reason == VMEXIT_CR_ACCESS || reason == VMEXIT_XSETBV
+					|| reason == VMEXIT_RDPMC || reason == VMEXIT_WBINVD) {
 				// Emulated above.
 			} else if(lapicMsr) {
 				// Emulated above. The I/O APIC (in userspace) needs to know about EOIs of
@@ -950,10 +1047,12 @@ namespace thor::vmx {
 		}
 		if(differs(regs->cr3, regsCache_.cr3))
 			vmwrite(GUEST_CR3, regs->cr3);
-		if(differs(regs->cr4, regsCache_.cr4)) {
-			vmwrite(GUEST_CR4, guestCr4(regs->cr4));
-			vmwrite(CR4_READ_SHADOW, regs->cr4);
-			guestOsxsave_ = regs->cr4 & CR4_OSXSAVE;
+		// The bits that we do not virtualize are dropped.
+		uint64_t cr4 = regs->cr4 & cr4Supported();
+		if(differs(cr4, regsCache_.cr4)) {
+			vmwrite(GUEST_CR4, guestCr4(cr4));
+			vmwrite(CR4_READ_SHADOW, cr4);
+			guestOsxsave_ = cr4 & CR4_OSXSAVE;
 		}
 		lapic_.setCr8(regs->cr8);
 		// regs->apic_base is ignored: the APIC base is fixed.
@@ -967,6 +1066,7 @@ namespace thor::vmx {
 		release_();
 
 		regsCache_ = *regs;
+		regsCache_.cr4 = cr4;
 		regsCacheValid_ = true;
 		cachedRsp_ = regs->rsp;
 		cachedRip_ = regs->rip;
@@ -1044,7 +1144,7 @@ namespace thor::vmx {
 		regs->idt.base = vmread(GUEST_IDTR_BASE);
 		regs->idt.limit = vmread(GUEST_IDTR_LIMIT);
 
-		// The guest sees the read shadows for the bits that VMX forces to 1.
+		// The guest sees the read shadows for the bits that it does not own.
 		regs->cr0 = guestCr0Value();
 		regs->cr3 = vmread(GUEST_CR3);
 		regs->cr4 = (vmread(GUEST_CR4) & ~cr4Mask()) | (vmread(CR4_READ_SHADOW) & cr4Mask());
@@ -1224,8 +1324,8 @@ namespace thor::vmx {
 	}
 
 	uint64_t Vmcs::guestCr0Value() {
-		// The guest sees the read shadow for the bits that VMX forces to 1.
-		return (vmread(GUEST_CR0) & ~cr0Forced()) | (vmread(CR0_READ_SHADOW) & cr0Forced());
+		// The guest sees the read shadow for the bits that it does not own.
+		return (vmread(GUEST_CR0) & ~cr0Mask()) | (vmread(CR0_READ_SHADOW) & cr0Mask());
 	}
 
 	uint64_t Vmcs::guestEfer() {
@@ -1301,6 +1401,11 @@ namespace thor::vmx {
 		// like the CPU would.
 		auto old = guestCr0Value();
 		auto efer = guestEfer();
+		// Paging cannot be disabled while PCIDs are enabled.
+		if(!(value & CR0_PG) && (old & CR0_PG) && (vmread(GUEST_CR4) & CR4_PCIDE)) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
 		if((value & CR0_PG) && !(old & CR0_PG) && (efer & EFER_LME)) {
 			if(!(vmread(GUEST_CR4) & CR4_PAE)) {
 				queueException(GP_VECTOR, true, 0);
@@ -1320,9 +1425,16 @@ namespace thor::vmx {
 	}
 
 	bool Vmcs::writeCr4(uint64_t value) {
-		// We do not support nested virtualization.
-		if((value >> 32) || (value & CR4_VMXE)
-				|| ((guestEfer() & EFER_LMA) && !(value & CR4_PAE))) {
+		// PCIDE and LA57 are guest-owned; hence, GUEST_CR4 holds their current values.
+		auto old = vmread(GUEST_CR4);
+		bool longMode = guestEfer() & EFER_LMA;
+		// PCIDs can only be enabled in long mode while CR3[11:0] is zero.
+		bool invalidPcide = (value & CR4_PCIDE) && !(old & CR4_PCIDE)
+				&& (!longMode || (vmread(GUEST_CR3) & 0xFFF));
+		// The paging mode cannot change in long mode.
+		bool invalidPaging = longMode && (!(value & CR4_PAE) || ((value ^ old) & CR4_LA57));
+		// This rejects VMXE; we do not support nested virtualization.
+		if((value & ~cr4Supported()) || invalidPcide || invalidPaging) {
 			queueException(GP_VECTOR, true, 0);
 			return false;
 		}
@@ -1355,8 +1467,9 @@ namespace thor::vmx {
 		if(current == this)
 			return;
 		assert(!activeCpu_ || activeCpu_ == getCpuData());
-		if(vmptrld((PhysicalAddr)region))
-			infoLogger() << "vmx: VMCS load failed" << frg::endlog;
+		// Otherwise, VMREAD and VMWRITE would access the VMCS of another vCPU.
+		auto loadFailed = vmptrld((PhysicalAddr)region);
+		assert(!loadFailed);
 		current = this;
 		activeCpu_ = getCpuData();
 	}

@@ -30,6 +30,12 @@ namespace {
 	}
 }
 
+void reloadTaskRegister() {
+	// LTR raises #GP unless the descriptor is marked as available (i.e., not busy).
+	cpuDescriptorTables.get().gdt[kGdtIndexTask * 2 + 1] &= ~(uint32_t(1) << 9);
+	asm volatile ("ltr %w0" : : "r"(kSelTask) : "memory");
+}
+
 // --------------------------------------------------------
 // FaultImageAccessor
 // --------------------------------------------------------
@@ -517,20 +523,8 @@ static initgraph::Task enumerateCpuFeaturesTask{&globalInitEngine, "x86.enumerat
 						<< frg::endlog;
 				return false;
 			}
-			// Test for secondary processor-based controls.
-			auto procBased = common::x86::rdmsr(0x482);
-			if(!((procBased >> 32) & (1 << 31)))
-				return false;
-			// Test for EPT support and unrestricted guests.
-			auto procBased2 = common::x86::rdmsr(0x48B);
-			if(!((procBased2 >> 32) & (1 << 1)))
-				return false;
-			if(!((procBased2 >> 32) & (1 << 7)))
-				return false;
-			// Test if page walks of length 4 are supported by EPT.
-			if(!(common::x86::rdmsr(0x48C) & (1 << 6)))
-				return false;
-			return true;
+			// Test for the controls and EPT features that vCPUs rely on.
+			return vmx::checkCapabilities();
 		}(); // Immediately invoked.
 
 		bool svmSupported = [] () -> bool {
@@ -669,7 +663,7 @@ void initializeThisProcessor() {
 	tss->ist3 = (uintptr_t)cpuData->nmiStack.basePtr();
 
 	common::x86::Gdtr gdtr;
-	gdtr.limit = 9 * 8;
+	gdtr.limit = kGdtLimit;
 	gdtr.pointer = cpuDescriptorTables.get().gdt;
 	asm volatile ( "lgdt (%0)" : : "r"( &gdtr ) );
 

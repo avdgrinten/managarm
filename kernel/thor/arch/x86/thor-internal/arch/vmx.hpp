@@ -21,6 +21,7 @@ namespace thor::vmx {
 	constexpr uint64_t VM_ENTRY_CONTROLS                 = 0x00004012;
 	constexpr uint64_t MSR_IA32_VMX_ENTRY_CTLS           = 0x00000484;
 	constexpr uint64_t VM_ENTRY_IA32E_MODE               = 0x00000200;
+	constexpr uint64_t VM_ENTRY_LOAD_IA32_EFER           = 0x00008000;
 	constexpr uint64_t HOST_CR0                          = 0x00006c00;
 	constexpr uint64_t HOST_CR3                          = 0x00006c02;
 	constexpr uint64_t HOST_CR4                          = 0x00006c04;
@@ -43,7 +44,6 @@ namespace thor::vmx {
 	constexpr uint64_t HOST_RIP                          = 0x00006c16;
 	constexpr uint64_t RFLAG_RESERVED                    = (1 << 1);
 	constexpr uint64_t GUEST_RFLAG                       = 0x00006820;
-	constexpr uint64_t HOST_GDT_LIMIT                    = 14 * 8;
 
 	constexpr uint64_t IA32_VMX_BASIC_MSR                = 0x480;
 	constexpr uint64_t IA32_VMX_CR0_FIXED0_MSR           = 0x486;
@@ -158,6 +158,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_INTERRUPT_WINDOW             = 7;
 	constexpr uint64_t VMEXIT_CPUID                        = 10;
 	constexpr uint64_t VMEXIT_HLT                          = 12;
+	constexpr uint64_t VMEXIT_RDPMC                        = 15;
 	constexpr uint64_t VMEXIT_VMCALL                       = 18;
 	constexpr uint64_t VMEXIT_CR_ACCESS                    = 28;
 	constexpr uint64_t VMEXIT_IO_INSTRUCTION               = 30;
@@ -165,6 +166,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_WRMSR                        = 32;
 	constexpr uint64_t VMEXIT_EPT_VIOLATION                = 48;
 	constexpr uint64_t VMEXIT_PREEMPTION_TIMER             = 52;
+	constexpr uint64_t VMEXIT_WBINVD                       = 54;
 	constexpr uint64_t VMEXIT_XSETBV                       = 55;
 
 	constexpr uint64_t IA32_VMX_MISC_MSR              = 0x485;
@@ -176,11 +178,13 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_CONTROLS_LOAD_IA32_EFER = 1 << 21;
 	constexpr uint64_t INTERRUPT_WINDOW_EXITING       = 1 << 2;
 	constexpr uint64_t VMEXIT_ON_HLT                  = 1 << 7;
+	constexpr uint64_t RDPMC_EXITING                  = 1 << 11;
 	constexpr uint64_t CR8_LOAD_EXITING               = 1 << 19;
 	constexpr uint64_t CR8_STORE_EXITING              = 1 << 20;
 	constexpr uint64_t VMEXIT_ON_PIO                  = 1 << 24;
 	constexpr uint64_t SECONDARY_CONTROLS_ON          = UINT64_C(1) << 31;
 	constexpr uint64_t EPT_ENABLE                     = 1 << 1;
+	constexpr uint64_t WBINVD_EXITING                 = 1 << 6;
 	constexpr uint64_t UNRESTRICTED_GUEST             = 1 << 7;
 	constexpr uint64_t VMEXIT_ON_DESCRIPTOR           = 1 << 2;
 
@@ -203,6 +207,10 @@ namespace thor::vmx {
 		uint64_t r15;
 		uint64_t cr2;
 	};
+
+	// Checks that the CPU supports the VMX controls and EPT features that vCPUs rely on.
+	// Must only be called on CPUs that support VMX.
+	bool checkCapabilities();
 
 	bool vmxon();
 
@@ -309,11 +317,12 @@ namespace thor::vmx {
 		// The value in the VMCS (to avoid needless VMWRITEs, which are slow when nested).
 		uint32_t currentProcControls_ = 0;
 
-		// The VMCS host state is written only when CPU or the FS base changes.
+		// The VMCS host state is written only when CPU, the FS base or the TSS changes.
 		bool hostSelectorsWritten_ = false;
 		bool hostFsBaseWritten_ = false;
 		CpuData *hostStateCpu_ = nullptr;
 		uint64_t hostFsBase_ = 0;
+		uint64_t hostTrBase_ = 0;
 
 		// The CR3 of the address space changes when its PCID is rebound.
 		uint64_t hostCr3_ = 0;
