@@ -360,7 +360,9 @@ namespace thor::vmx {
 			vmwrite(GUEST_VMX_PREEMPTION_TIMER, UINT32_MAX);
 		}
 		// Without a TPR shadow, CR8 accesses would otherwise reach the host's TPR.
+		// Likewise, RDPMC would read the host's performance counters.
 		uint32_t procControls = VMEXIT_ON_HLT
+				| RDPMC_EXITING
 				| VMEXIT_ON_PIO
 				| SECONDARY_CONTROLS_ON
 				| CR8_LOAD_EXITING
@@ -374,8 +376,10 @@ namespace thor::vmx {
 		vmwrite(PROC_BASED_VM_EXEC_CONTROLS, procControls_);
 		currentProcControls_ = procControls_;
 		uint32_t secondaryControls = EPT_ENABLE | UNRESTRICTED_GUEST;
+		// WBINVD stalls the host CPU while it flushes all caches; the guest does not need it.
 		vmwrite(PROC_BASED_VM_EXEC_CONTROLS2, adjustControls(IA32_VMX_SEC_PROCBASED_CTLS_MSR,
-				secondaryControls, secondaryControls, "secondary processor-based"));
+				secondaryControls | WBINVD_EXITING, secondaryControls,
+				"secondary processor-based"));
 		vmwrite(EXCEPTION_BITMAP, 0);
 
 		uint32_t exitControls = VMEXIT_CONTROLS_LONG_MODE | VMEXIT_CONTROLS_LOAD_IA32_EFER;
@@ -770,7 +774,7 @@ namespace thor::vmx {
 				lapicMsr = msrExit && isVirtualLapicMsr(state.rcx & 0xFFFF'FFFF);
 				// Instructions that we emulate in the kernel (and skip unless they fault).
 				bool skipInstruction = reason == VMEXIT_HLT || reason == VMEXIT_CR_ACCESS
-						|| reason == VMEXIT_XSETBV || lapicMsr;
+						|| reason == VMEXIT_XSETBV || reason == VMEXIT_WBINVD || lapicMsr;
 				// Instructions that userspace completes.
 				needsCompletion = (msrExit && !lapicMsr) || reason == VMEXIT_CPUID
 						|| reason == VMEXIT_IO_INSTRUCTION || reason == VMEXIT_VMCALL;
@@ -789,7 +793,8 @@ namespace thor::vmx {
 				bool instructionExit = msrExit || reason == VMEXIT_CPUID
 						|| reason == VMEXIT_IO_INSTRUCTION || reason == VMEXIT_HLT
 						|| reason == VMEXIT_VMCALL || reason == VMEXIT_XSETBV
-						|| reason == VMEXIT_CR_ACCESS;
+						|| reason == VMEXIT_CR_ACCESS || reason == VMEXIT_RDPMC
+						|| reason == VMEXIT_WBINVD;
 				reinjectValid_ = false;
 				if(!entryFailed && !instructionExit) {
 					auto vectoring = vmread(IDT_VECTORING_INFO);
@@ -811,6 +816,8 @@ namespace thor::vmx {
 					skipInstruction = emulateCrAccess(qualification);
 				else if(reason == VMEXIT_XSETBV)
 					skipInstruction = emulateXsetbv();
+				else if(reason == VMEXIT_RDPMC)
+					queueException(GP_VECTOR, true, 0); // The guest has no performance counters.
 				else if(lapicMsr)
 					skipInstruction = emulateLapicMsr(state.rcx & 0xFFFF'FFFF, reason == VMEXIT_WRMSR,
 							getClockNanos(), lapicEffects, state.rax, state.rdx);
@@ -888,7 +895,8 @@ namespace thor::vmx {
 			} else if(reason == VMEXIT_TRIPLE_FAULT) {
 				exitInfo.exitReason = kHelVmexitShutdown;
 				return exitInfo;
-			} else if(reason == VMEXIT_CR_ACCESS || reason == VMEXIT_XSETBV) {
+			} else if(reason == VMEXIT_CR_ACCESS || reason == VMEXIT_XSETBV
+					|| reason == VMEXIT_RDPMC || reason == VMEXIT_WBINVD) {
 				// Emulated above.
 			} else if(lapicMsr) {
 				// Emulated above. The I/O APIC (in userspace) needs to know about EOIs of

@@ -157,6 +157,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_INTERRUPT_WINDOW             = 7;
 	constexpr uint64_t VMEXIT_CPUID                        = 10;
 	constexpr uint64_t VMEXIT_HLT                          = 12;
+	constexpr uint64_t VMEXIT_RDPMC                        = 15;
 	constexpr uint64_t VMEXIT_VMCALL                       = 18;
 	constexpr uint64_t VMEXIT_CR_ACCESS                    = 28;
 	constexpr uint64_t VMEXIT_IO_INSTRUCTION               = 30;
@@ -164,6 +165,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_WRMSR                        = 32;
 	constexpr uint64_t VMEXIT_EPT_VIOLATION                = 48;
 	constexpr uint64_t VMEXIT_PREEMPTION_TIMER             = 52;
+	constexpr uint64_t VMEXIT_WBINVD                       = 54;
 	constexpr uint64_t VMEXIT_XSETBV                       = 55;
 
 	constexpr uint64_t IA32_VMX_MISC_MSR              = 0x485;
@@ -175,11 +177,13 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_CONTROLS_LOAD_IA32_EFER = 1 << 21;
 	constexpr uint64_t INTERRUPT_WINDOW_EXITING       = 1 << 2;
 	constexpr uint64_t VMEXIT_ON_HLT                  = 1 << 7;
+	constexpr uint64_t RDPMC_EXITING                  = 1 << 11;
 	constexpr uint64_t CR8_LOAD_EXITING               = 1 << 19;
 	constexpr uint64_t CR8_STORE_EXITING              = 1 << 20;
 	constexpr uint64_t VMEXIT_ON_PIO                  = 1 << 24;
 	constexpr uint64_t SECONDARY_CONTROLS_ON          = UINT64_C(1) << 31;
 	constexpr uint64_t EPT_ENABLE                     = 1 << 1;
+	constexpr uint64_t WBINVD_EXITING                 = 1 << 6;
 	constexpr uint64_t UNRESTRICTED_GUEST             = 1 << 7;
 	constexpr uint64_t VMEXIT_ON_DESCRIPTOR           = 1 << 2;
 
