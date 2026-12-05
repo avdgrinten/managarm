@@ -16,8 +16,9 @@ extern "C" {
 
 }
 
-constexpr size_t RX_QUEUE_SIZE = 32;
-constexpr size_t TX_QUEUE_SIZE = 32;
+// The defaults of Linux' e1000 and e1000e.
+constexpr size_t RX_QUEUE_SIZE = 256;
+constexpr size_t TX_QUEUE_SIZE = 256;
 
 struct DescriptorSpace {
 	uint8_t data[2048];
