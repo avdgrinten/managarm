@@ -16,6 +16,38 @@ constexpr uint64_t XCR0_SSE = 1 << 1;
 constexpr uint64_t XCR0_AVX = 1 << 2;
 constexpr uint64_t XCR0_AVX512 = 7 << 5; // Opmask, ZMM_Hi256 and Hi16_ZMM.
 
+constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
+constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
+constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
+constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
+constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
+constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
+constexpr uint64_t CR4_LA57 = UINT64_C(1) << 12;
+constexpr uint64_t CR4_PCIDE = UINT64_C(1) << 17;
+constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
+constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
+constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
+
+// CR4 bits that the guest changes without exits. Unlike e.g., PKE, KL, UINTR, CET or FRED,
+// these features have no state that we would have to switch on entries and exits.
+constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
+		| (UINT64_C(1) << 1) // PVI.
+		| (UINT64_C(1) << 2) // TSD.
+		| (UINT64_C(1) << 3) // DE.
+		| (UINT64_C(1) << 4) // PSE.
+		| CR4_PAE
+		| (UINT64_C(1) << 6) // MCE.
+		| (UINT64_C(1) << 7) // PGE.
+		| (UINT64_C(1) << 8) // PCE.
+		| (UINT64_C(1) << 9) // OSFXSR.
+		| (UINT64_C(1) << 10) // OSXMMEXCPT.
+		| (UINT64_C(1) << 11) // UMIP.
+		| CR4_LA57
+		| (UINT64_C(1) << 16) // FSGSBASE.
+		| CR4_PCIDE
+		| (UINT64_C(1) << 20) // SMEP.
+		| (UINT64_C(1) << 21); // SMAP.
+
 constexpr uint8_t UD_VECTOR = 6;
 constexpr uint8_t GP_VECTOR = 13;
 
