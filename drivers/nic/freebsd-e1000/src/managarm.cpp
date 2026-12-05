@@ -54,7 +54,12 @@ E1000Nic::E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpac
   _device{std::move(device)},
   _rxIndex(0, RX_QUEUE_SIZE),
   _txIndex(0, TX_QUEUE_SIZE),
-  _txCleanIndex(0, TX_QUEUE_SIZE) {}
+  _txCleanIndex(0, TX_QUEUE_SIZE) {
+	// The shared code expects zeroed state, like FreeBSD's softc. Aggregate initialization would
+	// only zero the first member of the dev_spec union.
+	memset(&_hw, 0, sizeof(_hw));
+	memset(&_osdep, 0, sizeof(_osdep));
+}
 
 async::result<bool> E1000Nic::init() {
 	auto info = co_await _device.getPciInfo();
