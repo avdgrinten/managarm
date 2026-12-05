@@ -118,6 +118,9 @@ void handleRiscvIpi(Frame *frame) {
 	// Read the bitmask of pending IPIs and process all of them.
 	auto mask = cpuData->pendingIpis.exchange(0, std::memory_order_acq_rel);
 
+	if (mask & PlatformCpuData::ipiPanic)
+		haltOnPanic();
+
 	if (mask & PlatformCpuData::ipiPing) {
 		pingIpisReceivedCounter.add();
 		localScheduler.get(cpuData).forcePreemptionCall();

@@ -54,6 +54,19 @@ void sendShootdownIpi(const frg::dyn_bitset<KernelAlloc> &targets) {
 	shootdownIpisSentCounter.add(numTargets);
 }
 
+void sendPanicIpi(CpuData *dstData) {
+	assert(!intsAreEnabled());
+
+	std::visit(
+	    frg::overloaded{
+	        [](std::monostate) {},
+	        [&](GicV2 *gic) { gic->sendIpi(dstData->cpuIndex, 3); },
+	        [&](GicV3 *gic) { gic->sendIpi(dstData->cpuIndex, 3); },
+	    },
+	    externalIrq
+	);
+}
+
 void sendSelfCallIpi() {
 	selfCallIpisSentCounter.add();
 	auto *dstData = getCpuData();

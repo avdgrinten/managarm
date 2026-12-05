@@ -220,6 +220,12 @@ void postLogRecord(frg::string_view record, bool expedited) {
 	}
 }
 
+void emitLogOnPanic() {
+	while(emitUrgentLogFromRing())
+		;
+	flushUrgentLogHandlers();
+}
+
 void flushLogHandler(LogHandler *handler) {
 	StatelessIrqLock irqLock;
 	auto emitLock = frg::guard(&emitMutex);

@@ -638,6 +638,9 @@ extern "C" THOR_KCOV_DISABLED void onPlatformNmi(NmiImageAccessor image, uint64_
 	auto gs = common::x86::rdmsr(common::x86::kMsrIndexGsBase);
 	common::x86::wrmsr(common::x86::kMsrIndexGsBase, expectedGs);
 
+	// This CPU may have been interrupted in an arbitrary state, so halt before doing anything else.
+	haltOnPanic();
+
 	rcuClearQuiescent();
 	iplSave(*image.iplState());
 	iplEnterContext(ipl::maximal, *image.iplState());
