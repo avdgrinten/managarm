@@ -47,6 +47,9 @@
 constexpr uint32_t kPcicfgDescRingStatus = 0xE4;
 constexpr uint16_t kFlushDescRequired = 0x100;
 
+// Set by e1000.no-flow-control on the kernel command line.
+static int noFlowControl = 0;
+
 E1000Nic::E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpace, bool iommuActive)
 : nic::Link(1500, &_dmaPool),
   _dmaPool{&_dmaRealm, {.addressBits = 64, .allocateContigous = !iommuActive}},
@@ -340,6 +343,11 @@ void E1000Nic::setupFlowControl() {
 		_hw.fc.pause_time = 0xFFFF;
 		_hw.fc.refresh_time = 0xFFFF;
 	}
+
+	if(noFlowControl) {
+		printf("e1000: Flow control disabled on the kernel command line\n");
+		_hw.fc.requested_mode = e1000_fc_none;
+	}
 }
 
 async::result<void> E1000Nic::send(const arch::dma_buffer_view buf) {
@@ -426,6 +434,7 @@ async::result<std::shared_ptr<nic::Link>> makeShared(protocols::hw::Device devic
 		frg::array args = {
 			frg::option{"e1000.debug", frg::store_const<int, 1>(e1000_log_debug)},
 			frg::option{"e1000.trace", frg::store_const<int, 1>(e1000_log_trace)},
+			frg::option{"e1000.no-flow-control", frg::store_const<int, 1>(noFlowControl)},
 		};
 		frg::parse_arguments({cmdline.data(), cmdline.size()}, args);
 		cmdlineParsed = true;
