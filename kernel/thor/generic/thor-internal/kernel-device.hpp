@@ -59,7 +59,14 @@ struct KernelDevice {
 	// claimKernelDevice() wait for. A claimed device stays suspended for good.
 	bool isSuspended() const {
 		return suspendCount_.load(std::memory_order_acquire) != 0
-				|| claimed_.load(std::memory_order_acquire);
+				|| claim_.load(std::memory_order_acquire) != Claim::none;
+	}
+
+	// Drivers check this instead of isSuspended() once the kernel panics: a claimant that
+	// keeps the device usable on panic does not keep the kernel off it anymore.
+	bool isUsableOnPanic() const {
+		return suspendCount_.load(std::memory_order_acquire) == 0
+				&& claim_.load(std::memory_order_acquire) != Claim::exclusive;
 	}
 
 	const char *name() const { return name_; }
@@ -83,14 +90,21 @@ private:
 	friend void registerKernelDevice(KernelDevice *device);
 	friend coroutine<void> suspendKernelDevice(KernelDevice *device);
 	friend bool resumeKernelDevice(KernelDevice *device);
-	friend coroutine<void> claimKernelDevice(KernelDevice *device);
+	friend coroutine<void> claimKernelDevice(KernelDevice *device, bool usableOnPanic);
+
+	// Ordered such that claims can only become more restrictive.
+	enum class Claim {
+		none,
+		usableOnPanic,
+		exclusive,
+	};
 
 	const char *name_;
 	uint64_t id_ = 0;
 	frg::vector<KernelDeviceResource, KernelAlloc> resources_;
 	std::optional<KernelFramebufferInfo> framebuffer_;
 	std::atomic<unsigned int> suspendCount_{0};
-	std::atomic<bool> claimed_{false};
+	std::atomic<Claim> claim_{Claim::none};
 };
 
 void registerKernelDevice(KernelDevice *device);
@@ -105,6 +119,8 @@ coroutine<void> suspendKernelDevice(KernelDevice *device);
 // Lifts one suspension. Returns false if the device was not suspended.
 bool resumeKernelDevice(KernelDevice *device);
 // Like suspendKernelDevice() but permanent; claim() runs once no driver access is in flight.
-coroutine<void> claimKernelDevice(KernelDevice *device);
+// usableOnPanic is the claimant's promise to leave the device as the kernel set it up,
+// such that the kernel's driver can take the device back when the kernel panics.
+coroutine<void> claimKernelDevice(KernelDevice *device, bool usableOnPanic);
 
 } // namespace thor

@@ -63,7 +63,7 @@ impl KernelDevice {
     }
 
     pub async fn claim(&self) {
-        if let Err(err) = kerncfg::claim_kernel_device(self.id).await {
+        if let Err(err) = kerncfg::claim_kernel_device(self.id, false).await {
             println!("sif: Failed to claim {}: {err}", self.describe());
         }
     }
