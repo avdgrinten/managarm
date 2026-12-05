@@ -946,7 +946,7 @@ Device::configureAsHub(std::shared_ptr<proto::Hub> hub) {
 		inputCtx.get(inputCtxSlot) |= SlotFields::ttThinkTime(
 				hub->getCharacteristics().ttThinkTime / 8 - 1);
 
-	FRG_CO_TRY(co_await _controller->evaluateContext(_slotId, inputCtx));
+	FRG_CO_TRY(co_await _controller->configureEndpoint(_slotId, inputCtx));
 
 	std::println("{} Hub setup done", _controller);
 
