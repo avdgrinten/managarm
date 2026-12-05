@@ -179,6 +179,11 @@ async::detached Controller::initialize() {
 
 	std::println("{} Initializing controller", this);
 
+	auto hciVersion = _space.load(cap_regs::hciversion);
+	if (hciVersion < 0x100)
+		std::println("{} Warning: Controller implements pre-release xHCI {:x}.{:02x}, which is not supported",
+				this, hciVersion >> 8, hciVersion & 0xFF);
+
 	// Stop the controller and wait for it to halt
 	operational.store(op_regs::usbcmd, usbcmd::run(false));
 
@@ -917,8 +922,7 @@ Device::setupEndpoint(int endpoint, proto::PipeType dir, size_t maxPacketSize, p
 
 	inputCtx.get(inputCtxCtrl) |= InputControlFields::add(0); // Slot Context
 
-	_controller->barrier.invalidate(_devCtx.data(), _devCtx.rawSize());
-	inputCtx.get(inputCtxSlot) = _devCtx.get(deviceCtxSlot);
+	_copySlotCtx(inputCtx);
 	inputCtx.get(inputCtxSlot) |= SlotFields::ctxEntries(31);
 
 	co_await _initEpCtx(inputCtx, endpoint, dir, maxPacketSize, type, interval);
@@ -936,8 +940,7 @@ Device::configureAsHub(std::shared_ptr<proto::Hub> hub) {
 
 	inputCtx.get(inputCtxCtrl) |= InputControlFields::add(0); // Slot Context
 
-	_controller->barrier.invalidate(_devCtx.data(), _devCtx.rawSize());
-	inputCtx.get(inputCtxSlot) = _devCtx.get(deviceCtxSlot);
+	_copySlotCtx(inputCtx);
 
 	inputCtx.get(inputCtxSlot) |= SlotFields::hub(true);
 	inputCtx.get(inputCtxSlot) |= SlotFields::portCount(hub->numPorts());
@@ -946,11 +949,20 @@ Device::configureAsHub(std::shared_ptr<proto::Hub> hub) {
 		inputCtx.get(inputCtxSlot) |= SlotFields::ttThinkTime(
 				hub->getCharacteristics().ttThinkTime / 8 - 1);
 
-	FRG_CO_TRY(co_await _controller->evaluateContext(_slotId, inputCtx));
+	FRG_CO_TRY(co_await _controller->configureEndpoint(_slotId, inputCtx));
 
 	std::println("{} Hub setup done", _controller);
 
 	co_return frg::success;
+}
+
+void Device::_copySlotCtx(InputContext &ctx) {
+	_controller->barrier.invalidate(_devCtx.data(), _devCtx.rawSize());
+	auto &in = ctx.get(inputCtxSlot);
+	auto &out = _devCtx.get(deviceCtxSlot);
+	// Slot State, USB Device Address and the xHC-private dwords must be 0 in the input (Table 6-7).
+	for (int i = 0; i < 3; i++)
+		in.val[i] = out.val[i];
 }
 
 async::result<void> Device::_initEpCtx(InputContext &ctx, int endpoint, proto::PipeType dir, size_t maxPacketSize, proto::EndpointType type, int interval) {

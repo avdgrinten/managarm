@@ -162,6 +162,7 @@ private:
 
 	DeviceContext _devCtx;
 
+	void _copySlotCtx(InputContext &ctx);
 	async::result<void> _initEpCtx(InputContext &ctx, int endpoint, proto::PipeType dir, size_t maxPacketSize, proto::EndpointType type, int interval);
 
 	std::array<std::shared_ptr<EndpointState>, 31> _endpoints;

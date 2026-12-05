@@ -174,11 +174,11 @@ namespace SlotFields {
 	}
 
 	constexpr ContextField ttThinkTime(uint8_t v) {
-		return {1, uint32_t{v & 0b11u} << 16};
+		return {2, uint32_t{v & 0b11u} << 16};
 	}
 
 	constexpr ContextField interrupterTarget(uint16_t v) {
-		return {1, uint32_t{v & 0xFFFFFu} << 22};
+		return {2, uint32_t{v & 0x3FFu} << 22};
 	}
 } // namespace SlotFields
 
