@@ -983,7 +983,7 @@ struct HelSqCancel {
 struct HelSqExchangeMsgs {
 	//! Handle to the lane.
 	HelHandle lane;
-	//! Number of actions.
+	//! Number of actions (at most 64).
 	size_t count;
 	//! Flags.
 	uint32_t flags;
@@ -2170,6 +2170,15 @@ HEL_C_LINKAGE HelError helAutomateIrq(HelHandle handle, uint32_t flags, HelHandl
 //! @name Input/Output
 //! @{
 
+//! Create a handle to a set of I/O ports.
+//! @param[in] accessToken
+//!     The hardware access token.
+//! @param[in] portArray
+//!     Ports to include. Each port must be at most 0xFFFF.
+//! @param[in] numPorts
+//!     Number of entries in @p portArray (at most 0x10000).
+//! @param[out] handle
+//!     Handle to the new I/O resource.
 HEL_C_LINKAGE HelError helAccessIo(
 	HelHandle accessToken, const uintptr_t *portArray, size_t numPorts, HelHandle *handle
 );

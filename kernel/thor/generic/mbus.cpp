@@ -41,7 +41,7 @@ coroutine<frg::expected<Error, size_t>> KernelBusObject::createObject(frg::strin
 	if (tailError != Error::success)
 		co_return tailError;
 
-	auto [respError, respBuffer] = co_await recvBuffer(conversation);
+	auto [respError, respBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 
 	if (respError != Error::success)
 		co_return respError;
@@ -103,7 +103,7 @@ coroutine<frg::expected<Error>> KernelBusObject::handleServeRemoteLane_() {
 	if (descError != Error::success)
 		co_return descError;
 
-	auto [respError, respBuffer] = co_await recvBuffer(conversation);
+	auto [respError, respBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 
 	if (respError != Error::success)
 		co_return respError;

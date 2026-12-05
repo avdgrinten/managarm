@@ -66,7 +66,7 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(lane);
+		auto [reqError, reqBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 
@@ -314,6 +314,9 @@ private:
 	}
 };
 
+// Larger than the largest record of any ring (os-trace frames take up to 64 KiB plus a header).
+constexpr size_t maxBufferContentsSize = 128 * 1024;
+
 struct ByteRingBusObject : private KernelBusObject {
 	ByteRingBusObject(LogRingBuffer *buffer, frg::string_view purpose)
 	: buffer_{buffer}, purpose_{purpose} { }
@@ -336,7 +339,7 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(lane);
+		auto [reqError, reqBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 
@@ -352,9 +355,27 @@ private:
 
 			auto &req = *maybeReq;
 			managarm::kerncfg::SvrResponse<KernelAlloc> resp(*kernelAlloc);
+
+			// Size zero yields empty records, and bad pointers trip the asserts in dequeueAt().
+			if(!req.size() || !buffer_->isPlausibleDequeuePtr(req.dequeue())) {
+				resp.set_error(managarm::kerncfg::Error::ILLEGAL_REQUEST);
+
+				frg::unique_memory<KernelAlloc> respBuffer{*kernelAlloc, resp.size_of_head()};
+				bragi::write_head_only(resp, respBuffer);
+				auto respError = co_await sendBuffer(lane, std::move(respBuffer));
+				if(respError != Error::success)
+					co_return respError;
+				auto dataError = co_await sendBuffer(lane, frg::unique_memory<KernelAlloc>{});
+				if(dataError != Error::success)
+					co_return dataError;
+				co_return frg::success;
+			}
+
 			resp.set_error(managarm::kerncfg::Error::SUCCESS);
 
-			frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, req.size()};
+			// Short reads are fine for clients, so we clamp instead of failing.
+			auto size = frg::min(req.size(), maxBufferContentsSize);
+			frg::unique_memory<KernelAlloc> dataBuffer{*kernelAlloc, size};
 
 			size_t progress = 0;
 
@@ -363,10 +384,10 @@ private:
 			uint64_t currentPtr;
 			while(true) {
 				auto [success, recordPtr, nextPtr, actualSize] = buffer_->dequeueAt(
-						req.dequeue(), dataBuffer.data(), req.size());
+						req.dequeue(), dataBuffer.data(), size);
 				if(success) {
 					assert(actualSize); // For now, we do not support size zero records.
-					if(actualSize == req.size())
+					if(actualSize == size)
 						infoLogger() << "thor: kerncfg truncates a ring buffer record" << frg::endlog;
 					effectivePtr = recordPtr;
 					currentPtr = nextPtr;
@@ -378,21 +399,23 @@ private:
 					co_await buffer_->wait(nextPtr);
 				else {
 					resp.set_error(managarm::kerncfg::Error::WOULD_BLOCK);
+					effectivePtr = nextPtr;
+					currentPtr = nextPtr;
 					break;
 				}
 			}
 
 			if(!(req.flags() & managarm::kerncfg::GetBufferContentsFlags::ONE_RECORD)) {
 				// Extract further records. We stop on failure, or if we miss records.
-				while(true) {
+				while(progress < size) {
 					auto [success, recordPtr, nextPtr, actualSize] = buffer_->dequeueAt(
 							currentPtr, static_cast<std::byte *>(dataBuffer.data()) + progress,
-							req.size() - progress);
+							size - progress);
 					if(recordPtr != currentPtr)
 						break;
 					if(success) {
 						assert(actualSize); // For now, we do not support size zero records.
-						if(actualSize == req.size() - progress)
+						if(actualSize == size - progress)
 							break;
 						currentPtr = nextPtr;
 						progress += actualSize;
@@ -405,6 +428,9 @@ private:
 					co_await buffer_->wait(nextPtr);
 				}
 			}
+
+			// Do not leak the unused part of the buffer.
+			memset(static_cast<std::byte *>(dataBuffer.data()) + progress, 0, size - progress);
 
 			resp.set_size(progress);
 			resp.set_effective_dequeue(effectivePtr);

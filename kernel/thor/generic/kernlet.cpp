@@ -5,6 +5,7 @@
 #include <arch/io_space.hpp>
 #endif
 #include <arch/mem_space.hpp>
+#include <frg/safe_int.hpp>
 #include <frg/string.hpp>
 #include <elf.h>
 #include <thor-internal/universe.hpp>
@@ -142,9 +143,50 @@ int BoundKernlet::invokeIrqAutomation() {
 
 namespace {
 
-smarter::shared_ptr<KernletObject> processElfDso(const char *buffer,
+// Size of the kernel virtual memory window that a kernlet is loaded into.
+constexpr size_t elfWindowSize = 0x10000;
+
+// Checks that the PHDRs lie within the buffer and that all segments fit into the window.
+bool checkElfDsoBounds(const char *buffer, size_t size) {
+	Elf64_Ehdr ehdr;
+	if(size < sizeof(Elf64_Ehdr))
+		return false;
+	memcpy(&ehdr, buffer, sizeof(Elf64_Ehdr));
+
+	size_t phdrsEnd;
+	if(ehdr.e_phentsize < sizeof(Elf64_Phdr)
+			|| !(frg::safe_int<size_t>{ehdr.e_phoff}
+				+ frg::safe_int<size_t>{ehdr.e_phnum} * frg::safe_int<size_t>{ehdr.e_phentsize})
+				.into(phdrsEnd)
+			|| phdrsEnd > size)
+		return false;
+
+	for(int i = 0; i < ehdr.e_phnum; i++) {
+		Elf64_Phdr phdr;
+		memcpy(&phdr, buffer + ehdr.e_phoff + i * ehdr.e_phentsize, sizeof(Elf64_Phdr));
+		if(phdr.p_type != PT_LOAD && phdr.p_type != PT_DYNAMIC)
+			continue;
+
+		size_t memEnd;
+		size_t fileEnd;
+		if(phdr.p_filesz > phdr.p_memsz
+				|| !(frg::safe_int<size_t>{phdr.p_vaddr} + frg::safe_int<size_t>{phdr.p_memsz})
+					.into(memEnd)
+				|| memEnd > elfWindowSize
+				|| !(frg::safe_int<size_t>{phdr.p_offset} + frg::safe_int<size_t>{phdr.p_filesz})
+					.into(fileEnd)
+				|| fileEnd > size)
+			return false;
+	}
+	return true;
+}
+
+std::expected<smarter::shared_ptr<KernletObject>, Error> processElfDso(const char *buffer, size_t size,
 		const frg::vector<KernletParameterType, KernelAlloc> &bind_types) {
-	auto base = reinterpret_cast<char *>(KernelVirtualMemory::global().allocate(0x10000));
+	if(!checkElfDsoBounds(buffer, size))
+		return std::unexpected{Error::illegalArgs};
+
+	auto base = reinterpret_cast<char *>(KernelVirtualMemory::global().allocate(elfWindowSize));
 
 	// Check the EHDR file header.
 	Elf64_Ehdr ehdr;
@@ -405,11 +447,12 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [headError, headBuffer] = co_await recvBuffer(lane);
+		auto [headError, headBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(headError != Error::success)
 			co_return headError;
 
-		auto [tailError, tailBuffer] = co_await recvBuffer(lane);
+		// The tail only holds the list of bind parameter types.
+		auto [tailError, tailBuffer] = co_await recvBuffer(lane, kPageSize);
 		if(tailError != Error::success)
 			co_return tailError;
 
@@ -442,21 +485,26 @@ private:
 				}
 			}
 
-			auto [elfError, elfBuffer] = co_await recvBuffer(lane);
+			// TODO: Uploads are not bounded; pass the ELF as a memory object instead.
+			auto [elfError, elfBuffer] = co_await recvBuffer(lane, SIZE_MAX);
 			if(elfError != Error::success)
 				co_return elfError;
-			auto kernlet = processElfDso(reinterpret_cast<char *>(elfBuffer.data()), bind_types);
+			auto kernlet = processElfDso(reinterpret_cast<char *>(elfBuffer.data()),
+					elfBuffer.size(), bind_types);
 
 			managarm::kernlet::SvrResponse<KernelAlloc> resp(*kernelAlloc);
-			resp.set_error(managarm::kernlet::Error::SUCCESS);
+			resp.set_error(kernlet ? managarm::kernlet::Error::SUCCESS
+					: managarm::kernlet::Error::ILLEGAL_REQUEST);
 
 			frg::unique_memory<KernelAlloc> respBuffer{*kernelAlloc, resp.size_of_head()};
 			bragi::write_head_only(resp, respBuffer);
 			auto respError = co_await sendBuffer(lane, std::move(respBuffer));
 			if(respError != Error::success)
 				co_return respError;
+			if(!kernlet)
+				co_return frg::success;
 			auto objectError = co_await pushDescriptor(lane,
-					AnyDescriptor::make<DescriptorType::kernletObject>(std::move(kernlet), kHelRightAssign));
+					AnyDescriptor::make<DescriptorType::kernletObject>(std::move(*kernlet), kHelRightAssign));
 			if(objectError != Error::success)
 				co_return objectError;
 		}else{

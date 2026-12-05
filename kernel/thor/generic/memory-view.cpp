@@ -1574,7 +1574,7 @@ AllocatedMemory::AllocatedMemory(
 	assert(_chunkSize % kPageSize == 0);
 	assert(_chunkAlign % kPageSize == 0);
 	assert(_chunkSize % _chunkAlign == 0);
-	_physicalChunks.resize(length / _chunkSize, PhysicalAddr(-1));
+	_length = length;
 }
 
 AllocatedMemory::~AllocatedMemory() {
@@ -1583,13 +1583,11 @@ AllocatedMemory::~AllocatedMemory() {
 	if(logUsage)
 		infoLogger() << "thor: Releasing AllocatedMemory ("
 				<< (physicalAllocator->numUsedPages() * 4) << " KiB in use)" << frg::endlog;
-	for(size_t i = 0; i < _physicalChunks.size(); ++i) {
-		if(_physicalChunks[i] != PhysicalAddr(-1)) {
-			for(size_t pg = 0; pg < _chunkSize; pg += kPageSize)
-				globalPfnDb().erase(_physicalChunks[i] + pg);
-			deallocateAndUncharge(_hierarchy.get(), _physicalChunks[i], _chunkSize,
-					_chunkSize > kPageSize ? PhysicalKind::contiguous : PhysicalKind::pinned);
-		}
+	for(auto it = _physicalChunks.begin(); it != _physicalChunks.end(); ++it) {
+		for(size_t pg = 0; pg < _chunkSize; pg += kPageSize)
+			globalPfnDb().erase(*it + pg);
+		deallocateAndUncharge(_hierarchy.get(), *it, _chunkSize,
+				_chunkSize > kPageSize ? PhysicalKind::contiguous : PhysicalKind::pinned);
 	}
 	if(logUsage)
 		infoLogger() << "thor:     ("
@@ -1605,11 +1603,10 @@ coroutine<frg::expected<Error>> AllocatedMemory::resize(size_t newSize) {
 
 		if (newSize % _chunkSize)
 			co_return Error::illegalArgs;
-		size_t numChunks = newSize / _chunkSize;
 		// TODO: Support shrinking of AllocatedMemory.
-		if (numChunks < _physicalChunks.size())
+		if (newSize < _length)
 			co_return Error::illegalArgs;
-		_physicalChunks.resize(numChunks, PhysicalAddr(-1));
+		_length = newSize;
 	}
 	co_return {};
 }
@@ -1630,13 +1627,14 @@ PhysicalRange AllocatedMemory::peekRange(uintptr_t offset, FetchFlags) {
 	auto index = offset / _chunkSize;
 	auto misalign = offset & (_chunkSize - 1);
 
-	if(index >= _physicalChunks.size())
+	if(offset >= _length)
 		return PhysicalRange{};
-	if(_physicalChunks[index] == PhysicalAddr(-1))
+	auto entry = _physicalChunks.find(index);
+	if(!entry)
 		return PhysicalRange{};
 
 	return PhysicalRange{
-		.physical = _physicalChunks[index] + misalign,
+		.physical = *entry + misalign,
 		.size = _chunkSize - misalign,
 		.cachingMode = CachingMode::null,
 		.isMutable = true
@@ -1654,11 +1652,12 @@ std::expected<size_t, Error> AllocatedMemory::accessRange(uintptr_t offset, size
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
 
-		if(index >= _physicalChunks.size())
+		if(offset >= _length)
 			return std::unexpected{Error::fault};
-		if(_physicalChunks[index] == PhysicalAddr(-1))
+		auto entry = _physicalChunks.find(index);
+		if(!entry)
 			return 0;
-		physical = _physicalChunks[index] + (chunkOffset - misalign);
+		physical = *entry + (chunkOffset - misalign);
 	}
 
 	// Chunks are physically contiguous, so the access can span multiple pages.
@@ -1680,9 +1679,9 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
 
-		if(index >= _physicalChunks.size())
+		if(offset >= _length)
 			co_return Error::fault;
-		if(_physicalChunks[index] != PhysicalAddr(-1))
+		if(_physicalChunks.find(index))
 			co_return _chunkSize - misalign;
 	}
 
@@ -1709,10 +1708,10 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		auto lock = frg::guard(&_mutex);
 
 		// resize() never shrinks, so index is still in bounds.
-		if(_physicalChunks[index] == PhysicalAddr(-1)) {
+		if(!_physicalChunks.find(index)) {
 			for(size_t pg_progress = 0; pg_progress < _chunkSize; pg_progress += kPageSize)
 				globalPfnDb().insert(physical + pg_progress, PfnDescriptor::otherPage());
-			_physicalChunks[index] = physical;
+			_physicalChunks.insert(index, physical);
 			physical = PhysicalAddr(-1);
 		}
 	}
@@ -1728,7 +1727,7 @@ size_t AllocatedMemory::getLength() {
 	auto irq_lock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&_mutex);
 
-	return _physicalChunks.size() * _chunkSize;
+	return _length;
 }
 
 // --------------------------------------------------------

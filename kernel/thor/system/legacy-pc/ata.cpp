@@ -51,7 +51,7 @@ private:
 		if(acceptError != Error::success)
 			co_return acceptError;
 
-		auto [reqError, reqBuffer] = co_await recvBuffer(lane);
+		auto [reqError, reqBuffer] = co_await recvBuffer(lane, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 

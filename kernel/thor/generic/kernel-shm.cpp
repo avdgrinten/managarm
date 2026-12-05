@@ -113,7 +113,7 @@ namespace {
 			smarter::shared_ptr<Stream, LanePolicy> conversation,
 			protocols::shm::Mode mode, protocols::shm::Framing framing,
 			bool kernelProduces, size_t size) {
-		auto [reqError, reqBuffer] = co_await recvBuffer(conversation);
+		auto [reqError, reqBuffer] = co_await recvBuffer(conversation, maxBragiHeadSize);
 		if(reqError != Error::success)
 			co_return reqError;
 
