@@ -89,7 +89,8 @@ pub trait PciDevice {
     }
     /// Whether DMA by the device snoops the CPU caches.
     fn dma_coherent(&self) -> super::Result<bool>;
-    async fn claim_device(&self) -> super::Result<()> {
+    /// `usable_on_panic` is the driver's promise to leave the device as the kernel set it up.
+    async fn claim_device(&self, _usable_on_panic: bool) -> super::Result<()> {
         Ok(())
     }
 
@@ -106,7 +107,7 @@ pub trait PciDevice {
 pub trait Framebuffer {
     fn fb_info(&self) -> FbInfo;
     fn access_fb_memory(&self) -> super::Result<Handle>;
-    async fn claim_device(&self) -> super::Result<()>;
+    async fn claim_device(&self, usable_on_panic: bool) -> super::Result<()>;
 }
 
 fn encode_io_type(t: IoType) -> bindings::IoType {
@@ -418,7 +419,9 @@ async fn handle_one<D: PciDevice>(lane: &Handle, request: &[u8], device: &D) -> 
             }
         }
         bindings::ClaimDeviceRequest::MESSAGE_ID => {
-            let result = device.claim_device().await;
+            let req: bindings::ClaimDeviceRequest =
+                bragi::head_from_bytes(request).map_err(|_| hel::Error::IllegalArgs)?;
+            let result = device.claim_device(req.usable_on_panic() != 0).await;
             send_response(lane, &error_response(result_code(result))).await?;
         }
         bindings::GetFbInfoRequest::MESSAGE_ID => {
@@ -441,7 +444,9 @@ async fn handle_one_fb<D: Framebuffer>(lane: &Handle, request: &[u8], fb: &D) ->
 
     match preamble.id() {
         bindings::ClaimDeviceRequest::MESSAGE_ID => {
-            let result = fb.claim_device().await;
+            let req: bindings::ClaimDeviceRequest =
+                bragi::head_from_bytes(request).map_err(|_| hel::Error::IllegalArgs)?;
+            let result = fb.claim_device(req.usable_on_panic() != 0).await;
             send_response(lane, &error_response(result_code(result))).await?;
         }
         bindings::GetFbInfoRequest::MESSAGE_ID => {
