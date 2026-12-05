@@ -164,17 +164,20 @@ namespace {
 		common::x86::Idtr idtr;
 		asm volatile("sidt %[idt]": [idt]"=m"(idtr));
 
-		uint32_t* gdt = gdtr.pointer;
+		vmwrite(thor::vmx::HOST_GDTR_BASE, (size_t)gdtr.pointer);
+		vmwrite(thor::vmx::HOST_IDTR_BASE, (size_t)idtr.pointer);
+	}
+
+	// Returns the base of the TSS that TR refers to; each thread has its own TSS.
+	uint64_t hostTrBase() {
+		uint32_t* gdt = thor::cpuDescriptorTables.get().gdt;
 		uint32_t entry1 = (gdt[thor::kGdtIndexTask * 2] >> 16) & 0xFFFF;
 		uint32_t entry2 = (gdt[thor::kGdtIndexTask * 2 + 1]) & 0xFF;
 		uint32_t entry3 = (gdt[thor::kGdtIndexTask * 2 + 1] >> 24) & 0xFF;
 		uint32_t entry4 = (gdt[thor::kGdtIndexTask * 2 + 2]);
 		uint64_t trAddr = ((uint64_t)entry4 << 32) |
 			(entry1 | ((entry2) << 16) | ((entry3) << 24));
-
-		vmwrite(thor::vmx::HOST_TR_BASE, trAddr);
-		vmwrite(thor::vmx::HOST_GDTR_BASE, (size_t)gdtr.pointer);
-		vmwrite(thor::vmx::HOST_IDTR_BASE, (size_t)idtr.pointer);
+		return trAddr;
 	}
 
 	// Translates the qualification of an EPT violation to kHelVmFault* flags.
@@ -584,6 +587,11 @@ namespace thor::vmx {
 					vmwrite(HOST_FS_BASE, hostFsBase);
 					hostFsBase_ = hostFsBase;
 					hostFsBaseWritten_ = true;
+				}
+				// A stale TSS would make interrupts use the stacks of another thread.
+				if(auto trBase = hostTrBase(); hostTrBase_ != trBase) {
+					vmwrite(HOST_TR_BASE, trBase);
+					hostTrBase_ = trBase;
 				}
 				// CR3 differs between threads.
 				// Even for the same thread, it changes when the PCID of our address space is rebound.

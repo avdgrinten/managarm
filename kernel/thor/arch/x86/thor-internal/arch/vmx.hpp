@@ -308,11 +308,12 @@ namespace thor::vmx {
 		// The value in the VMCS (to avoid needless VMWRITEs, which are slow when nested).
 		uint32_t currentProcControls_ = 0;
 
-		// The VMCS host state is written only when CPU or the FS base changes.
+		// The VMCS host state is written only when CPU, the FS base or the TSS changes.
 		bool hostSelectorsWritten_ = false;
 		bool hostFsBaseWritten_ = false;
 		CpuData *hostStateCpu_ = nullptr;
 		uint64_t hostFsBase_ = 0;
+		uint64_t hostTrBase_ = 0;
 
 		// The CR3 of the address space changes when its PCID is rebound.
 		uint64_t hostCr3_ = 0;
