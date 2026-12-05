@@ -222,6 +222,7 @@ namespace thor::svm {
 		kSvmExitSmi = 0x62,
 		kSvmExitInit = 0x63,
 		kSvmExitVintr = 0x64,
+		kSvmExitCr0SelWrite = 0x65,
 		kSvmExitRdpmc = 0x6F,
 		kSvmExitCpuid = 0x72,
 		kSvmExitRsm = 0x73,
@@ -298,7 +299,8 @@ namespace thor::svm {
 		// Returns the value that an intercepted MOV to CRx writes.
 		uint64_t readCrOperand();
 		bool in64BitMode();
-		// Returns false if the write raises an exception (which it queues).
+		// They return false if the write raises an exception (which they queue).
+		bool writeCr0(uint64_t value);
 		bool writeCr4(uint64_t value);
 	};
 }

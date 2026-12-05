@@ -26,6 +26,13 @@ constexpr uint8_t MC_VECTOR = 18;
 // The L bit in the attributes of the VMCB's CS.
 constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
 
+// The CR0 that the CPU runs the guest with. CD and NW never reach the CPU since they would
+// disable the caches of the host CPU; SVM has no read shadow, so the guest reads them as zero.
+// ET is hardwired to one on real CPUs.
+uint64_t guestCr0(uint64_t cr0) {
+	return (cr0 | CR0_ET) & ~(CR0_CD | CR0_NW);
+}
+
 // CR4 bits that the guest can set; writes that set other bits raise #GP. Determined by init().
 uint64_t cr4Supported;
 
@@ -115,6 +122,8 @@ namespace thor::svm {
 		vmcb->iceptEferWrite = 1;
 		// SVM cannot let the guest own individual CR4 bits; hence, all writes exit.
 		vmcb->iceptCrWrites = 1 << 4;
+		// Writes to CR0 only exit if they change bits other than TS and MP.
+		vmcb->iceptCr0Writes = 1;
 		vmcb->vIntMasking = 1;
 
 		vmcb->nptEnable = 1;
@@ -149,7 +158,7 @@ namespace thor::svm {
 
 		// VMRUN requires the guest's EFER.SVME to be set, see storeRegs() and loadRegs().
 		vmcb->efer = EFER_SVME;
-		vmcb->cr0 = (1 << 4) | (1 << 29) | (1 << 30); // cr0 state at CPU reset
+		vmcb->cr0 = guestCr0((1 << 4) | (1 << 29) | (1 << 30)); // cr0 state at CPU reset
 		vmcb->dr6 = 0xFFFF0FF0; // State at reset
 		vmcb->dr7 = 0x400; // State at reset
 
@@ -384,6 +393,22 @@ namespace thor::svm {
 				break;
 			}
 
+			case kSvmExitCr0SelWrite:
+				// Decode assists do not report the operand of LMSW.
+				// TODO: Decode LMSW (which only exits if it changes PE or EM).
+				if(!(vmcb->exitinfo1 & (UINT64_C(1) << 63))) {
+					infoLogger() << "svm: LMSW that changes CR0.PE or CR0.EM is not supported"
+							<< frg::endlog;
+					reason.exitReason = kHelVmexitUnknownPlatformSpecificExitCode;
+					reason.code = code;
+					return reason;
+				}
+				if(writeCr0(readCrOperand())) {
+					vmcb->rip = vmcb->nextRip;
+					vmcb->irqShadow = 0;
+				}
+				break;
+
 			case kSvmExitCr4Write:
 				if(writeCr4(readCrOperand())) {
 					vmcb->rip = vmcb->nextRip;
@@ -520,7 +545,7 @@ namespace thor::svm {
 		vmcb->rsp = regs->rsp;
 		vmcb->rflags = regs->rflags;
 
-		vmcb->cr0 = regs->cr0;
+		vmcb->cr0 = guestCr0(regs->cr0);
 		vmcb->cr2 = regs->cr2;
 		vmcb->cr3 = regs->cr3;
 		// The bits that we do not virtualize are dropped.
@@ -676,6 +701,39 @@ namespace thor::svm {
 
 	bool Vcpu::in64BitMode() {
 		return (vmcb->efer & EFER_LMA) && (vmcb->cs.attrib & CS_ATTRIB_LONG);
+	}
+
+	bool Vcpu::writeCr0(uint64_t value) {
+		if((value >> 32) || ((value & CR0_PG) && !(value & CR0_PE))
+				|| ((value & CR0_NW) && !(value & CR0_CD))) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
+
+		// The instruction did not execute, so we need to (de)activate long mode
+		// like the CPU would.
+		uint64_t old = vmcb->cr0;
+		uint64_t efer = vmcb->efer;
+		// Paging cannot be disabled in 64-bit mode or while PCIDs are enabled.
+		if(!(value & CR0_PG) && (old & CR0_PG)
+				&& (in64BitMode() || (vmcb->cr4 & CR4_PCIDE))) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
+		if((value & CR0_PG) && !(old & CR0_PG) && (efer & EFER_LME)) {
+			// Long mode can only be activated with PAE and from a CS that has L clear.
+			if(!(vmcb->cr4 & CR4_PAE) || (vmcb->cs.attrib & CS_ATTRIB_LONG)) {
+				queueException(GP_VECTOR, true, 0);
+				return false;
+			}
+			vmcb->efer = efer | EFER_LMA;
+		} else if(!(value & CR0_PG) && (old & CR0_PG) && (efer & EFER_LMA)) {
+			vmcb->efer = efer & ~EFER_LMA;
+		}
+
+		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
+		vmcb->cr0 = guestCr0(value);
+		return true;
 	}
 
 	bool Vcpu::writeCr4(uint64_t value) {

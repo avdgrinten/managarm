@@ -18,6 +18,7 @@ constexpr uint64_t XCR0_AVX512 = 7 << 5; // Opmask, ZMM_Hi256 and Hi16_ZMM.
 
 constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
 constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
+constexpr uint64_t CR0_ET = UINT64_C(1) << 4;
 constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
 constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
 constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
