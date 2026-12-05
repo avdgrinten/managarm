@@ -285,7 +285,16 @@ async::result<helix::UniqueDescriptor> Device::installMsi(int index) {
 }
 
 async::result<void> Device::claimDevice() {
+	return claimDevice_(false);
+}
+
+async::result<void> Device::claimDeviceUsableOnPanic() {
+	return claimDevice_(true);
+}
+
+async::result<void> Device::claimDevice_(bool usableOnPanic) {
 	managarm::hw::ClaimDeviceRequest req;
+	req.set_usable_on_panic(usableOnPanic);
 
 	auto [offer, send_req, recv_head] = co_await helix_ng::exchangeMsgs(
 			_lane,

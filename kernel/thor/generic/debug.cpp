@@ -2,8 +2,11 @@
 #include <thor-internal/cpu-data.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/kernel-log.hpp>
+#include <thor-internal/kcov.hpp>
 #include <thor-internal/arch/stack.hpp>
+#include <thor-internal/arch-generic/ints.hpp>
 #include <thor-internal/fiber.hpp>
+#include <thor-internal/framebuffer/fb.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/main.hpp>
 
@@ -166,8 +169,61 @@ namespace {
 	};
 } // anonymous namespace
 
+namespace {
+	// Set by the first CPU that panics.
+	constinit std::atomic<bool> panicking{false};
+	// Number of CPUs that halted in haltOnPanic().
+	constinit std::atomic<size_t> cpusHaltedOnPanic{0};
+
+	void stopOtherCpus() {
+		auto *self = getCpuData();
+		// CPUs cannot send IPIs before they are online.
+		if(self->cpuState.load(std::memory_order_acquire) != CpuState::online)
+			return;
+
+		size_t numTargets = 0;
+		for(size_t i = 0; i < getCpuCount(); ++i) {
+			auto *cpuData = getCpuData(i);
+			if(cpuData == self)
+				continue;
+			if(cpuData->cpuState.load(std::memory_order_acquire) != CpuState::online)
+				continue;
+			// The request is per CPU since NMIs also arrive for other reasons (e.g., profiling),
+			// in particular on the panicking CPU itself.
+			cpuData->haltRequestedOnPanic.store(true, std::memory_order_release);
+			sendPanicIpi(cpuData);
+			++numTargets;
+		}
+
+		// CPUs that cannot be interrupted never halt, hence the wait is bounded.
+		// This counts iterations since the clock may not be usable while panicking.
+		for(size_t i = 0; i < (size_t{1} << 26); ++i) {
+			if(cpusHaltedOnPanic.load(std::memory_order_relaxed) >= numTargets)
+				break;
+		}
+
+		// The halted CPUs may have been in the middle of emitting log records.
+		if(numTargets)
+			emitLogOnPanic();
+	}
+} // anonymous namespace
+
 void panic() {
 	disableInts();
+	// Only the first panic stops the other CPUs; this also covers nested panics.
+	if(!panicking.exchange(true, std::memory_order_seq_cst)) {
+		stopOtherCpus();
+		showPanicScreen();
+	}
+	while(true)
+		halt();
+}
+
+THOR_KCOV_DISABLED void haltOnPanic() {
+	if(!getCpuData()->haltRequestedOnPanic.load(std::memory_order_acquire))
+		return;
+	disableInts();
+	cpusHaltedOnPanic.fetch_add(1, std::memory_order_relaxed);
 	while(true)
 		halt();
 }

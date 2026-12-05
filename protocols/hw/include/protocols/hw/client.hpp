@@ -181,6 +181,9 @@ struct Device {
 	async::result<helix::UniqueDescriptor> installDtIrq(uint32_t index);
 
 	async::result<void> claimDevice();
+	// Like claimDevice() but promises to leave the device as the kernel set it up,
+	// such that the kernel can use the device again when it panics.
+	async::result<void> claimDeviceUsableOnPanic();
 	async::result<void> enableBusIrq();
 	async::result<void> enableMsi();
 	async::result<void> enableBusmaster();
@@ -204,6 +207,8 @@ struct Device {
 	async::result<std::vector<uint8_t>> getSmbiosTable();
 
 private:
+	async::result<void> claimDevice_(bool usableOnPanic);
+
 	helix::UniqueLane _lane;
 };
 

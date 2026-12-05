@@ -74,13 +74,27 @@ bool resumeKernelDevice(KernelDevice *device) {
 		std::memory_order_relaxed
 	));
 
-	if (count == 1 && !device->claimed_.load(std::memory_order_relaxed))
+	if (count == 1 && device->claim_.load(std::memory_order_relaxed) == KernelDevice::Claim::none)
 		device->resume();
 	return true;
 }
 
-coroutine<void> claimKernelDevice(KernelDevice *device) {
-	auto first = !device->claimed_.exchange(true, std::memory_order_seq_cst);
+coroutine<void> claimKernelDevice(KernelDevice *device, bool usableOnPanic) {
+	using Claim = KernelDevice::Claim;
+
+	// The device only stays usable on panic if all of its claimants keep it that way.
+	auto claim = usableOnPanic ? Claim::usableOnPanic : Claim::exclusive;
+	auto previous = device->claim_.load(std::memory_order_relaxed);
+	while (previous < claim) {
+		if (device->claim_.compare_exchange_weak(
+			previous,
+			claim,
+			std::memory_order_seq_cst,
+			std::memory_order_relaxed
+		))
+			break;
+	}
+	auto first = previous == Claim::none;
 	// Same read side as in suspendKernelDevice(); this also covers a racing resume().
 	// Repeated claims wait as well since they must not return while accesses are in flight.
 	co_await rcuBarrier();

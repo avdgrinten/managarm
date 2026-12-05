@@ -62,8 +62,8 @@ impl KernelDevice {
         }
     }
 
-    pub async fn claim(&self) {
-        if let Err(err) = kerncfg::claim_kernel_device(self.id).await {
+    pub async fn claim(&self, usable_on_panic: bool) {
+        if let Err(err) = kerncfg::claim_kernel_device(self.id, usable_on_panic).await {
             println!("sif: Failed to claim {}: {err}", self.describe());
         }
     }
@@ -186,8 +186,8 @@ impl Framebuffer for FreestandingFramebuffer {
         self.0.access_fb_memory()
     }
 
-    async fn claim_device(&self) -> managarm::hw::Result<()> {
-        self.0.claim().await;
+    async fn claim_device(&self, usable_on_panic: bool) -> managarm::hw::Result<()> {
+        self.0.claim(usable_on_panic).await;
         Ok(())
     }
 }

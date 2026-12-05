@@ -7,11 +7,16 @@
 
 namespace thor {
 
-// Halts the current CPU.
+// Stops the other CPUs (as far as they can be interrupted), displays the panic screen
+// and halts the current CPU.
 // This does not flush logs that are still queued for the log drain.
 // Hence, a bare panic() is only valid within the logging infrastructure itself, which cannot log.
 // Other code paths should either use panicLogger(), or urgentLogger() followed by panic().
 void panic();
+
+// Halts the current CPU if a panicking CPU requested that; returns otherwise.
+// Called by the interrupt handlers that sendPanicIpi() triggers.
+void haltOnPanic();
 
 // Boot-time debug options populated by Eir via the debugOptions ELF note.
 extern ManagarmElfNote<DebugOptions> debugOptionsNote;

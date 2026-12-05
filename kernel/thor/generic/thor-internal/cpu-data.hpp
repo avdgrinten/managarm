@@ -133,6 +133,9 @@ struct CpuData : public PlatformCpuData {
 	// for example the CPU's interrupt controller for sending IPIs.
 	std::atomic<CpuState> cpuState{CpuState::offline};
 
+	// Set by a panicking CPU before it sends the panic IPI to this CPU; see haltOnPanic().
+	std::atomic<bool> haltRequestedOnPanic{false};
+
 	unsigned int irqEntropySeq = 0;
 	std::atomic<ProfileMechanism> profileMechanism{};
 	// TODO: This should be a unique_ptr instead.

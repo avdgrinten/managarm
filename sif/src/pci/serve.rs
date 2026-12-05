@@ -326,7 +326,7 @@ impl managarm::hw::server::PciDevice for ServedEntity {
     }
 
     // The driver takes over the hardware, hence the kernel has to stop driving it.
-    async fn claim_device(&self) -> managarm::hw::Result<()> {
+    async fn claim_device(&self, usable_on_panic: bool) -> managarm::hw::Result<()> {
         let devices = self
             .entity()
             .kernel_devices
@@ -334,7 +334,7 @@ impl managarm::hw::server::PciDevice for ServedEntity {
             .expect(EXPECT_LOCK)
             .clone();
         for device in devices {
-            device.claim().await;
+            device.claim(usable_on_panic).await;
         }
         Ok(())
     }

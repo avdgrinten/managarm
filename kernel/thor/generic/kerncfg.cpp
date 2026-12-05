@@ -225,7 +225,7 @@ private:
 
 			auto error = managarm::kerncfg::Error::NO_SUCH_DEVICE;
 			if (auto device = findKernelDevice(req->id())) {
-				co_await claimKernelDevice(device);
+				co_await claimKernelDevice(device, req->usable_on_panic());
 				error = managarm::kerncfg::Error::SUCCESS;
 			}
 			FRG_CO_TRY(co_await sendSvrResponse(lane, error));

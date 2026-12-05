@@ -85,6 +85,14 @@ void sendShootdownIpi(const frg::dyn_bitset<KernelAlloc> &targets) {
 	shootdownIpisSentCounter.add(numTargets);
 }
 
+void sendPanicIpi(CpuData *dstData) {
+	assert(!intsAreEnabled());
+
+	// Errors are ignored since the caller is panicking already.
+	if (raiseIpiBit(dstData, PlatformCpuData::ipiPanic))
+		sbi::ipi::sendIpi(1, dstData->hartId);
+}
+
 void sendSelfCallIpi() {
 	auto *selfData = getCpuData();
 	if (raiseIpiBit(selfData, PlatformCpuData::ipiSelfCall)) {

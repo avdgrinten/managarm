@@ -642,6 +642,9 @@ extern "C" THOR_KCOV_DISABLED void onPlatformNmi(NmiImageAccessor image, uint64_
 	auto gs = common::x86::rdmsr(common::x86::kMsrIndexGsBase);
 	common::x86::wrmsr(common::x86::kMsrIndexGsBase, expectedGs);
 
+	// This CPU may have been interrupted in an arbitrary state, so halt before doing anything else.
+	haltOnPanic();
+
 	rcuClearQuiescent();
 	iplSave(*image.iplState());
 	iplEnterContext(ipl::maximal, *image.iplState());
@@ -783,19 +786,24 @@ extern "C" void onFredEvent(Frame* frame) {
 		panicLogger() << "FRED: Unhandled external interrupt" << frg::endlog;
 	}
 
-	// type 4 is oftware interrupt (INT n) (ignored)
-	if (type == 6) {
+	// type 4 is software interrupt (INT n), type 6 is software exception (INT3 or INTO).
+	// FRED does not check gate DPLs; emulate the IDT for userspace, where only #BP has a user gate.
+	// Thor itself does not issue INT n under FRED.
+	if (type == 4 || type == 6) {
+		if (vector == 3) {
+			onPlatformFault(FaultImageAccessor{frame}, 3);
+			return;
+		}
+		// The IDT raises #GP as a fault on the instruction, with an error code that names the gate.
+		frame->rip -= frame->ss >> 60;
+		frame->code = (vector << 3) | 2;
+		onPlatformFault(FaultImageAccessor{frame}, 13);
 		return;
 	}
 
-	// type 5 is privileged software exception (INT1)
+	// type 5 is privileged software exception (INT1), which ignores gate DPLs.
 	if (type == 5) {
-		panicLogger() << "FRED: unexpected privileged software exception" << frg::endlog;
-	}
-
-
-	// type 6 is software exception (INT3 or INTO) (ignored)
-	if (type == 6) {
+		onPlatformFault(FaultImageAccessor{frame}, 1);
 		return;
 	}
 

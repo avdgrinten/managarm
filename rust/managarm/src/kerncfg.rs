@@ -303,6 +303,12 @@ pub async fn resume_kernel_device(id: u64) -> anyhow::Result<()> {
 }
 
 /// Makes the kernel give up the device for good, e.g., before a driver takes it over.
-pub async fn claim_kernel_device(id: u64) -> anyhow::Result<()> {
-    kernel_device_request(&bindings::ClaimKernelDeviceRequest::new(id)).await
+/// `usable_on_panic` promises that the device stays as the kernel set it up, such that the
+/// kernel can use it again when it panics.
+pub async fn claim_kernel_device(id: u64, usable_on_panic: bool) -> anyhow::Result<()> {
+    kernel_device_request(&bindings::ClaimKernelDeviceRequest::new(
+        id,
+        usable_on_panic as u8,
+    ))
+    .await
 }

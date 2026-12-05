@@ -530,6 +530,27 @@ void sendSelfCallIpi() {
 	}
 }
 
+void sendPanicIpi(CpuData *dstData) {
+	assert(!intsAreEnabled());
+
+	// The NMI also reaches CPUs that run with IRQs disabled.
+	auto apic = dstData->localApicId;
+	if(picBase.isUsingX2apic()) {
+		picBase.store(lX2ApicIcr, x2apicIcrLowVector(0) | x2apicIcrLowDelivMode(4)
+				| x2apicIcrLowLevel(true) | x2apicIcrLowShorthand(0) | x2apicIcrHighDestField(apic));
+	} else {
+		// sendXapicIpi() is not usable while panicking: it takes an IRQ lock
+		// and it waits for delivery without a bound.
+		for(size_t i = 0; i < (size_t{1} << 20); ++i) {
+			if(!(picBase.load(lApicIcrLow) & apicIcrLowDelivStatus))
+				break;
+		}
+		picBase.store(lApicIcrHigh, apicIcrHighDestField(apic));
+		picBase.store(lApicIcrLow, apicIcrLowVector(0) | apicIcrLowDelivMode(4)
+				| apicIcrLowLevel(true) | apicIcrLowShorthand(0));
+	}
+}
+
 void sendGlobalNmi() {
 	// Send the NMI to all /other/ CPUs but not to the current one.
 	if(picBase.isUsingX2apic()) {

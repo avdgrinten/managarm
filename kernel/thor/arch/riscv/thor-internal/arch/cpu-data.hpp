@@ -46,6 +46,7 @@ struct PlatformCpuData : public AssemblyCpuData {
 	static constexpr uint64_t ipiShootdown = UINT64_C(1) << 1;
 	static constexpr uint64_t ipiSelfCall = UINT64_C(1) << 2;
 	static constexpr uint64_t ipiHypervisor = UINT64_C(1) << 3;
+	static constexpr uint64_t ipiPanic = UINT64_C(1) << 4;
 
 	uint64_t hartId{~UINT64_C(0)};
 

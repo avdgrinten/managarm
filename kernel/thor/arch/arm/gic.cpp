@@ -203,6 +203,8 @@ void handleGicIrq(IrqImageAccessor image, ClaimedExternalIrq irq) {
 
 			selfCallIpisReceivedCounter.add();
 			SelfIntCallBase::runScheduledCalls();
+		} else if (irq.irq == 3) {
+			haltOnPanic();
 		} else {
 			panicLogger() << "thor: handleGicIrq: Received unexpected SGI " << irq.irq
 			              << frg::endlog;

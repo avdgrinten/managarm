@@ -45,6 +45,10 @@ struct BootScreen final : public LogHandler {
 	void flush() override;
 	void flushUrgent() override;
 
+	// Draws the panic banner above the tail of the log ring.
+	// This does not take locks. CPUs that could not be stopped may still redraw concurrently.
+	void showPanic();
+
 private:
 	// Redraws until no nested flushUrgent() interfered.
 	void redrawUntilStable();
@@ -57,6 +61,9 @@ private:
 	TextDisplay *_display;
 	size_t _width;
 	size_t _height;
+
+	// Number of rows at the top of the screen that are not available to the log.
+	std::atomic<size_t> _reservedRows{0};
 
 	// Ring pointer of the first record that is displayed on screen.
 	std::atomic<uint64_t> _topPtr{0};

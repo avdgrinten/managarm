@@ -166,6 +166,9 @@ tail:
 message ClaimKernelDeviceRequest 18 {
 head(128):
 	uint64 id;
+	// The claimant leaves the device as the kernel set it up (e.g., it does not change the
+	// framebuffer's mode), such that the kernel can use the device again when it panics.
+	uint8 usable_on_panic;
 }
 
 // Keeps the kernel off the device until the matching ResumeKernelDeviceRequest.

@@ -205,7 +205,8 @@ async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::At
 
 	if(crtc_state->mode != nullptr) {
 		if(!_device->_claimedDevice) {
-			co_await _device->_hwDevice.claimDevice();
+			// We scan out the framebuffer in the mode that the kernel left it in.
+			co_await _device->_hwDevice.claimDeviceUsableOnPanic();
 			_device->_claimedDevice = true;
 		}
 
