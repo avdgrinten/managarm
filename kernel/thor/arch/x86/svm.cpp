@@ -64,11 +64,16 @@ namespace thor::svm {
 		vmcb->iceptIntr = 1;
 		vmcb->iceptNmi = 1;
 		vmcb->iceptSmi = 1;
+		// Otherwise, the CPU would take an INIT of the host while it is in the guest.
+		vmcb->iceptInit = 1;
 
 		vmcb->iceptHlt = 1;
 		vmcb->iceptCpuid = 1;
 		vmcb->iceptRdpmc = 1;
 		vmcb->iceptInvd = 1;
+		vmcb->iceptWbinvd = 1;
+		vmcb->iceptInvlpga = 1;
+		vmcb->iceptRdtscp = 1;
 		vmcb->iceptSkinit = 1;
 		vmcb->iceptXsetbv = 1;
 		vmcb->iceptRdpru = 1;
@@ -303,7 +308,8 @@ namespace thor::svm {
 			case kSvmExitIntr:
 			case kSvmExitNmi:
 			case kSvmExitSmi:
-				// The host handled the interrupt (or NMI, SMI) once GIF and IF were set again.
+			case kSvmExitInit:
+				// The host handled the interrupt (or NMI, SMI, INIT) once GIF and IF were set again.
 				break;
 
 			case kSvmExitVintr:
@@ -378,9 +384,15 @@ namespace thor::svm {
 			case kSvmExitStgi:
 			case kSvmExitClgi:
 			case kSvmExitSkinit:
+			case kSvmExitInvlpga:
 				// For the guest, EFER.SVME is clear.
 			case kSvmExitRsm:
 			case kSvmExitRdpru:
+				queueException(x86_virt::UD_VECTOR, false, 0);
+				break;
+
+			case kSvmExitRdtscp:
+				// We do not virtualize TSC_AUX.
 				queueException(x86_virt::UD_VECTOR, false, 0);
 				break;
 
@@ -390,7 +402,9 @@ namespace thor::svm {
 				break;
 
 			case kSvmExitInvd:
-				// INVD would discard dirty cache lines of the host.
+			case kSvmExitWbinvd:
+				// INVD would discard dirty cache lines of the host; WBINVD would stall the host CPU
+				// while it flushes all caches.
 				vmcb->rip = vmcb->nextRip;
 				vmcb->irqShadow = 0;
 				break;
