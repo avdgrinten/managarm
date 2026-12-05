@@ -16,6 +16,10 @@ async::detached E1000Nic::processIrqs() {
 		HEL_CHECK(helAcknowledgeIrq(_irq.getHandle(), kHelAckAcknowledge, sequence));
 
 		if(status & E1000_ICR_LSC) {
+			// Flow control is resolved with the link partner once autonegotiation completes.
+			_hw.mac.get_link_status = true;
+			e1000_check_for_link(&_hw);
+
 			bool linkUp = E1000_READ_REG(&_hw, E1000_STATUS) & E1000_STATUS_LU;
 			printf("e1000: link %s\n", linkUp ? "up" : "down");
 			_linkUp = linkUp;

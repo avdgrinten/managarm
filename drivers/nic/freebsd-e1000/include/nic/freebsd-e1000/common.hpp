@@ -50,6 +50,7 @@ private:
 	async::detached processIrqs();
 
 	async::result<void> identifyHardware();
+	void setupFlowControl();
 	async::result<void> txInit();
 	async::result<void> rxInit();
 
