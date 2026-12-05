@@ -737,3 +737,31 @@ thorFredRing0Entry:
 	pop %r15
 	pop %rbp
 	erets
+
+# Runs the FRED NMI handler as if the CPU had delivered an NMI; used after NMI-caused VM exits.
+# The ERETS unblocks NMIs since the frame has the NMI bit set.
+# Like the CPU (without a red zone), we align the frame to 64 bytes. Unlike the CPU, we stay on
+# the current stack: NMIs remain blocked until the ERETS, so the NMI stack is not needed.
+.global thorFredDeliverNmi
+thorFredDeliverNmi:
+	push %rbp
+	mov %rsp, %rbp
+	and $-64, %rsp
+	pushq $0 # Reserved.
+	pushq $0 # Event data.
+	# SS slot: selector, NMI bit, vector 2, event type 2 (NMI), 64-bit mode.
+	mov %ss, %rax
+	movabs $((1 << 18) | (2 << 32) | (2 << 48) | (1 << 57)), %rcx
+	or %rcx, %rax
+	push %rax
+	push %rbp
+	pushfq
+	mov %cs, %rax
+	push %rax
+	lea 1f(%rip), %rax
+	push %rax
+	pushq $0 # Error code.
+	jmp thorFredRing0Entry
+1:
+	pop %rbp
+	ret

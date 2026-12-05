@@ -19,9 +19,10 @@ constexpr uint64_t XCR0_AVX512 = 7 << 5; // Opmask, ZMM_Hi256 and Hi16_ZMM.
 constexpr uint8_t UD_VECTOR = 6;
 constexpr uint8_t GP_VECTOR = 13;
 
-// Types of events that we inject.
+// Types of events that we inject or that cause exits.
 // VMX and SVM use the same encoding for these types.
 constexpr uint8_t kEventExternalInterrupt = 0;
+constexpr uint8_t kEventNmi = 2;
 constexpr uint8_t kEventHardwareException = 3;
 constexpr uint8_t kEventSoftwareInterrupt = 4;
 

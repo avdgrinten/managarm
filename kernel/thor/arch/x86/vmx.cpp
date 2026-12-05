@@ -13,6 +13,9 @@
 
 using namespace thor::x86_virt;
 
+extern "C" bool thorFredEnabled;
+extern "C" void thorFredDeliverNmi();
+
 namespace {
 	inline int vmptrld(PhysicalAddr vmcs) {
 		uint8_t ret;
@@ -59,6 +62,18 @@ namespace {
 			: "cc", "memory");
 
 		return tmp;
+	}
+
+	// NMIs exit instead of being delivered through the guest's IDT. The exit consumes the NMI
+	// and leaves NMIs blocked; we run the host's handler, whose return unblocks them.
+	inline void handleNmiExit() {
+		// FRED delivers INT 2 as a software interrupt and does not unblock NMIs on its return.
+		if(thorFredEnabled) {
+			thorFredDeliverNmi();
+			return;
+		}
+		// INT 2 switches to the NMI stack that nmiStub expects; its IRET unblocks NMIs.
+		asm volatile("int $2" : : : "memory");
 	}
 
 	inline uint32_t adjustControls(uint64_t msr, uint32_t desired, uint32_t required, const char *name) {
@@ -295,10 +310,11 @@ namespace thor::vmx {
 
 		//Set up basic controls.
 		auto trueControls = haveTrueControls();
-		// External interrupt exiting and (if available) the VMX-preemption timer.
+		// External interrupt exiting, NMI exiting and (if available) the VMX-preemption timer.
 		uint32_t pinControls = adjustControls(
 				trueControls ? IA32_VMX_TRUE_PINBASED_CTLS_MSR : MSR_IA32_VMX_PINBASED_CTLS,
-				1 | PIN_BASED_PREEMPTION_TIMER, 1, "pin-based");
+				1 | PIN_BASED_NMI_EXITING | PIN_BASED_PREEMPTION_TIMER,
+				1 | PIN_BASED_NMI_EXITING, "pin-based");
 		vmwrite(PIN_BASED_VM_EXEC_CONTROLS, pinControls);
 		havePreemptionTimer_ = pinControls & PIN_BASED_PREEMPTION_TIMER;
 		if(havePreemptionTimer_) {
@@ -694,6 +710,10 @@ namespace thor::vmx {
 
 				error = entryFailed ? vmread(VM_INSTRUCTION_ERROR) : 0;
 				reason = entryFailed ? ~UINT64_C(0) : vmread(VM_EXIT_REASON);
+				uint32_t exitInterruption = reason == VMEXIT_EXCEPTION_OR_NMI
+						? vmread(VM_EXIT_INTR_INFO) : 0;
+				if(reason == VMEXIT_EXCEPTION_OR_NMI && ((exitInterruption >> 8) & 7) == kEventNmi)
+					handleNmiExit();
 				if(reason == VMEXIT_EPT_VIOLATION || reason == VMEXIT_IO_INSTRUCTION
 						|| reason == VMEXIT_CR_ACCESS) {
 					qualification = vmread(EXIT_QUALIFICATION);
@@ -818,6 +838,8 @@ namespace thor::vmx {
 					|| reason == VMEXIT_PREEMPTION_TIMER) {
 				// The interrupt was handled when we re-enabled interrupts. Interrupt windows
 				// and the local APIC timer are handled before the next entry.
+			} else if(reason == VMEXIT_EXCEPTION_OR_NMI) {
+				// The NMI was handled right after the exit.
 			} else if(reason == VMEXIT_TRIPLE_FAULT) {
 				exitInfo.exitReason = kHelVmexitShutdown;
 				return exitInfo;

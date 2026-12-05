@@ -139,6 +139,7 @@ namespace thor::vmx {
 	constexpr uint64_t EPT_VIOLATION_ADDRESS             = 0x00002400;
 	constexpr uint64_t EPT_VIOLATION_FLAGS               = 0x00006400;
 	constexpr uint64_t EXIT_QUALIFICATION                = 0x00006400;
+	constexpr uint64_t VM_EXIT_INTR_INFO                 = 0x00004404;
 	constexpr uint64_t VM_EXIT_INSTRUCTION_LEN           = 0x0000440c;
 	constexpr uint64_t VM_ENTRY_INTR_INFO                = 0x00004016;
 	constexpr uint64_t VM_ENTRY_EXCEPTION_ERROR_CODE     = 0x00004018;
@@ -151,6 +152,7 @@ namespace thor::vmx {
 	constexpr uint64_t LDTR_ACCESS_RIGHT = (0x2 | 1 << 7);
 	constexpr uint64_t TR_ACCESS_RIGHT   = (0x3 | 1 << 7);
 
+	constexpr uint64_t VMEXIT_EXCEPTION_OR_NMI             = 0;
 	constexpr uint64_t VMEXIT_EXTERNAL_INTERRUPT           = 1;
 	constexpr uint64_t VMEXIT_TRIPLE_FAULT                 = 2;
 	constexpr uint64_t VMEXIT_INTERRUPT_WINDOW             = 7;
@@ -166,6 +168,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_XSETBV                       = 55;
 
 	constexpr uint64_t IA32_VMX_MISC_MSR              = 0x485;
+	constexpr uint64_t PIN_BASED_NMI_EXITING          = 1 << 3;
 	constexpr uint64_t PIN_BASED_PREEMPTION_TIMER     = 1 << 6;
 
 	constexpr uint64_t VMEXIT_CONTROLS_LONG_MODE      = 1 << 9;
