@@ -179,6 +179,11 @@ async::detached Controller::initialize() {
 
 	std::println("{} Initializing controller", this);
 
+	auto hciVersion = _space.load(cap_regs::hciversion);
+	if (hciVersion < 0x100)
+		std::println("{} Warning: Controller implements pre-release xHCI {:x}.{:02x}, which is not supported",
+				this, hciVersion >> 8, hciVersion & 0xFF);
+
 	// Stop the controller and wait for it to halt
 	operational.store(op_regs::usbcmd, usbcmd::run(false));
 
