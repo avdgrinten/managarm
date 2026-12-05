@@ -43,7 +43,10 @@ Ip4 &ip4() {
 }
 
 bool Ip4Router::addRoute(Route r) {
-	return routes.emplace(std::move(r)).second;
+	if(!routes.emplace(std::move(r)).second)
+		return false;
+	ip4().configChanged.raise();
+	return true;
 }
 
 bool Ip4Router::deleteEquivalentRoute(const Route &r) {
@@ -690,6 +693,7 @@ void Ip4::feedPacket(nic::MacAddress, nic::MacAddress,
 
 void Ip4::setLink(CidrAddress addr, std::weak_ptr<nic::Link> l) {
 	ips.emplace(addr, std::move(l));
+	configChanged.raise();
 }
 
 std::shared_ptr<nic::Link> Ip4::getLink(uint32_t addr) {

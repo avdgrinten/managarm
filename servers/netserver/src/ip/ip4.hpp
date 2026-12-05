@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <arch/bit.hpp>
 #include <arch/dma_structs.hpp>
+#include <async/sequenced-event.hpp>
 #include <helix/ipc.hpp>
 #include <map>
 #include <unordered_map>
@@ -200,6 +201,8 @@ struct Ip4 {
 	std::optional<uint32_t> findLinkIp(uint32_t ipOnNet, nic::Link *link);
 
 	async::result<std::optional<Ip4TargetInfo>> targetByRemote(uint32_t, std::shared_ptr<nic::Link> link = {});
+	// Raised when an address or route is added, i.e., when targetByRemote() may start to succeed.
+	async::sequenced_event configChanged;
 	async::result<protocols::fs::Error> sendFrame(Ip4TargetInfo,
 		void*, size_t,
 		uint16_t);

@@ -449,42 +449,59 @@ async::detached runNetconsole(uint32_t target, uint16_t port) {
 		uint16_t header[4] = {htons(port), htons(port), htons(headerSize + size), 0};
 		memcpy(buffer.data(), header, headerSize);
 
-		// Retry instead of dropping records that are logged before the link is up. Back off since
-		// each failed attempt logs a line itself.
+		// Retry instead of dropping records that are logged before the link is up, e.g. while
+		// DHCP is in progress. Configuration changes retry right away; the timeout covers failed
+		// ARP resolution and backs off since each failed attempt logs a line itself.
 		uint64_t delay = 1'000'000'000;
 		while(true) {
+			auto seq = ip4().configChanged.next_sequence() - 1;
 			auto ti = co_await ip4().targetByRemote(target);
 			if(ti && co_await ip4().sendFrame(std::move(*ti), buffer.data(), headerSize + size,
 					static_cast<uint16_t>(IpProto::udp)) == protocols::fs::Error::none)
 				break;
-			co_await helix::sleepFor(delay);
-			delay = std::min(delay * 2, uint64_t{60'000'000'000});
+			co_await async::race_and_cancel(
+				async::lambda([&](async::cancellation_token ct) -> async::result<void> {
+					co_await helix::sleepFor(delay, ct);
+				}),
+				async::lambda([&](async::cancellation_token ct) -> async::result<void> {
+					co_await ip4().configChanged.async_wait(seq, ct);
+				})
+			);
+			if(ip4().configChanged.next_sequence() - 1 == seq)
+				delay = std::min(delay * 2, uint64_t{60'000'000'000});
 		}
 	}
 }
 
 // Parses netserver.log=<ip>:<port>.
-void startNetconsole(frg::string_view arg) {
-	static bool netconsoleStarted = false;
-	if(netconsoleStarted)
-		return;
+async::detached startNetconsole() {
+	Cmdline cmdHelper;
+	auto cmdline = co_await cmdHelper.get();
+	frg::string_view log = "";
 
-	std::string str{arg.data(), arg.size()};
+	frg::array args = {
+		frg::option{"netserver.log", frg::as_string_view(log)},
+	};
+	frg::parse_arguments(cmdline.c_str(), args);
+
+	if(!log.size())
+		co_return;
+
+	std::string str{log.data(), log.size()};
 	auto colon = str.find(':');
 	in_addr target{};
 	uint16_t port = 0;
 	if(colon == std::string::npos
 			|| inet_pton(AF_INET, str.substr(0, colon).c_str(), &target) != 1) {
 		std::cout << "netserver: invalid netserver.log " << str << std::endl;
-		return;
+		co_return;
 	}
 	auto [end, ec] = std::from_chars(str.data() + colon + 1, str.data() + str.size(), port);
 	if(ec != std::errc{} || end != str.data() + str.size() || !port) {
 		std::cout << "netserver: invalid netserver.log " << str << std::endl;
-		return;
+		co_return;
 	}
 
-	netconsoleStarted = true;
 	runNetconsole(ntohl(target.s_addr), port);
 }
 
@@ -530,14 +547,12 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 	frg::string_view subnet = "";
 	frg::string_view gateway = "";
 	frg::string_view mac = "";
-	frg::string_view log = "";
 
 	frg::array args = {
 		frg::option{"netserver.ip", frg::as_string_view(station)},
 		frg::option{"netserver.subnet", frg::as_string_view(subnet)},
 		frg::option{"netserver.gateway", frg::as_string_view(gateway)},
 		frg::option{"netserver.mac", frg::as_string_view(mac)},
-		frg::option{"netserver.log", frg::as_string_view(log)},
 	};
 	frg::parse_arguments(cmdline.c_str(), args);
 
@@ -579,12 +594,10 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 	if(gateway.size())
 		gateway_valid = convert_ip(gateway, &gateway_ip);
 
-	bool linkConfigured = false;
 	if(~ntohl(subnet_mask.s_addr) && station_valid && subnet_valid) {
 		auto prefix = static_cast<uint8_t>(__builtin_clz(~ntohl(subnet_mask.s_addr)));
 		ip4().setLink({ntohl(station_ip.s_addr), prefix}, device);
 		ip4Router().addRoute({ {ntohl(station_ip.s_addr & subnet_mask.s_addr), prefix}, device });
-		linkConfigured = true;
 	}
 
 	if(gateway_valid) {
@@ -593,10 +606,6 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 		default_route.source = ntohl(station_ip.s_addr);
 		ip4Router().addRoute(std::move(default_route));
 	}
-
-	// Started after the default route so that an off-link target is reachable right away.
-	if(linkConfigured && log.size())
-		startNetconsole(log);
 
 	nl::broadcastNewLink(device);
 
@@ -1012,6 +1021,7 @@ int main() {
 	loopbackRoute.source = INADDR_LOOPBACK;
 	ip4Router().addRoute(loopbackRoute);
 
+	startNetconsole();
 	async::detach(protocols::svrctl::serveControl(&controlOps));
 	advertise();
 	async::run_forever(helix::currentDispatcher);
