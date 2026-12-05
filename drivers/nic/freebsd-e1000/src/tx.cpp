@@ -137,18 +137,14 @@ async::result<void> E1000Nic::txInit() {
 }
 
 void E1000Nic::reap_tx_buffers() {
-	auto n = _txIndex;
-
-	for (;;) {
-		struct e1000_tx_desc* desc = &_txd[n];
+	while(_txCleanIndex != _txIndex) {
+		struct e1000_tx_desc* desc = &_txd[_txCleanIndex];
 
 		if(!(desc->upper.fields.status & E1000_TXD_STAT_DD)) {
 			break;
 		}
 
 		desc->upper.fields.status = 0;
-		++n;
+		++_txCleanIndex;
 	}
-
-	_txIndex = n;
 }

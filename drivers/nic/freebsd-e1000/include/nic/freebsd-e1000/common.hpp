@@ -3,6 +3,7 @@
 #include <arch/io_space.hpp>
 #include <arch/mem_space.hpp>
 #include <async/basic.hpp>
+#include <async/recurring-event.hpp>
 #include <helix/memory.hpp>
 #include <netserver/nic.hpp>
 #include <core/queue.hpp>
@@ -73,6 +74,10 @@ private:
 
 	QueueIndex _rxIndex;
 	QueueIndex _txIndex;
+	// Oldest TX descriptor that has not been reaped yet.
+	QueueIndex _txCleanIndex;
+	async::recurring_event _txDoneEvent;
+	bool _linkUp = false;
 
 	arch::dma_array<struct e1000_rx_desc> _rxd;
 	arch::dma_array<DescriptorSpace> _rxdbuf;

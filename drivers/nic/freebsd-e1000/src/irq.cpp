@@ -18,12 +18,17 @@ async::detached E1000Nic::processIrqs() {
 		if(status & E1000_ICR_LSC) {
 			bool linkUp = E1000_READ_REG(&_hw, E1000_STATUS) & E1000_STATUS_LU;
 			printf("e1000: link %s\n", linkUp ? "up" : "down");
+			_linkUp = linkUp;
+			// Senders that wait for a free descriptor drop their frames if the link went down.
+			_txDoneEvent.raise();
 			status &= ~E1000_ICR_LSC;
 		}
 
-		/* Ignore TX queue empty and TX writeback interrupts for now */
-		if(status & (E1000_ICR_TXQE | E1000_ICR_TXDW))
+		// send() may be waiting for a free TX descriptor.
+		if(status & (E1000_ICR_TXQE | E1000_ICR_TXDW)) {
+			_txDoneEvent.raise();
 			status &= ~(E1000_ICR_TXQE | E1000_ICR_TXDW);
+		}
 
 		if(status & E1000_ICR_RXT0) {
 			if(e1000_log_trace)

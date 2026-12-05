@@ -35,6 +35,7 @@
 #include <core/cmdline.hpp>
 #include <frg/cmdline.hpp>
 #include <helix/ipc.hpp>
+#include <helix/timer.hpp>
 #include <memory>
 #include <net/ethernet.h>
 #include <nic/freebsd-e1000/common.hpp>
@@ -52,7 +53,8 @@ E1000Nic::E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpac
   dmaSpace_{_dmaRealm.attachDmaSpace(dmaSpaceHandle_, iommuActive)},
   _device{std::move(device)},
   _rxIndex(0, RX_QUEUE_SIZE),
-  _txIndex(0, TX_QUEUE_SIZE) {}
+  _txIndex(0, TX_QUEUE_SIZE),
+  _txCleanIndex(0, TX_QUEUE_SIZE) {}
 
 async::result<bool> E1000Nic::init() {
 	auto info = co_await _device.getPciInfo();
@@ -255,13 +257,35 @@ async::result<bool> E1000Nic::init() {
 
 	E1000_WRITE_REG(&_hw, E1000_IMS, IMS_ENABLE_MASK);
 
+	// LSC only reports changes that happen from now on.
+	_linkUp = E1000_READ_REG(&_hw, E1000_STATUS) & E1000_STATUS_LU;
+
 	processIrqs();
 
 	co_return true;
 }
 
 async::result<void> E1000Nic::send(const arch::dma_buffer_view buf) {
-	reap_tx_buffers();
+	// One descriptor stays free since TDT == TDH means that the ring is empty.
+	while(true) {
+		// The NIC stops transmitting without link, so frames would only pile up.
+		if(!_linkUp)
+			co_return;
+
+		reap_tx_buffers();
+		if(_txIndex + 1 != _txCleanIndex)
+			break;
+
+		// Like Linux' 5 s TX watchdog, give up on a ring that stopped draining.
+		async::cancellation_event ev;
+		helix::TimeoutCancellation timeout{5'000'000'000, ev};
+		bool completed = co_await _txDoneEvent.async_wait(ev);
+		co_await timeout.retire();
+		if(!completed) {
+			printf("e1000: TX ring stopped draining, dropping frame\n");
+			co_return;
+		}
+	}
 
 	memcpy(&_txdbuf[_txIndex], buf.data(), buf.size());
 	struct e1000_tx_desc* desc = &_txd[_txIndex];
