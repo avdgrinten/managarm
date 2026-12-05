@@ -32,6 +32,15 @@ struct FbDisplay final : TextDisplay {
 		_window = reinterpret_cast<uint32_t *>(ptr);
 	}
 
+	// Lets the kernel draw even if userspace claimed the device.
+	// Returns false if the device is not usable anymore.
+	bool takeBackOnPanic() {
+		if(!_device->isUsableOnPanic())
+			return false;
+		_tookBackOnPanic.store(true, std::memory_order_relaxed);
+		return true;
+	}
+
 	size_t getWidth() override;
 	size_t getHeight() override;
 
@@ -40,9 +49,16 @@ struct FbDisplay final : TextDisplay {
 	void setBlanks(unsigned int x, unsigned int y, int count, int bg) override;
 
 private:
+	bool _isAccessible() {
+		if(_tookBackOnPanic.load(std::memory_order_relaxed))
+			return _device->isUsableOnPanic();
+		return !_device->isSuspended();
+	}
+
 	void _clearScreen(uint32_t rgb_color);
 
 	KernelDevice *_device;
+	std::atomic<bool> _tookBackOnPanic{false};
 	volatile uint32_t *_window;
 	unsigned int _width;
 	unsigned int _height;
@@ -59,7 +75,7 @@ size_t FbDisplay::getHeight() {
 
 void FbDisplay::setChars(unsigned int x, unsigned int y,
 		const char *c, int count, int fg, int bg) {
-	if(_device->isSuspended())
+	if(!_isAccessible())
 		return;
 	renderChars((void *)_window, _pitch, x, y, c, count, fg, bg,
 			std::integral_constant<int, fontWidth>{},
@@ -67,7 +83,7 @@ void FbDisplay::setChars(unsigned int x, unsigned int y,
 }
 
 void FbDisplay::setBlanks(unsigned int x, unsigned int y, int count, int bg) {
-	if(_device->isSuspended())
+	if(!_isAccessible())
 		return;
 	auto bg_rgb = (bg < 0) ? defaultBg : rgbColor[bg];
 
@@ -83,7 +99,7 @@ void FbDisplay::setBlanks(unsigned int x, unsigned int y, int count, int bg) {
 }
 
 void FbDisplay::_clearScreen(uint32_t rgb_color) {
-	if(_device->isSuspended())
+	if(!_isAccessible())
 		return;
 	auto dest_line = _window;
 	for(size_t i = 0; i < _height; i++) {
@@ -140,6 +156,18 @@ void initializeBootFb(uint64_t address, uint64_t pitch, uint64_t width,
 	bootScreen.initialize(bootDisplay.get());
 
 	enableLogHandler(bootScreen.get());
+}
+
+void showPanicScreen() {
+	// Panics can happen before the boot screen is set up.
+	if(!bootScreen)
+		return;
+	if(!bootDisplay->takeBackOnPanic())
+		return;
+	bootScreen->showPanic();
+
+	// Write-combining buffers are not necessarily flushed before the CPU halts for good.
+	std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 void transitionBootFb() {

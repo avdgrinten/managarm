@@ -1,4 +1,5 @@
 
+#include <iterator>
 #include <thor-internal/framebuffer/boot-screen.hpp>
 #include <thor-internal/kernel-log.hpp>
 
@@ -113,6 +114,33 @@ void BootScreen::flushUrgent() {
 	_urgentGen.fetch_add(1, std::memory_order_relaxed);
 }
 
+void BootScreen::showPanic() {
+	constexpr int bannerFg = 15;
+	constexpr int bannerBg = 1;
+	constexpr frg::string_view lines[] = {
+		"",
+		"  Kernel panic",
+		"  The system is halted.",
+		"",
+	};
+	constexpr size_t numLines = std::size(lines);
+
+	// Screens that are too small for the banner only display the log.
+	if(_height > numLines + 1) {
+		for(size_t y = 0; y < numLines; y++) {
+			auto n = frg::min(_width, lines[y].size());
+			if(n)
+				_display->setChars(0, y, lines[y].data(), n, bannerFg, bannerBg);
+			_display->setBlanks(n, y, _width - n, bannerBg);
+		}
+		_reservedRows.store(numLines, std::memory_order_relaxed);
+	}
+
+	// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
+	auto topPtr = _topPtr.load(std::memory_order_relaxed);
+	redraw(topPtr);
+}
+
 void BootScreen::redrawUntilStable() {
 	uint64_t expectedTopPtr;
 	uint64_t topPtr;
@@ -141,8 +169,11 @@ void BootScreen::redrawUntilStable() {
 void BootScreen::redraw(uint64_t &topPtr) {
 	char buffer[logLineLength];
 
+	// Read this only once: showPanic() may change it while other CPUs are redrawing.
+	auto reservedRows = _reservedRows.load(std::memory_order_relaxed);
+
 	// The last row is always left blank.
-	auto numRows = _height - 1;
+	auto numRows = _height - 1 - reservedRows;
 
 	// Drop records until the tail of the log ring fits onto the screen.
 	auto numRecords = countRecords(topPtr);
@@ -163,13 +194,13 @@ void BootScreen::redraw(uint64_t &topPtr) {
 		if(!success)
 			break;
 
-		renderLine(y, {buffer, size});
+		renderLine(reservedRows + y, {buffer, size});
 		ptr = nextPtr;
 		y++;
 	}
 
 	// Clear the rows that no record is rendered to.
-	for(; y < _height; y++)
+	for(y += reservedRows; y < _height; y++)
 		_display->setBlanks(0, y, _width, -1);
 }
 

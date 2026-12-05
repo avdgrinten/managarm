@@ -6,6 +6,7 @@
 #include <thor-internal/arch/stack.hpp>
 #include <thor-internal/arch-generic/ints.hpp>
 #include <thor-internal/fiber.hpp>
+#include <thor-internal/framebuffer/fb.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/main.hpp>
 
@@ -210,8 +211,10 @@ namespace {
 void panic() {
 	disableInts();
 	// Only the first panic stops the other CPUs; this also covers nested panics.
-	if(!panicking.exchange(true, std::memory_order_seq_cst))
+	if(!panicking.exchange(true, std::memory_order_seq_cst)) {
 		stopOtherCpus();
+		showPanicScreen();
+	}
 	while(true)
 		halt();
 }

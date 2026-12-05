@@ -7,7 +7,8 @@
 
 namespace thor {
 
-// Stops the other CPUs (as far as they can be interrupted) and halts the current CPU.
+// Stops the other CPUs (as far as they can be interrupted), displays the panic screen
+// and halts the current CPU.
 // This does not flush logs that are still queued for the log drain.
 // Hence, a bare panic() is only valid within the logging infrastructure itself, which cannot log.
 // Other code paths should either use panicLogger(), or urgentLogger() followed by panic().
