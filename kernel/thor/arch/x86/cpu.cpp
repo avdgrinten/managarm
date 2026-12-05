@@ -552,6 +552,11 @@ static initgraph::Task enumerateCpuFeaturesTask{&globalInitEngine, "x86.enumerat
 				debugLogger() << "thor: NRIPS support is required for SVM" << frg::endlog;
 				return false;
 			}
+			// Decode assists report the operands of MOV to CRx, which we emulate.
+			if(!(svmFeatures & (1 << 7))) { // CPUID.8000_000A.EDX[DecodeAssists]
+				debugLogger() << "thor: Decode assists are required for SVM" << frg::endlog;
+				return false;
+			}
 
 			return true;
 		}();

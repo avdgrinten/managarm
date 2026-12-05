@@ -28,8 +28,8 @@ constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
 constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
 constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
 
-// CR4 bits that the guest changes without exits. Unlike e.g., PKE, KL, UINTR, CET or FRED,
-// these features have no state that we would have to switch on entries and exits.
+// CR4 bits that the guest can set (on VMX, without exits). Unlike e.g., PKE, KL, UINTR, CET or
+// FRED, these features have no state that we would have to switch on entries and exits.
 constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
 		| (UINT64_C(1) << 1) // PVI.
 		| (UINT64_C(1) << 2) // TSD.
