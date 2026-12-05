@@ -21,6 +21,7 @@ namespace thor::vmx {
 	constexpr uint64_t VM_ENTRY_CONTROLS                 = 0x00004012;
 	constexpr uint64_t MSR_IA32_VMX_ENTRY_CTLS           = 0x00000484;
 	constexpr uint64_t VM_ENTRY_IA32E_MODE               = 0x00000200;
+	constexpr uint64_t VM_ENTRY_LOAD_IA32_EFER           = 0x00008000;
 	constexpr uint64_t HOST_CR0                          = 0x00006c00;
 	constexpr uint64_t HOST_CR3                          = 0x00006c02;
 	constexpr uint64_t HOST_CR4                          = 0x00006c04;
@@ -206,6 +207,10 @@ namespace thor::vmx {
 		uint64_t r15;
 		uint64_t cr2;
 	};
+
+	// Checks that the CPU supports the VMX controls and EPT features that vCPUs rely on.
+	// Must only be called on CPUs that support VMX.
+	bool checkCapabilities();
 
 	bool vmxon();
 

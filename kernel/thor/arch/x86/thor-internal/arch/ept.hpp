@@ -22,12 +22,15 @@ namespace thor::vmx {
 
 // Whether the CPU supports accessed and dirty flags in EPT entries (IA32_VMX_EPT_VPID_CAP bit 21).
 extern bool eptAccessedDirty;
+// Whether the CPU supports single-context INVEPT (IA32_VMX_EPT_VPID_CAP bit 25).
+extern bool eptInveptSingleContext;
 
 // Returns the EPT pointer (as used by the VMCS and by INVEPT) for the given root table.
 uint64_t eptPointer(PhysicalAddr rootTable);
 
-// Invalidates the cached translations of the EPT with the given root table on this CPU.
-void inveptSingleContext(PhysicalAddr rootTable);
+// Invalidates the cached translations of the EPT with the given root table on this CPU
+// (and those of all other EPTs if the CPU lacks single-context INVEPT).
+void invalidateEpt(PhysicalAddr rootTable);
 
 struct EptPtr {
 	uint64_t eptp;
