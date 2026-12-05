@@ -5,6 +5,7 @@
 #include <frg/bitops.hpp>
 #include <lil/imports.h>
 #include <lil/intel.h>
+#include <protocols/svrctl/server.hpp>
 
 #include "debug.hpp"
 #include "gfx.hpp"
@@ -59,6 +60,12 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	std::vector<drm_core::Assignment> assignments;
 
 	apertureHandle_ = co_await _hwDevice.accessBar(2);
+
+	auto sd = protocols::svrctl::getServerData();
+	std::array<uintptr_t, 2> ports = { 0x3C4, 0x3C5 };
+	HelHandle handle;
+	HEL_CHECK(helAccessIo(sd.hardwareAccess, ports.data(), ports.size(), &handle));
+	HEL_CHECK(helEnableIo(handle));
 
 	std::println("gfx/intel-lil: attempting GPU init");
 	auto success = lil_init_gpu(&_gpu, &_hwDevice, _pchDevId);
@@ -275,7 +282,7 @@ std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
 
 	assert(bo->getSize() >= pitch * height);
 
-	auto fb = std::make_shared<FrameBuffer>(this, bo, pixel_pitch);
+	auto fb = std::make_shared<FrameBuffer>(this, bo, pitch);
 	fb->setupWeakPtr(fb);
 	registerObject(fb.get());
 
@@ -389,10 +396,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		}
 
 		if (fb && fb->getBufferObject()) {
-			auto pitch = frg::align_up(drm_mode->hdisplay * 4, 64);
-
 			if (!lil_plane->update_surface(
-			        _device->_gpu, lil_plane, fb->getBufferObject()->getAddress(), pitch
+			        _device->_gpu, lil_plane, fb->getBufferObject()->getAddress(), fb->getPitch()
 			    )) {
 				lil_panic("primary plane update failed");
 			}
@@ -446,11 +451,11 @@ GfxDevice::Encoder::Encoder(GfxDevice *device)
 : drm_core::Encoder{device, device->allocator.allocate()} {}
 
 GfxDevice::FrameBuffer::FrameBuffer(
-    GfxDevice *device, std::shared_ptr<GfxDevice::BufferObject> bo, uint32_t pixel_pitch
+    GfxDevice *device, std::shared_ptr<GfxDevice::BufferObject> bo, uint32_t pitch
 )
 : drm_core::FrameBuffer{device, device->allocator.allocate()} {
 	_bo = bo;
-	_pixelPitch = pixel_pitch;
+	_pitch = pitch;
 }
 
 void GfxDevice::FrameBuffer::notifyDirty() {}

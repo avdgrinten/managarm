@@ -4,3 +4,6 @@ exec: /usr/bin/gfx_intel_lil
 files:
   - /usr/bin/gfx_intel_lil
   - /usr/lib/libdrm_core.so
+owned_tokens:
+  # The VGA sequencer ports are legacy PIO that is not exposed as a PCI BAR.
+  - 'access:thor.hardware'
