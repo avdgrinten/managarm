@@ -9,6 +9,7 @@
 
 #include "net.hpp"
 #include <core/clock.hpp>
+#include <core/cmdline.hpp>
 #include <core/memory-info.hpp>
 #include "devserver.hpp"
 #include "netlink/nl-socket.hpp"
@@ -34,6 +35,7 @@
 #include "vsock.hpp"
 
 #include <bragi/helpers-std.hpp>
+#include <frg/cmdline.hpp>
 #include <kerncfg.bragi.hpp>
 #include <posix.bragi.hpp>
 
@@ -218,6 +220,17 @@ async::result<void> enumeratePm() {
 	foundPm.raise();
 }
 
+bool debugFaults = false;
+
+async::result<void> parseCmdline() {
+	Cmdline cmdlineHelper{};
+	auto cmdline = co_await cmdlineHelper.get();
+	frg::array args = {
+		frg::option{"posix.debug-faults", frg::store_true(debugFaults)},
+	};
+	frg::parse_arguments({cmdline.data(), cmdline.size()}, args);
+}
+
 // --------------------------------------------------------
 // main() function
 // --------------------------------------------------------
@@ -225,6 +238,7 @@ async::result<void> enumeratePm() {
 async::detached runInit() {
 	co_await posix::ostContext.create();
 	co_await enumerateKerncfg();
+	co_await parseCmdline();
 	co_await enumerateSwapserver();
 	co_await devserver::enumerate();
 	async::detach(enumeratePm());

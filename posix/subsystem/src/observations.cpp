@@ -1,7 +1,6 @@
 #include <signal.h>
 #include <print>
 
-#include "gdbserver.hpp"
 #include "observations.hpp"
 #include "ostrace.hpp"
 
@@ -844,13 +843,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						"during synchronous SIGILL" "\e[39m" << std::endl;
 			bool killed;
 			co_await self->threadGroup()->signalContext()->acceptSignalAndRaiseContext(item, self.get(), killed);
-			if(killed) {
-				if(debugFaults) {
-					launchGdbServer(self.get());
-					co_await async::suspend_indefinitely(async::cancellation_token{});
-				}
+			if(killed)
 				break;
-			}
 			HEL_CHECK(helResume(thread.getHandle()));
 		}else if(observe.observation() == kHelObserveDivByZero) {
 			printf("\e[31mposix: Divide by zero in process %s\e[39m\n", self->path().c_str());
