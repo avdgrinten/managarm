@@ -90,17 +90,6 @@ namespace {
 	// The IA32_VMX_CR{0,4}_FIXED{0,1} MSRs, read once by vmxon().
 	uint64_t cr0Fixed0, cr0Fixed1, cr4Fixed0, cr4Fixed1;
 
-	constexpr uint64_t CR0_PE = UINT64_C(1) << 0;
-	constexpr uint64_t CR0_TS = UINT64_C(1) << 3;
-	constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
-	constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
-	constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
-	constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
-	constexpr uint64_t CR4_LA57 = UINT64_C(1) << 12;
-	constexpr uint64_t CR4_PCIDE = UINT64_C(1) << 17;
-	constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
-	constexpr uint64_t EFER_LME = UINT64_C(1) << 8;
-	constexpr uint64_t EFER_LMA = UINT64_C(1) << 10;
 	constexpr uint32_t MSR_CSTAR = 0xC0000083;
 
 	// Bits of CR0/CR4 that VMX forces to 1 in the guest.
@@ -127,26 +116,6 @@ namespace {
 	uint64_t guestCr4(uint64_t cr4) {
 		return (cr4 | cr4Forced()) & cr4Fixed1;
 	}
-
-	// CR4 bits that the guest changes without exits. Unlike e.g., PKE, KL, UINTR, CET or FRED,
-	// these features have no state that we would have to switch on entries and exits.
-	constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
-			| (UINT64_C(1) << 1) // PVI.
-			| (UINT64_C(1) << 2) // TSD.
-			| (UINT64_C(1) << 3) // DE.
-			| (UINT64_C(1) << 4) // PSE.
-			| CR4_PAE
-			| (UINT64_C(1) << 6) // MCE.
-			| (UINT64_C(1) << 7) // PGE.
-			| (UINT64_C(1) << 8) // PCE.
-			| (UINT64_C(1) << 9) // OSFXSR.
-			| (UINT64_C(1) << 10) // OSXMMEXCPT.
-			| (UINT64_C(1) << 11) // UMIP.
-			| CR4_LA57
-			| (UINT64_C(1) << 16) // FSGSBASE.
-			| CR4_PCIDE
-			| (UINT64_C(1) << 20) // SMEP.
-			| (UINT64_C(1) << 21); // SMAP.
 
 	// CR4 bits whose writes exit: all bits that the guest does not own. This includes OSXSAVE,
 	// which tells us whether XCR0 needs to be switched.

@@ -10,18 +10,54 @@
 #include <thor-internal/timer.hpp>
 #include <x86/machine.hpp>
 
+using namespace thor::x86_virt;
+
 // Saves the host's VMSAVE state to hostSave and restores it before returning.
 extern "C" void svmVmRun(thor::svm::GprState *gprs, PhysicalAddr vmcb, PhysicalAddr hostSave);
 
 namespace {
 
 constexpr uint64_t EFER_SVME = 1 << 12;
-constexpr uint64_t CR0_PE = 1 << 0;
-constexpr uint64_t CR4_OSXSAVE = 1 << 18;
 
 constexpr uint8_t DB_VECTOR = 1;
 constexpr uint8_t AC_VECTOR = 17;
 constexpr uint8_t MC_VECTOR = 18;
+
+// The L bit in the attributes of the VMCB's CS.
+constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
+
+// The CR0 that the CPU runs the guest with. CD and NW never reach the CPU since they would
+// disable the caches of the host CPU; SVM has no read shadow, so the guest reads them as zero.
+// ET is hardwired to one on real CPUs.
+uint64_t guestCr0(uint64_t cr0) {
+	return (cr0 | CR0_ET) & ~(CR0_CD | CR0_NW);
+}
+
+// CR4 bits that the guest can set; writes that set other bits raise #GP. Determined by init().
+uint64_t cr4Supported;
+
+uint64_t determineCr4Supported() {
+	auto features = common::x86::cpuid(common::x86::kCpuIndexFeatures);
+	auto extended = common::x86::cpuid(common::x86::kCpuIndexStructuredExtendedFeaturesEnum);
+
+	// All CPUs that support long mode implement the bits below UMIP.
+	uint64_t supported = cr4GuestOwned & 0x7FF;
+	if(extended[2] & (1 << 2))
+		supported |= UINT64_C(1) << 11; // UMIP.
+	if(extended[2] & (1 << 16))
+		supported |= CR4_LA57;
+	if(extended[1] & (1 << 0))
+		supported |= UINT64_C(1) << 16; // FSGSBASE.
+	if(features[2] & (1 << 17))
+		supported |= CR4_PCIDE;
+	if(thor::getGlobalCpuFeatures()->haveXsave)
+		supported |= CR4_OSXSAVE;
+	if(extended[1] & (1 << 7))
+		supported |= UINT64_C(1) << 20; // SMEP.
+	if(extended[1] & (1 << 20))
+		supported |= UINT64_C(1) << 21; // SMAP.
+	return supported;
+}
 
 } // namespace
 
@@ -37,6 +73,8 @@ namespace thor::svm {
 
 		auto hsaveRegion = physicalAllocator->allocateInfallible(PhysicalKind::pinned);
 		common::x86::wrmsr(0xC0010117, hsaveRegion);
+
+		cr4Supported = determineCr4Supported();
 
 		return true;
 	}
@@ -64,11 +102,16 @@ namespace thor::svm {
 		vmcb->iceptIntr = 1;
 		vmcb->iceptNmi = 1;
 		vmcb->iceptSmi = 1;
+		// Otherwise, the CPU would take an INIT of the host while it is in the guest.
+		vmcb->iceptInit = 1;
 
 		vmcb->iceptHlt = 1;
 		vmcb->iceptCpuid = 1;
 		vmcb->iceptRdpmc = 1;
 		vmcb->iceptInvd = 1;
+		vmcb->iceptWbinvd = 1;
+		vmcb->iceptInvlpga = 1;
+		vmcb->iceptRdtscp = 1;
 		vmcb->iceptSkinit = 1;
 		vmcb->iceptXsetbv = 1;
 		vmcb->iceptRdpru = 1;
@@ -77,6 +120,10 @@ namespace thor::svm {
 		vmcb->iceptShutdown = 1;
 
 		vmcb->iceptEferWrite = 1;
+		// SVM cannot let the guest own individual CR4 bits; hence, all writes exit.
+		vmcb->iceptCrWrites = 1 << 4;
+		// Writes to CR0 only exit if they change bits other than TS and MP.
+		vmcb->iceptCr0Writes = 1;
 		vmcb->vIntMasking = 1;
 
 		vmcb->nptEnable = 1;
@@ -111,7 +158,7 @@ namespace thor::svm {
 
 		// VMRUN requires the guest's EFER.SVME to be set, see storeRegs() and loadRegs().
 		vmcb->efer = EFER_SVME;
-		vmcb->cr0 = (1 << 4) | (1 << 29) | (1 << 30); // cr0 state at CPU reset
+		vmcb->cr0 = guestCr0((1 << 4) | (1 << 29) | (1 << 30)); // cr0 state at CPU reset
 		vmcb->dr6 = 0xFFFF0FF0; // State at reset
 		vmcb->dr7 = 0x400; // State at reset
 
@@ -303,7 +350,8 @@ namespace thor::svm {
 			case kSvmExitIntr:
 			case kSvmExitNmi:
 			case kSvmExitSmi:
-				// The host handled the interrupt (or NMI, SMI) once GIF and IF were set again.
+			case kSvmExitInit:
+				// The host handled the interrupt (or NMI, SMI, INIT) once GIF and IF were set again.
 				break;
 
 			case kSvmExitVintr:
@@ -345,6 +393,29 @@ namespace thor::svm {
 				break;
 			}
 
+			case kSvmExitCr0SelWrite:
+				// Decode assists do not report the operand of LMSW.
+				// TODO: Decode LMSW (which only exits if it changes PE or EM).
+				if(!(vmcb->exitinfo1 & (UINT64_C(1) << 63))) {
+					infoLogger() << "svm: LMSW that changes CR0.PE or CR0.EM is not supported"
+							<< frg::endlog;
+					reason.exitReason = kHelVmexitUnknownPlatformSpecificExitCode;
+					reason.code = code;
+					return reason;
+				}
+				if(writeCr0(readCrOperand())) {
+					vmcb->rip = vmcb->nextRip;
+					vmcb->irqShadow = 0;
+				}
+				break;
+
+			case kSvmExitCr4Write:
+				if(writeCr4(readCrOperand())) {
+					vmcb->rip = vmcb->nextRip;
+					vmcb->irqShadow = 0;
+				}
+				break;
+
 			case kSvmExitMsr: {
 				uint32_t index = gprState.rcx;
 				if(!isVirtualLapicMsr(index)) {
@@ -378,9 +449,15 @@ namespace thor::svm {
 			case kSvmExitStgi:
 			case kSvmExitClgi:
 			case kSvmExitSkinit:
+			case kSvmExitInvlpga:
 				// For the guest, EFER.SVME is clear.
 			case kSvmExitRsm:
 			case kSvmExitRdpru:
+				queueException(x86_virt::UD_VECTOR, false, 0);
+				break;
+
+			case kSvmExitRdtscp:
+				// We do not virtualize TSC_AUX.
 				queueException(x86_virt::UD_VECTOR, false, 0);
 				break;
 
@@ -390,7 +467,9 @@ namespace thor::svm {
 				break;
 
 			case kSvmExitInvd:
-				// INVD would discard dirty cache lines of the host.
+			case kSvmExitWbinvd:
+				// INVD would discard dirty cache lines of the host; WBINVD would stall the host CPU
+				// while it flushes all caches.
 				vmcb->rip = vmcb->nextRip;
 				vmcb->irqShadow = 0;
 				break;
@@ -466,10 +545,11 @@ namespace thor::svm {
 		vmcb->rsp = regs->rsp;
 		vmcb->rflags = regs->rflags;
 
-		vmcb->cr0 = regs->cr0;
+		vmcb->cr0 = guestCr0(regs->cr0);
 		vmcb->cr2 = regs->cr2;
 		vmcb->cr3 = regs->cr3;
-		vmcb->cr4 = regs->cr4;
+		// The bits that we do not virtualize are dropped.
+		vmcb->cr4 = regs->cr4 & cr4Supported;
 
 		// VMRUN fails if EFER.SVME is clear.
 		vmcb->efer = regs->efer | EFER_SVME;
@@ -593,6 +673,83 @@ namespace thor::svm {
 		vmcb->sysenter_esp = msrs->sysenterEsp;
 		vmcb->sysenter_eip = msrs->sysenterEip;
 		guestXcr0_ = msrs->xcr0;
+		return true;
+	}
+
+	uint64_t Vcpu::readGpr(unsigned index) {
+		const uint64_t *slots[16] = {
+			nullptr /* RAX is part of the VMCB. */, &gprState.rcx, &gprState.rdx, &gprState.rbx,
+			nullptr /* RSP is part of the VMCB. */, &gprState.rbp, &gprState.rsi, &gprState.rdi,
+			&gprState.r8, &gprState.r9, &gprState.r10, &gprState.r11,
+			&gprState.r12, &gprState.r13, &gprState.r14, &gprState.r15,
+		};
+		if(index == 0)
+			return vmcb->rax;
+		if(index == 4)
+			return vmcb->rsp;
+		return *slots[index];
+	}
+
+	uint64_t Vcpu::readCrOperand() {
+		// With decode assists, EXITINFO1 holds the number of the GPR.
+		auto value = readGpr(vmcb->exitinfo1 & 0xF);
+		// Outside of 64-bit mode, only the low 32 bits of GPRs are used.
+		if(!in64BitMode())
+			value &= 0xFFFF'FFFF;
+		return value;
+	}
+
+	bool Vcpu::in64BitMode() {
+		return (vmcb->efer & EFER_LMA) && (vmcb->cs.attrib & CS_ATTRIB_LONG);
+	}
+
+	bool Vcpu::writeCr0(uint64_t value) {
+		if((value >> 32) || ((value & CR0_PG) && !(value & CR0_PE))
+				|| ((value & CR0_NW) && !(value & CR0_CD))) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
+
+		// The instruction did not execute, so we need to (de)activate long mode
+		// like the CPU would.
+		uint64_t old = vmcb->cr0;
+		uint64_t efer = vmcb->efer;
+		// Paging cannot be disabled in 64-bit mode or while PCIDs are enabled.
+		if(!(value & CR0_PG) && (old & CR0_PG)
+				&& (in64BitMode() || (vmcb->cr4 & CR4_PCIDE))) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
+		if((value & CR0_PG) && !(old & CR0_PG) && (efer & EFER_LME)) {
+			// Long mode can only be activated with PAE and from a CS that has L clear.
+			if(!(vmcb->cr4 & CR4_PAE) || (vmcb->cs.attrib & CS_ATTRIB_LONG)) {
+				queueException(GP_VECTOR, true, 0);
+				return false;
+			}
+			vmcb->efer = efer | EFER_LMA;
+		} else if(!(value & CR0_PG) && (old & CR0_PG) && (efer & EFER_LMA)) {
+			vmcb->efer = efer & ~EFER_LMA;
+		}
+
+		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
+		vmcb->cr0 = guestCr0(value);
+		return true;
+	}
+
+	bool Vcpu::writeCr4(uint64_t value) {
+		uint64_t old = vmcb->cr4;
+		bool longMode = vmcb->efer & EFER_LMA;
+		// PCIDs can only be enabled in long mode while CR3[11:0] is zero.
+		bool invalidPcide = (value & CR4_PCIDE) && !(old & CR4_PCIDE)
+				&& (!longMode || (vmcb->cr3 & 0xFFF));
+		// The paging mode cannot change in long mode.
+		bool invalidPaging = longMode && (!(value & CR4_PAE) || ((value ^ old) & CR4_LA57));
+		if((value & ~cr4Supported) || invalidPcide || invalidPaging) {
+			queueException(GP_VECTOR, true, 0);
+			return false;
+		}
+		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
+		vmcb->cr4 = value;
 		return true;
 	}
 

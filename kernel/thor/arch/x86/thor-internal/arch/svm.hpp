@@ -213,18 +213,22 @@ namespace thor::svm {
 	static_assert(offsetof(GprState, dr3) == THOR_SVM_GPR_STATE_DR3);
 
 	enum {
+		kSvmExitCr4Write = 0x14,
 		// Exception intercepts are 0x40 plus the vector.
 		kSvmExitExceptionDb = 0x41,
 		kSvmExitExceptionAc = 0x51,
 		kSvmExitIntr = 0x60,
 		kSvmExitNmi = 0x61,
 		kSvmExitSmi = 0x62,
+		kSvmExitInit = 0x63,
 		kSvmExitVintr = 0x64,
+		kSvmExitCr0SelWrite = 0x65,
 		kSvmExitRdpmc = 0x6F,
 		kSvmExitCpuid = 0x72,
 		kSvmExitRsm = 0x73,
 		kSvmExitInvd = 0x76,
 		kSvmExitHlt = 0x78,
+		kSvmExitInvlpga = 0x7A,
 		kSvmExitIoio = 0x7B,
 		kSvmExitMsr = 0x7C,
 		kSvmExitShutdown = 0x7F,
@@ -235,6 +239,8 @@ namespace thor::svm {
 		kSvmExitStgi = 0x84,
 		kSvmExitClgi = 0x85,
 		kSvmExitSkinit = 0x86,
+		kSvmExitRdtscp = 0x87,
+		kSvmExitWbinvd = 0x89,
 		kSvmExitXsetbv = 0x8D,
 		kSvmExitRdpru = 0x8E,
 		kSvmExitNPTFault = 0x400,
@@ -279,12 +285,22 @@ namespace thor::svm {
 
 		PhysicalAddr vmcb_region, host_additional_save_region, iopm_bitmap, msrpm_bitmap;
 		volatile Vmcb *vmcb;
-		GprState gprState;
+		GprState gprState{};
 
 		uint8_t *host_fpu_state, *guest_fpu_state;
 
 		smarter::shared_ptr<NptSpace> space;
 
 		uint64_t guestXcr0_{x86_virt::XCR0_X87};
+
+	private:
+		// Returns the GPR with the given encoding in instructions.
+		uint64_t readGpr(unsigned index);
+		// Returns the value that an intercepted MOV to CRx writes.
+		uint64_t readCrOperand();
+		bool in64BitMode();
+		// They return false if the write raises an exception (which they queue).
+		bool writeCr0(uint64_t value);
+		bool writeCr4(uint64_t value);
 	};
 }
