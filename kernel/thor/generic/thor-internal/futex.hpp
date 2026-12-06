@@ -1,5 +1,7 @@
 #pragma once
 
+#include <expected>
+
 #include <async/cancellation.hpp>
 #include <async/oneshot-event.hpp>
 #include <frg/functional.hpp>
@@ -54,6 +56,8 @@ concept FutexSpace = requires(S s) {
 	// Provides temporary access to a Futex.
 	{ s.withFutex(uintptr_t{}, [] (Futex auto) {}, async::cancellation_token{}) }
 			-> std::same_as<coroutine<frg::expected<Error>>>;
+	// Determines the identity of a futex without accessing it.
+	{ s.resolveFutex(uintptr_t{}) } -> std::same_as<std::expected<FutexIdentity, Error>>;
 };
 
 struct FutexRealm {
@@ -168,15 +172,12 @@ public:
 	// ----------------------------------------------------------------------------------
 
 	template<FutexSpace S>
-	coroutine<frg::expected<Error>> wake(S space, uintptr_t address, uint32_t count) {
-		FutexIdentity id;
-
-		auto result = co_await space.withFutex(address, [&](auto futex) {
-			id = futex.getIdentity();
-		}, {});
-
-		if(!result)
-			co_return result.error();
+	std::expected<void, Error> wake(S space, uintptr_t address, uint32_t count) {
+		// Waking does not read the futex word, so it never waits for the page.
+		auto idOutcome = space.resolveFutex(address);
+		if(!idOutcome)
+			return std::unexpected{idOutcome.error()};
+		auto id = *idOutcome;
 
 		frg::intrusive_list<
 			Node,
@@ -192,7 +193,7 @@ public:
 
 			auto sit = _slots.get(id);
 			if(!sit)
-				co_return {};
+				return {};
 			// Invariant: If the slot exists then its queue is not empty.
 			assert(!sit->queue.empty());
 
@@ -216,7 +217,7 @@ public:
 			node->completionEvent.raise();
 		}
 
-		co_return {};
+		return {};
 	}
 
 private:

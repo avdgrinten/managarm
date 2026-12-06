@@ -856,7 +856,7 @@ public:
 				auto alignedOffset = offset & ~(kPageSize - 1);
 				auto offsetMisalign = offset & (kPageSize - 1);
 
-				auto id = futexIdentity_(mapping.get(), offset);
+				auto id = futexIdentity(mapping.get(), offset);
 
 				// Lock exposeRcu to prevent page eviction.
 				{
@@ -880,7 +880,23 @@ public:
 			}
 		}
 
-		static FutexIdentity futexIdentity_(Mapping *mapping, uintptr_t offset) {
+		std::expected<FutexIdentity, Error> resolveFutex(uintptr_t address) {
+			if (address & (sizeof(int) - 1))
+				return std::unexpected{Error::illegalArgs};
+
+			smarter::shared_ptr<Mapping> mapping;
+			{
+				auto irqLock = frg::guard(&irqMutex());
+				auto spaceGuard = frg::guard(&self->_snapshotMutex);
+				mapping = self->_findMapping(address);
+			}
+			if(!mapping)
+				return std::unexpected{Error::fault};
+
+			return futexIdentity(mapping.get(), address - mapping->address);
+		}
+
+		static FutexIdentity futexIdentity(Mapping *mapping, uintptr_t offset) {
 			// TODO: We may want to resolve the page to a (owner MemoryView, offset) pair
 			//       to handle futexes behind IndirectMemory.
 			//       However, we do not have any futexes on IndirectMemory right now.
