@@ -31,10 +31,12 @@
  * SUCH DAMAGE.
  */
 
+#include <algorithm>
 #include <async/basic.hpp>
 #include <core/cmdline.hpp>
 #include <frg/cmdline.hpp>
 #include <helix/ipc.hpp>
+#include <helix/timer.hpp>
 #include <memory>
 #include <net/ethernet.h>
 #include <nic/freebsd-e1000/common.hpp>
@@ -45,6 +47,9 @@
 constexpr uint32_t kPcicfgDescRingStatus = 0xE4;
 constexpr uint16_t kFlushDescRequired = 0x100;
 
+// Set by e1000.no-flow-control on the kernel command line.
+static int noFlowControl = 0;
+
 E1000Nic::E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpace, bool iommuActive)
 : nic::Link(1500, &_dmaPool),
   _dmaPool{&_dmaRealm, {.addressBits = 64, .allocateContigous = !iommuActive}},
@@ -52,7 +57,13 @@ E1000Nic::E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpac
   dmaSpace_{_dmaRealm.attachDmaSpace(dmaSpaceHandle_, iommuActive)},
   _device{std::move(device)},
   _rxIndex(0, RX_QUEUE_SIZE),
-  _txIndex(0, TX_QUEUE_SIZE) {}
+  _txIndex(0, TX_QUEUE_SIZE),
+  _txCleanIndex(0, TX_QUEUE_SIZE) {
+	// The shared code expects zeroed state, like FreeBSD's softc. Aggregate initialization would
+	// only zero the first member of the dev_spec union.
+	memset(&_hw, 0, sizeof(_hw));
+	memset(&_osdep, 0, sizeof(_osdep));
+}
 
 async::result<bool> E1000Nic::init() {
 	auto info = co_await _device.getPciInfo();
@@ -144,6 +155,7 @@ async::result<bool> E1000Nic::init() {
 	}
 
 	_hw.mac.report_tx_early = 1;
+	_hw.mac.max_frame_size = ETHER_MAX_LEN;
 
 	if(e1000_check_reset_block(&_hw)) {
 		printf("e1000: PHY reset is blocked due to SOL/IDER session\n");
@@ -195,17 +207,21 @@ async::result<bool> E1000Nic::init() {
 		printf("e1000: MAC address is not a valid unicast address\n");
 
 	// On 82571, resetting the other port can overwrite RAR[0], so keep a copy in the last entry.
-	u16 rarCount = _hw.mac.rar_entry_count;
-	if(_hw.mac.type == e1000_82571) {
+	if(_hw.mac.type == e1000_82571)
 		e1000_set_laa_state_82571(&_hw, true);
-		rarCount--;
-	}
-
-	// The unicast filter matches against all valid RARs. We never call e1000_init_hw(),
-	// so program RAR[0] and clear stale entries left by firmware ourselves.
-	e1000_init_rx_addrs_generic(&_hw, rarCount);
 
 	e1000_disable_ulp_lpt_lp(&_hw, true);
+
+	// Like Linux' e1000e_reset() and FreeBSD's em_reset(): the packet buffer allocation and the
+	// flow control settings take effect through a reset followed by e1000_init_hw().
+	setupFlowControl();
+	// Like Linux, carry on: on PCH, the reset reports errors while the firmware owns the PHY.
+	if(e1000_reset_hw(&_hw) < 0)
+		printf("e1000: Hardware reset failed\n");
+
+	// This also programs RAR[0], clears stale RARs left by firmware and zeroes the MTA.
+	if(e1000_init_hw(&_hw) < 0)
+		printf("e1000: Hardware initialization failed\n");
 
 	_rxd = arch::dma_array<struct e1000_rx_desc>(dmaPool_, RX_QUEUE_SIZE);
 	_rxdbuf = arch::dma_array<DescriptorSpace>(dmaPool_, RX_QUEUE_SIZE);
@@ -255,13 +271,106 @@ async::result<bool> E1000Nic::init() {
 
 	E1000_WRITE_REG(&_hw, E1000_IMS, IMS_ENABLE_MASK);
 
+	// No LSC arrives if the link is already up (e.g. when firmware blocked the PHY reset),
+	// so resolve flow control once here.
+	_hw.mac.get_link_status = true;
+	e1000_check_for_link(&_hw);
+
+	// LSC only reports changes that happen from now on.
+	_linkUp = E1000_READ_REG(&_hw, E1000_STATUS) & E1000_STATUS_LU;
+
 	processIrqs();
 
 	co_return true;
 }
 
+// Uses the settings of e1000_reset() (Linux' e1000, up to 82547) and e1000e_reset() (Linux' e1000e).
+void E1000Nic::setupFlowControl() {
+	u32 pba;
+	switch(_hw.mac.type) {
+	case e1000_82547:
+	case e1000_82547_rev_2:
+		pba = E1000_PBA_30K;
+		break;
+	case e1000_82571:
+	case e1000_82572:
+	case e1000_80003es2lan:
+		pba = E1000_PBA_38K;
+		break;
+	case e1000_82573:
+		pba = E1000_PBA_20K;
+		break;
+	case e1000_82574:
+	case e1000_82583:
+		pba = E1000_PBA_32K;
+		break;
+	case e1000_ich8lan:
+		pba = E1000_PBA_8K;
+		break;
+	case e1000_ich9lan:
+	case e1000_ich10lan:
+		pba = E1000_PBA_18K;
+		break;
+	default:
+		pba = (_hw.mac.type >= e1000_pchlan) ? E1000_PBA_26K : E1000_PBA_48K;
+		break;
+	}
+	E1000_WRITE_REG(&_hw, E1000_PBA, pba);
+
+	// The high water mark leaves room for one full frame in the RX FIFO.
+	u32 hwm = std::min((pba << 10) * 9 / 10, (pba << 10) - _hw.mac.max_frame_size);
+	_hw.fc.high_water = hwm & E1000_FCRTH_RTH;
+	_hw.fc.low_water = _hw.fc.high_water - 8;
+	// e1000 pauses until XON; e1000e uses 858 us, except on parts with errata.
+	if(_hw.mac.type < e1000_82571 || _hw.mac.type == e1000_80003es2lan
+			|| _hw.mac.type == e1000_pchlan)
+		_hw.fc.pause_time = 0xFFFF;
+	else
+		_hw.fc.pause_time = 0x0680;
+	_hw.fc.send_xon = true;
+	// e1000_setup_link() takes the mode from the NVM, or uses full flow control on ICH/PCH.
+	_hw.fc.requested_mode = e1000_fc_default;
+
+	if(_hw.mac.type == e1000_pchlan) {
+		// Linux avoids a hardware hang by not sending PAUSE frames on these parts.
+		_hw.fc.requested_mode = e1000_fc_rx_pause;
+		_hw.fc.high_water = 0x5000;
+		_hw.fc.low_water = 0x3000;
+		_hw.fc.refresh_time = 0x1000;
+	} else if(_hw.mac.type >= e1000_pch2lan) {
+		_hw.fc.high_water = 0x5C20;
+		_hw.fc.low_water = 0x5048;
+		_hw.fc.pause_time = 0xFFFF;
+		_hw.fc.refresh_time = 0xFFFF;
+	}
+
+	if(noFlowControl) {
+		printf("e1000: Flow control disabled on the kernel command line\n");
+		_hw.fc.requested_mode = e1000_fc_none;
+	}
+}
+
 async::result<void> E1000Nic::send(const arch::dma_buffer_view buf) {
-	reap_tx_buffers();
+	// One descriptor stays free since TDT == TDH means that the ring is empty.
+	while(true) {
+		// The NIC stops transmitting without link, so frames would only pile up.
+		if(!_linkUp)
+			co_return;
+
+		reap_tx_buffers();
+		if(_txIndex + 1 != _txCleanIndex)
+			break;
+
+		// Like Linux' 5 s TX watchdog, give up on a ring that stopped draining.
+		async::cancellation_event ev;
+		helix::TimeoutCancellation timeout{5'000'000'000, ev};
+		bool completed = co_await _txDoneEvent.async_wait(ev);
+		co_await timeout.retire();
+		if(!completed) {
+			printf("e1000: TX ring stopped draining, dropping frame\n");
+			co_return;
+		}
+	}
 
 	memcpy(&_txdbuf[_txIndex], buf.data(), buf.size());
 	struct e1000_tx_desc* desc = &_txd[_txIndex];
@@ -325,6 +434,7 @@ async::result<std::shared_ptr<nic::Link>> makeShared(protocols::hw::Device devic
 		frg::array args = {
 			frg::option{"e1000.debug", frg::store_const<int, 1>(e1000_log_debug)},
 			frg::option{"e1000.trace", frg::store_const<int, 1>(e1000_log_trace)},
+			frg::option{"e1000.no-flow-control", frg::store_const<int, 1>(noFlowControl)},
 		};
 		frg::parse_arguments({cmdline.data(), cmdline.size()}, args);
 		cmdlineParsed = true;

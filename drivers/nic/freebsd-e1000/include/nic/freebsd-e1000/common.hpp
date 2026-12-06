@@ -3,6 +3,7 @@
 #include <arch/io_space.hpp>
 #include <arch/mem_space.hpp>
 #include <async/basic.hpp>
+#include <async/recurring-event.hpp>
 #include <helix/memory.hpp>
 #include <netserver/nic.hpp>
 #include <core/queue.hpp>
@@ -15,8 +16,9 @@ extern "C" {
 
 }
 
-constexpr size_t RX_QUEUE_SIZE = 32;
-constexpr size_t TX_QUEUE_SIZE = 32;
+// The defaults of Linux' e1000 and e1000e.
+constexpr size_t RX_QUEUE_SIZE = 256;
+constexpr size_t TX_QUEUE_SIZE = 256;
 
 struct DescriptorSpace {
 	uint8_t data[2048];
@@ -49,6 +51,7 @@ private:
 	async::detached processIrqs();
 
 	async::result<void> identifyHardware();
+	void setupFlowControl();
 	async::result<void> txInit();
 	async::result<void> rxInit();
 
@@ -73,6 +76,10 @@ private:
 
 	QueueIndex _rxIndex;
 	QueueIndex _txIndex;
+	// Oldest TX descriptor that has not been reaped yet.
+	QueueIndex _txCleanIndex;
+	async::recurring_event _txDoneEvent;
+	bool _linkUp = false;
 
 	arch::dma_array<struct e1000_rx_desc> _rxd;
 	arch::dma_array<DescriptorSpace> _rxdbuf;
