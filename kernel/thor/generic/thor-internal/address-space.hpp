@@ -856,13 +856,7 @@ public:
 				auto alignedOffset = offset & ~(kPageSize - 1);
 				auto offsetMisalign = offset & (kPageSize - 1);
 
-				// TODO: We may want to resolve the page to a (owner MemoryView, offset) pair
-				//       to handle futexes behind IndirectMemory.
-				//       However, we do not have any futexes on IndirectMemory right now.
-				FutexIdentity id{
-					.spaceQualifier = reinterpret_cast<uintptr_t>(mapping->view.get()),
-					.localAddress = mapping->viewOffset + offset,
-				};
+				auto id = futexIdentity_(mapping.get(), offset);
 
 				// Lock exposeRcu to prevent page eviction.
 				{
@@ -884,6 +878,16 @@ public:
 					mapping->viewOffset + alignedOffset, kPageSize, fetchSynchronous, ct
 				));
 			}
+		}
+
+		static FutexIdentity futexIdentity_(Mapping *mapping, uintptr_t offset) {
+			// TODO: We may want to resolve the page to a (owner MemoryView, offset) pair
+			//       to handle futexes behind IndirectMemory.
+			//       However, we do not have any futexes on IndirectMemory right now.
+			return FutexIdentity{
+				.spaceQualifier = reinterpret_cast<uintptr_t>(mapping->view.get()),
+				.localAddress = mapping->viewOffset + offset,
+			};
 		}
 
 		VirtualSpace *self;
