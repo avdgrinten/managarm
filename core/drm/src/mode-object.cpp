@@ -1,5 +1,6 @@
 #include <sys/epoll.h>
 
+#include <frg/bitops.hpp>
 #include <helix/memory.hpp>
 #include <libdrm/drm_fourcc.h>
 
@@ -231,25 +232,35 @@ void drm_core::Plane::clearFormats() {
 }
 
 void drm_core::Plane::updateInFormatsBlob(std::shared_ptr<drm_core::Plane> plane) {
-	size_t blob_size = sizeof(drm_format_modifier_blob) + (sizeof(uint32_t) * _formats.size()) + (sizeof(drm_format_modifier) * 1);
-	uint8_t *buf = new uint8_t[blob_size];
+	// each drm_format_modifier entry covers a window of 64 formats starting at its offset.
+	size_t count_modifiers = frg::align_up(_formats.size(), 64) / 64;
+	size_t formats_offset = sizeof(drm_format_modifier_blob);
+	size_t modifiers_offset =
+	    (formats_offset + sizeof(uint32_t) * _formats.size() + 7) & ~size_t{7};
+	size_t blob_size = modifiers_offset + sizeof(drm_format_modifier) * count_modifiers;
 
-	auto blob_header = reinterpret_cast<drm_format_modifier_blob *>(buf);
+	std::vector<char> buf(blob_size, 0);
+
+	auto blob_header = reinterpret_cast<drm_format_modifier_blob *>(buf.data());
 	blob_header->version = FORMAT_BLOB_CURRENT;
 	blob_header->count_formats = _formats.size();
-	blob_header->formats_offset = sizeof(drm_format_modifier_blob);
-	blob_header->modifiers_offset = sizeof(drm_format_modifier_blob) + (sizeof(uint32_t) * _formats.size());
-	blob_header->count_modifiers = 1;
+	blob_header->formats_offset = formats_offset;
+	blob_header->count_modifiers = count_modifiers;
+	blob_header->modifiers_offset = modifiers_offset;
 
-	auto formats = reinterpret_cast<uint32_t *>(buf + blob_header->formats_offset);
-	auto modifiers = reinterpret_cast<drm_format_modifier *>(buf + blob_header->modifiers_offset);
+	auto formats = reinterpret_cast<uint32_t *>(buf.data() + formats_offset);
+	auto modifiers = reinterpret_cast<drm_format_modifier *>(buf.data() + modifiers_offset);
 
 	memcpy(formats, _formats.data(), sizeof(uint32_t) * _formats.size());
 
-	modifiers[0].formats = (1 << _formats.size()) - 1;
+	for (size_t i = 0; i < count_modifiers; i++) {
+		size_t window = std::min(_formats.size() - i * 64, size_t{64});
+		modifiers[i].formats = (window == 64) ? ~uint64_t{0} : ((uint64_t{1} << window) - 1);
+		modifiers[i].offset = i * 64;
+		modifiers[i].modifier = DRM_FORMAT_MOD_LINEAR;
+	}
 
-	auto vector = std::vector<char>{buf, buf + blob_size};
-	auto blob = _device->registerBlob(vector);
+	auto blob = _device->registerBlob(std::move(buf));
 	plane->_drmState->in_formats = blob;
 }
 
