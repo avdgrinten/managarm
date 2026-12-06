@@ -835,7 +835,8 @@ public:
 
 	struct GlobalFutexSpace {
 		template<typename F>
-		coroutine<frg::expected<Error>> withFutex(uintptr_t address, F &&f) {
+		coroutine<frg::expected<Error>> withFutex(uintptr_t address, F &&f,
+				async::cancellation_token ct) {
 			assert(currentIpl() == ipl::exceptionalWork);
 
 			if (address & (sizeof(int) - 1))
@@ -880,7 +881,7 @@ public:
 				// Otherwise, try to make the page available.
 				// Futex syscalls block the calling thread.
 				FRG_CO_TRY(co_await mapping->view->touchRange(
-					mapping->viewOffset + alignedOffset, kPageSize, fetchSynchronous, {}
+					mapping->viewOffset + alignedOffset, kPageSize, fetchSynchronous, ct
 				));
 			}
 		}

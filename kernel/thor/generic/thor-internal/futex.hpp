@@ -52,7 +52,8 @@ concept Futex = requires(F f) {
 template<typename S>
 concept FutexSpace = requires(S s) {
 	// Provides temporary access to a Futex.
-	{ s.withFutex(uintptr_t{}, [] (Futex auto) {}) } -> std::same_as<coroutine<frg::expected<Error>>>;
+	{ s.withFutex(uintptr_t{}, [] (Futex auto) {}, async::cancellation_token{}) }
+			-> std::same_as<coroutine<frg::expected<Error>>>;
 };
 
 struct FutexRealm {
@@ -118,7 +119,7 @@ public:
 			}
 
 			sit->queue.push_back(&node);
-		});
+		}, ct);
 		if(!result)
 			co_return result.error();
 		if (futexRace)
@@ -172,7 +173,7 @@ public:
 
 		auto result = co_await space.withFutex(address, [&](auto futex) {
 			id = futex.getIdentity();
-		});
+		}, {});
 
 		if(!result)
 			co_return result.error();
