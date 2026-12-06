@@ -282,7 +282,7 @@ std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
 
 	assert(bo->getSize() >= pitch * height);
 
-	auto fb = std::make_shared<FrameBuffer>(this, bo, pitch);
+	auto fb = std::make_shared<FrameBuffer>(this, bo, width, height, pitch);
 	fb->setupWeakPtr(fb);
 	registerObject(fb.get());
 
@@ -451,18 +451,23 @@ GfxDevice::Encoder::Encoder(GfxDevice *device)
 : drm_core::Encoder{device, device->allocator.allocate()} {}
 
 GfxDevice::FrameBuffer::FrameBuffer(
-    GfxDevice *device, std::shared_ptr<GfxDevice::BufferObject> bo, uint32_t pitch
+    GfxDevice *device,
+    std::shared_ptr<GfxDevice::BufferObject> bo,
+    uint32_t width,
+    uint32_t height,
+    uint32_t pitch
 )
-: drm_core::FrameBuffer{device, device->allocator.allocate()} {
-	_bo = bo;
-	_pitch = pitch;
-}
+: drm_core::FrameBuffer{device, device->allocator.allocate()},
+  _bo{bo},
+  _width{width},
+  _height{height},
+  _pitch{pitch} {}
 
 void GfxDevice::FrameBuffer::notifyDirty() {}
 
-uint32_t GfxDevice::FrameBuffer::getWidth() { return _bo->getWidth(); }
+uint32_t GfxDevice::FrameBuffer::getWidth() { return _width; }
 
-uint32_t GfxDevice::FrameBuffer::getHeight() { return _bo->getHeight(); }
+uint32_t GfxDevice::FrameBuffer::getHeight() { return _height; }
 
 uint32_t GfxDevice::FrameBuffer::getModifier() { return DRM_FORMAT_MOD_LINEAR; }
 
