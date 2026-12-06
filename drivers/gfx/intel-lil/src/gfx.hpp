@@ -57,7 +57,7 @@ public:
 
 	struct FrameBuffer final : drm_core::FrameBuffer {
 		FrameBuffer(GfxDevice *device, std::shared_ptr<GfxDevice::BufferObject> bo,
-				uint32_t pitch);
+				uint32_t width, uint32_t height, uint32_t pitch);
 
 		void notifyDirty() override;
 		uint32_t getWidth() override;
@@ -68,6 +68,8 @@ public:
 		uint32_t getPitch() { return _pitch; }
 	private:
 		std::shared_ptr<GfxDevice::BufferObject> _bo;
+		uint32_t _width;
+		uint32_t _height;
 		uint32_t _pitch;
 	};
 
