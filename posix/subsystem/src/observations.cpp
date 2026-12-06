@@ -1,7 +1,6 @@
 #include <signal.h>
 #include <print>
 
-#include "gdbserver.hpp"
 #include "observations.hpp"
 #include "ostrace.hpp"
 
@@ -778,15 +777,19 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				break;
 			HEL_CHECK(helResume(thread.getHandle()));
 		}else if(observe.observation() == kHelObserveBreakpoint) {
-			printf("\e[35mposix: Breakpoint in process %s\n", self->path().c_str());
-			self->dumpRegisters();
-			printf("\e[39m");
+			printf("\e[35mposix: Breakpoint in process %s\e[39m\n", self->path().c_str());
 			fflush(stdout);
 
-			if(debugFaults) {
-				launchGdbServer(self.get());
-				co_await async::suspend_indefinitely(async::cancellation_token{});
-			}
+			auto item = new SignalItem;
+			item->signalNumber = SIGTRAP;
+			if(!self->checkSignalRaise())
+				std::cout << "\e[33m" "posix: Ignoring global signal flag "
+						"during synchronous SIGTRAP" "\e[39m" << std::endl;
+			bool killed;
+			co_await self->threadGroup()->signalContext()->acceptSignalAndRaiseContext(item, self.get(), killed);
+			if(killed)
+				break;
+			HEL_CHECK(helResume(thread.getHandle()));
 		}else if(observe.observation() == kHelObservePageFault) {
 			if(logPageFaults) {
 				printf("\e[31mposix: Page fault in process %s\n", self->path().c_str());
@@ -844,13 +847,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						"during synchronous SIGILL" "\e[39m" << std::endl;
 			bool killed;
 			co_await self->threadGroup()->signalContext()->acceptSignalAndRaiseContext(item, self.get(), killed);
-			if(killed) {
-				if(debugFaults) {
-					launchGdbServer(self.get());
-					co_await async::suspend_indefinitely(async::cancellation_token{});
-				}
+			if(killed)
 				break;
-			}
 			HEL_CHECK(helResume(thread.getHandle()));
 		}else if(observe.observation() == kHelObserveDivByZero) {
 			printf("\e[31mposix: Divide by zero in process %s\e[39m\n", self->path().c_str());

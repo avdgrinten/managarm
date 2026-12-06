@@ -7,6 +7,8 @@ namespace {
 	constexpr bool logCleanup = false;
 	constexpr bool logPageFaults = false;
 
-	constexpr bool debugFaults = true;
 	constexpr bool dumpCores = false;
 }
+
+// Set by posix.debug-faults on the kernel command line before posix-init starts.
+extern bool debugFaults;

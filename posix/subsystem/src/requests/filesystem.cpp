@@ -584,7 +584,7 @@ HandleRequest::operator()(managarm::posix::ReadlinkAtRequest &&req,
 
 		auto [send_resp, send_data] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
-			helix_ng::sendBuffer(target.data(), target.size())
+			helix_ng::sendBuffer(target.data(), std::min(static_cast<size_t>(req.size()), target.size()))
 		);
 		HEL_CHECK(send_resp.error());
 		logBragiReply(resp);

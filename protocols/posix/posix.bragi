@@ -619,6 +619,7 @@ head(128):
 message ReadlinkAtRequest 45 {
 head(128):
 	int32 fd;
+	uint64 size;
 tail:
 	string path;
 }

@@ -1029,7 +1029,8 @@ struct HandleFileRequest {
 			resp.set_size(0);
 		} else {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
-			resp.set_size(optbuf.size());
+			// Some options (e.g. SO_BINDTODEVICE) resize optbuf beyond optlen.
+			resp.set_size(std::min(optbuf.size(), static_cast<size_t>(req.optlen())));
 		}
 
 		auto [send_resp, send_buf] = co_await helix_ng::exchangeMsgs(

@@ -96,10 +96,6 @@ DEFINE_TEST(sigaltstack_eperm, ([] {
 }))
 
 DEFINE_TEST(signal_frame_unwritable_stack, ([] {
-#if defined(__managarm__)
-	// posix's debugFaults parks processes killed by SIGSEGV instead of reaping them.
-	skip_test("debugFaults parks the child");
-#endif
 	pid_t pid = fork();
 	assert(pid >= 0);
 
@@ -133,10 +129,6 @@ DEFINE_TEST(signal_frame_unwritable_stack, ([] {
 }))
 
 DEFINE_TEST(sigaltstack_unmapped, ([] {
-#if defined(__managarm__)
-	// posix's debugFaults parks processes killed by SIGSEGV instead of reaping them.
-	skip_test("debugFaults parks the child");
-#endif
 	pid_t pid = fork();
 	assert(pid >= 0);
 
