@@ -4768,13 +4768,16 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 		if(waitForCopy) {
 			bool stillWaiting;
 			do {
-				stillWaiting = co_await _copyEvent.async_wait_if([&] () -> bool {
+				auto outcome = co_await _copyEvent.async_wait_if([&] () -> bool {
 					// TODO: this could be faster if cowIt->state was atomic.
 					auto irqLock = frg::guard(&irqMutex());
 					auto lock = frg::guard(&_mutex);
 
 					return cowPage->state == CowState::inProgress;
-				});
+				}, ct);
+				if(!outcome)
+					co_return Error::cancelled;
+				stillWaiting = *outcome == async::maybe_awaited::awaited;
 			} while(stillWaiting);
 
 			// The copy may have failed (rolling the page back) or may already
