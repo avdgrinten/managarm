@@ -217,6 +217,7 @@ namespace capability {
 	constexpr arch::field<uint64_t, bool> plmr{5, 1};
 	constexpr arch::field<uint64_t, bool> phmr{6, 1};
 	constexpr arch::field<uint64_t, uint8_t> sagaw{8, 5};
+	constexpr arch::field<uint64_t, uint8_t> mgaw{16, 6};
 	constexpr arch::field<uint64_t, uint8_t> fro{24, 8};
 	constexpr arch::field<uint64_t, bool> psi{39, 1};
 	constexpr arch::field<uint64_t, uint8_t> nfr{40, 8};
@@ -512,8 +513,13 @@ private:
 
 public:
 	// Addresses that the space translates. The first page is never handed out.
+	// The limit is further restricted by IntelIommu::addressSpaceLimit().
 	static constexpr uint64_t addressSpaceBase = 0x1000;
 	static constexpr uint64_t addressSpaceLimit = 1UL << 39;
+
+	// Requests to this range are interrupt requests; the unit does not translate them.
+	static constexpr uint64_t interruptRangeBase = 0xFEE0'0000;
+	static constexpr uint64_t interruptRangeSize = 0x10'0000;
 
 	IntelIommuDmaSpace(CtorToken, PhysicalAddr root, IntelIommu *iommu, uint16_t domainId)
 	: DmaSpace(&iommuOps_), iommuOps_{root, iommu, domainId} {}
@@ -1262,6 +1268,13 @@ struct IntelIommu final : Iommu, IrqSink {
 		return sagaw_;
 	}
 
+	// Limit of the addresses that DMA spaces of this unit translate.
+	uint64_t addressSpaceLimit() const {
+		// The unit faults requests beyond its maximum guest address width.
+		auto mgaw = (cap_ & capability::mgaw) + 1;
+		return std::min(IntelIommuDmaSpace::addressSpaceLimit, uint64_t{1} << std::min(mgaw, 63));
+	}
+
 	// Number of domain ids that the unit supports (VT-d specification rev 4.1, 11.4.2).
 	size_t numDomainIds() const {
 		return 1uz << (4 + 2 * (cap_ & capability::nd));
@@ -1420,12 +1433,14 @@ Iommu *IntelIommuDmaSpace::iommu() {
 
 std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> IntelIommuDmaSpace::create(
 		IntelIommu *iommu, frg::span<const DmaReservedRegion> regions) {
+	auto limit = iommu->addressSpaceLimit();
+
 	frg::vector<DmaReservedRegion, KernelAlloc> sorted{*kernelAlloc};
 	for(const auto &region : regions) {
 		if((region.base & (kPageSize - 1)) || !region.size || (region.size & (kPageSize - 1)))
 			return std::unexpected{Error::illegalArgs};
-		if(region.base < addressSpaceBase || region.base >= addressSpaceLimit
-				|| region.size > addressSpaceLimit - region.base)
+		if(region.base < addressSpaceBase || region.base >= limit
+				|| region.size > limit - region.base)
 			return std::unexpected{Error::illegalArgs};
 		sorted.push_back(region);
 	}
@@ -1454,14 +1469,27 @@ std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> In
 
 	// The reserved regions are identity-mapped for good, hence the holes are cut around them
 	// and the space never hands their addresses out.
+	struct Cut {
+		uint64_t base;
+		uint64_t size;
+	};
+	frg::vector<Cut, KernelAlloc> cuts{*kernelAlloc};
+	for(const auto &region : sorted)
+		cuts.push_back(Cut{region.base, region.size});
+	// May overlap reserved regions.
+	cuts.push_back(Cut{interruptRangeBase, interruptRangeSize});
+	frg::insertion_sort(cuts.begin(), cuts.end(),
+			[] (const Cut &a, const Cut &b) { return a.base > b.base; });
+
 	uint64_t holeBase = addressSpaceBase;
-	for(const auto &region : sorted) {
-		if(region.base > holeBase)
-			ptr->setupInitialHole(holeBase, region.base - holeBase);
-		holeBase = region.base + region.size;
+	for(const auto &cut : cuts) {
+		auto cutBase = std::min(cut.base, limit);
+		if(cutBase > holeBase)
+			ptr->setupInitialHole(holeBase, cutBase - holeBase);
+		holeBase = std::max(holeBase, cut.base + cut.size);
 	}
-	if(holeBase < addressSpaceLimit)
-		ptr->setupInitialHole(holeBase, addressSpaceLimit - holeBase);
+	if(holeBase < limit)
+		ptr->setupInitialHole(holeBase, limit - holeBase);
 
 	IntelIommuCursorPolicy policy{iommu->sagaw(), iommu->pageWalkingCoherent()};
 	PageMagazine tables;
