@@ -259,6 +259,9 @@ async::result<frg::expected<protocols::fs::Error, size_t>> doPwrite(void *object
 	auto self = static_cast<File *>(object);
 	auto inode = std::static_pointer_cast<Inode>(self->inode);
 
+	if (!self->write)
+		co_return protocols::fs::Error::badFileDescriptor;
+
 	co_await self->mutex.async_lock_shared();
 	frg::shared_lock lock{frg::adopt_lock, self->mutex};
 
@@ -272,6 +275,9 @@ async::result<frg::expected<protocols::fs::Error>> doTruncate(void *object, size
 
 	auto self = static_cast<File *>(object);
 	auto inode = std::static_pointer_cast<Inode>(self->inode);
+
+	if (!self->write)
+		co_return protocols::fs::Error::illegalArguments;
 
 	protocols::ostrace::Timer timer;
 	uint64_t timeReady = 0;
