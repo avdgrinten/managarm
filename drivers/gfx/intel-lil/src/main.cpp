@@ -63,6 +63,7 @@ async::result<protocols::svrctl::Error> setupDevice(mbus_ng::Entity entity) {
 }
 
 std::set<std::string> supported_pci_devices{
+	"0116",
 	"0166",
 	"3184",
 	"3185",
