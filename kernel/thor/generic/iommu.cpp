@@ -30,7 +30,7 @@ smarter::shared_ptr<Iommu> lookupIommu(IommuKind kind, uint64_t registerBase) {
 	return nullptr;
 }
 
-void NoopDmaSpace::NoopVirtualOperations::retire(RetireNode *) {}
+void NoopDmaSpace::NoopVirtualOperations::retire(RetireNode *node) { node->complete(); }
 
 bool NoopDmaSpace::NoopVirtualOperations::submitShootdown(ShootNode *) { return false; }
 

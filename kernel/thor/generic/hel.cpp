@@ -1182,7 +1182,7 @@ HelError doSubmitPopulateSpace(HelHandle handle, smarter::shared_ptr<IpcQueue> q
 
 	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
-	[](smarter::shared_ptr<DmaSpace> space, uintptr_t addr, size_t len,
+	[](smarter::shared_ptr<DmaSpace, BindableHandle> space, uintptr_t addr, size_t len,
 			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
 			enable_detached_coroutine) -> void {
 		frg::expected<Error> outcome{};
@@ -1392,7 +1392,7 @@ HelError helCreateDmaSpace(HelHandle iommuHandle, const HelDmaReservedRegion *re
 		});
 	}
 
-	smarter::shared_ptr<DmaSpace> space;
+	smarter::shared_ptr<DmaSpace, BindableHandle> space;
 	if(iommu) {
 		auto spaceOutcome = iommu->createDmaSpace({reserved.data(), reserved.size()});
 		if(!spaceOutcome)
@@ -1429,7 +1429,7 @@ HelError doSubmitBindDmaDevice(HelHandle iommuHandle, HelHandle dmaSpaceHandle,
 	auto iommu = std::move(*iommuOutcome);
 
 	// A null DMA space binds the device in passthrough mode.
-	smarter::shared_ptr<DmaSpace> space;
+	smarter::shared_ptr<DmaSpace, BindableHandle> space;
 	if(dmaSpaceHandle != kHelNullHandle) {
 		auto spaceOutcome = thisUniverse->resolveObject<DescriptorType::dmaSpace>(dmaSpaceHandle,
 				kHelRightGrant);
@@ -1444,10 +1444,10 @@ HelError doSubmitBindDmaDevice(HelHandle iommuHandle, HelHandle dmaSpaceHandle,
 
 	// IpcQueue::create() guarantees that a HelSimpleResult fits into a chunk.
 
-	[](smarter::shared_ptr<Iommu> iommu, smarter::shared_ptr<DmaSpace> space, SourceId id,
-			smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
+	[](smarter::shared_ptr<Iommu> iommu, smarter::shared_ptr<DmaSpace, BindableHandle> space,
+			SourceId id, smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
 			enable_detached_coroutine) -> void {
-		auto outcome = co_await iommu->attachDevice(id, space.get());
+		auto outcome = co_await iommu->attachDevice(id, std::move(space));
 
 		HelSimpleResult helResult{.error = kHelErrNone, .reserved = {}};
 		if(!outcome)
@@ -1728,12 +1728,7 @@ namespace {
 struct MapMemoryOperands {
 	smarter::shared_ptr<MemorySlice> slice;
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
-	smarter::shared_ptr<VirtualSpace> vspace;
 	uint32_t mapFlags;
-
-	VirtualSpace *targetSpace() {
-		return space ? space.get() : vspace.get();
-	}
 };
 
 std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle,
@@ -1776,7 +1771,6 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 
 	smarter::shared_ptr<MemorySlice> slice;
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
-	smarter::shared_ptr<VirtualSpace> vspace;
 	bool isVspace = false;
 
 	uint32_t requiredRights = kHelRightAssign;
@@ -1862,7 +1856,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 				if(!dmaOutcome)
 					return std::unexpected{dmaOutcome.error()};
 				isVspace = true;
-				vspace = std::move(*dmaOutcome);
+				space = std::move(*dmaOutcome);
 			} else {
 				return std::unexpected{Error::badDescriptor};
 			}
@@ -1877,7 +1871,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 	if(!isVspace && (map_flags & AddressSpace::kMapFixed) && !pointer)
 		return std::unexpected{Error::illegalArgs}; // Non-vspaces aren't allowed to map at NULL
 
-	return MapMemoryOperands{std::move(slice), std::move(space), std::move(vspace), map_flags};
+	return MapMemoryOperands{std::move(slice), std::move(space), map_flags};
 }
 
 } // namespace
@@ -1891,7 +1885,7 @@ HelError helMapMemory(HelHandle memory_handle, HelHandle space_handle,
 	auto operands = std::move(*operandsOutcome);
 
 	auto mapResult = Thread::asyncBlockCurrent(
-		operands.targetSpace()->map(operands.slice, (VirtualAddr)pointer, offset, length,
+		operands.space->map(operands.slice, (VirtualAddr)pointer, offset, length,
 				operands.mapFlags),
 		getCurrentThread()->pagingWorkQueue().get()
 	);
@@ -1917,7 +1911,7 @@ HelError doSubmitMapMemory(HelHandle memoryHandle, HelHandle spaceHandle,
 	[](MapMemoryOperands operands, smarter::shared_ptr<IpcQueue> queue,
 			VirtualAddr pointer, uintptr_t offset, size_t length, uintptr_t context,
 			enable_detached_coroutine) -> void {
-		auto mapResult = co_await onExceptionalWq(operands.targetSpace()->map(
+		auto mapResult = co_await onExceptionalWq(operands.space->map(
 				operands.slice, pointer, offset, length, operands.mapFlags));
 
 		HelPointerResult helResult;
@@ -1988,11 +1982,6 @@ namespace {
 // Descriptors of an unmapping operation, as resolved from the syscall arguments.
 struct UnmapMemoryOperands {
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
-	smarter::shared_ptr<VirtualSpace> vspace;
-
-	VirtualSpace *targetSpace() {
-		return space ? space.get() : vspace.get();
-	}
 };
 
 std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_handle) {
@@ -2000,7 +1989,6 @@ std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_han
 	auto this_universe = this_thread->getUniverse();
 
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
-	smarter::shared_ptr<VirtualSpace> vspace;
 
 	if(space_handle == kHelNullHandle) {
 		space = this_thread->getAddressSpace().lock();
@@ -2023,7 +2011,7 @@ std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_han
 				auto dmaOutcome = desc.resolveObject<DescriptorType::dmaSpace>(kHelRightGrant);
 				if(!dmaOutcome)
 					return std::unexpected{dmaOutcome.error()};
-				vspace = std::move(*dmaOutcome);
+				space = std::move(*dmaOutcome);
 				return {};
 			}
 
@@ -2033,7 +2021,7 @@ std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_han
 			return std::unexpected{spaceOutcome.error()};
 	}
 
-	return UnmapMemoryOperands{std::move(space), std::move(vspace)};
+	return UnmapMemoryOperands{std::move(space)};
 }
 
 } // namespace
@@ -2045,7 +2033,7 @@ HelError helUnmapMemory(HelHandle space_handle, void *pointer, size_t length) {
 	auto operands = std::move(*operandsOutcome);
 
 	auto outcome = Thread::asyncBlockCurrent(
-		operands.targetSpace()->unmap((VirtualAddr)pointer, length),
+		operands.space->unmap((VirtualAddr)pointer, length),
 		getCurrentThread()->pagingWorkQueue().get()
 	);
 	if(!outcome)
@@ -2066,7 +2054,7 @@ HelError doSubmitUnmapMemory(HelHandle spaceHandle, smarter::shared_ptr<IpcQueue
 	[](UnmapMemoryOperands operands, smarter::shared_ptr<IpcQueue> queue,
 			VirtualAddr pointer, size_t length, uintptr_t context,
 			enable_detached_coroutine) -> void {
-		auto outcome = co_await onExceptionalWq(operands.targetSpace()->unmap(pointer, length));
+		auto outcome = co_await onExceptionalWq(operands.space->unmap(pointer, length));
 
 		HelSimpleResult helResult{
 			.error = outcome ? kHelErrNone : translateError(outcome.error()),
@@ -2122,7 +2110,7 @@ HelError helPointerPhysical(HelHandle spaceHandle, const void *pointer, uintptr_
 	auto thisUniverse = thisThread->getUniverse();
 
 	smarter::shared_ptr<AddressSpace, BindableHandle> space;
-	smarter::shared_ptr<DmaSpace> dmaSpace;
+	smarter::shared_ptr<DmaSpace, BindableHandle> dmaSpace;
 
 	if(spaceHandle == kHelNullHandle) {
 		space = thisThread->getAddressSpace().lock();

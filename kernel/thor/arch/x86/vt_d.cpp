@@ -5,6 +5,7 @@
 #include <async/recurring-event.hpp>
 #include <frg/algorithm.hpp>
 #include <frg/cmdline.hpp>
+#include <frg/hash_map.hpp>
 #include <frg/scope_exit.hpp>
 #include <frg/small_vector.hpp>
 #include <frg/span.hpp>
@@ -519,7 +520,7 @@ public:
 
 	// The reserved regions are identity-mapped and cut out of the addresses that the space
 	// hands out, hence they have to be known before the space exists.
-	static std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error>
+	static std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error>
 	create(IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions);
 
 	Iommu *iommu() override;
@@ -1119,7 +1120,7 @@ struct IntelIommu final : Iommu, IrqSink {
 		return ecap_ & extendedCapability::queuedInvalidation;
 	}
 
-	std::expected<smarter::shared_ptr<DmaSpace>, Error>
+	std::expected<smarter::shared_ptr<DmaSpace, BindableHandle>, Error>
 	createDmaSpace(frg::span<const DmaReservedRegion> regions) override {
 		auto domainId = allocateHardwareDomainId();
 		if(!domainId)
@@ -1131,11 +1132,15 @@ struct IntelIommu final : Iommu, IrqSink {
 		return std::move(*spaceOutcome);
 	}
 
-	coroutine<std::expected<void, Error>> attachDevice(SourceId source, DmaSpace *space) override {
+	coroutine<std::expected<void, Error>> attachDevice(SourceId source,
+			smarter::shared_ptr<DmaSpace, BindableHandle> space) override {
 		if(source.segment != segment_)
 			co_return std::unexpected{Error::illegalArgs};
 		if(space && space->iommu() != this)
 			co_return std::unexpected{Error::illegalArgs};
+
+		// Released only after the invalidations below: until then, the unit may still use it.
+		smarter::shared_ptr<DmaSpace, BindableHandle> previousSpace;
 
 		co_await lock_.async_lock();
 		frg::unique_lock logGuard{frg::adopt_lock, lock_};
@@ -1179,7 +1184,7 @@ struct IntelIommu final : Iommu, IrqSink {
 			    | contextTable::translationType(contextTable::TranslationType::Passthrough)
 			);
 		} else {
-			auto intelSpace = static_cast<IntelIommuDmaSpace *>(space);
+			auto intelSpace = static_cast<IntelIommuDmaSpace *>(space.get());
 			domainId = intelSpace->intelIommuOps()->domainId();
 			contextEntry->high.store(
 			    contextTable::addressWidth(sagaw_ - 2) | contextTable::domainId(domainId)
@@ -1193,6 +1198,11 @@ struct IntelIommu final : Iommu, IrqSink {
 		}
 
 		flush(contextEntry);
+
+		if(auto previous = attachedSpaces_.remove(uint16_t{requesterId}))
+			previousSpace = std::move(*previous);
+		if(space)
+			attachedSpaces_.insert(uint16_t{requesterId}, std::move(space));
 
 		bool do_invalidate = qiReady_;
 		logGuard.unlock();
@@ -1232,6 +1242,9 @@ struct IntelIommu final : Iommu, IrqSink {
 		contextEntry->high.store(arch::bit_value<uint64_t>{0});
 
 		flush(contextEntry);
+
+		// Released only after the invalidations below: until then, the unit may still use it.
+		auto previousSpace = attachedSpaces_.remove(uint16_t{requesterId});
 
 		bool do_invalidate = qiReady_;
 		logGuard.unlock();
@@ -1324,6 +1337,15 @@ private:
 	frg::span<rootTable::Entry> rootTable_;
 	PhysicalAddr rootTablePhys_;
 
+	// DMA spaces that requesters are attached to, indexed by requester id.
+	// Protected by lock_.
+	frg::hash_map<
+		uint32_t,
+		smarter::shared_ptr<DmaSpace, BindableHandle>,
+		frg::hash<uint32_t>,
+		KernelAlloc
+	> attachedSpaces_{frg::hash<uint32_t>{}, *kernelAlloc};
+
 	InvalidationQueue qi_;
 
 	uint16_t segment_;
@@ -1365,7 +1387,7 @@ Iommu *IntelIommuDmaSpace::iommu() {
 	return iommuOps_.iommu();
 }
 
-std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error> IntelIommuDmaSpace::create(
+std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> IntelIommuDmaSpace::create(
 		IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions) {
 	frg::vector<DmaReservedRegion, KernelAlloc> sorted{*kernelAlloc};
 	for(const auto &region : regions) {
@@ -1425,7 +1447,7 @@ std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error> IntelIommuDmaSpace
 		}
 	}
 
-	return ptr;
+	return constructHandle(std::move(ptr));
 }
 
 frg::expected<Error, PagesAffected> IntelIommuOperations::mapPresentPages(VirtualAddr va, MemoryView *view,
