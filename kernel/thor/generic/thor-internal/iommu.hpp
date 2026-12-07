@@ -44,7 +44,9 @@ struct DmaSpace : VirtualSpace, RcuProtected {
 
 protected:
 	DmaSpace(VirtualOperations *ops)
-	: VirtualSpace{ops} { }
+	: VirtualSpace{ops} {
+		faultless_ = true;
+	}
 };
 
 struct Iommu : RcuProtected {

@@ -633,7 +633,9 @@ enum MappingFlags : uint32_t {
 
 	dontRequireBacking = 0x100,
 	// PTE dirty bits of this mapping are discarded instead of dirtying the underlying pages.
-	noDirtyTracking = 0x200
+	noDirtyTracking = 0x200,
+	// The mapping (after a split: each fragment) holds MemoryView::lockRange() on its view range.
+	holdsLock = 0x400
 };
 
 struct TouchVirtualResult {
@@ -666,6 +668,10 @@ struct Mapping final : MemoryObserver {
 	Mapping &operator= (const Mapping &) = delete;
 
 	void protect(MappingFlags flags);
+
+	// Releases the lock of a MappingFlags::holdsLock mapping.
+	// Must only be called once no page of the mapping is mapped anymore.
+	void releaseLock();
 
 	bool tracksDirty() const {
 		return !(flags.load(std::memory_order_relaxed) & MappingFlags::noDirtyTracking);
@@ -932,6 +938,10 @@ public:
 	smarter::borrowed_ptr<VirtualSpace> selfPtr;
 
 	smarter::counter _bindableCtr;
+
+protected:
+	// Set by spaces whose consumers cannot take page faults (DMA); mappings lock against reclaim.
+	bool faultless_ = false;
 
 private:
 	// Allocates a new mapping of the given length somewhere in the address space.

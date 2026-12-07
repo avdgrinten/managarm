@@ -2,6 +2,7 @@
 #include <type_traits>
 #include <frg/container_of.hpp>
 #include <frg/safe_int.hpp>
+#include <frg/scope_exit.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/coroutine.hpp>
 #include <thor-internal/physical.hpp>
@@ -136,6 +137,12 @@ Mapping::Mapping(
 Mapping::~Mapping() {
 	assert(state.load(std::memory_order_relaxed) == MappingState::retired);
 	//debugLogger() << "thor: Mapping is destructed" << frg::endlog;
+}
+
+void Mapping::releaseLock() {
+	if(!(flags.load(std::memory_order_relaxed) & MappingFlags::holdsLock))
+		return;
+	view->unlockRange(viewOffset, length);
 }
 
 void Mapping::protect(MappingFlags protectFlags) {
@@ -305,6 +312,7 @@ void VirtualSpace::retire() {
 			mapping->state.store(MappingState::retired, std::memory_order_relaxed);
 
 			co_await mapping->view->removeObserver(mapping);
+			mapping->releaseLock();
 			mapping->selfPtr.policy().decrement();
 		}
 	}(selfPtr.lock()));
@@ -412,6 +420,19 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 	if(endOffset > slice->length())
 		co_return Error::bufferTooSmall;
 
+	// Take the lock first such that a failure leaves the space untouched.
+	bool holdsLock = false;
+	if(faultless_) {
+		auto lockError = slice->getView()->lockRange(slice->offset() + offset, length);
+		if(lockError != Error::success)
+			co_return lockError;
+		holdsLock = true;
+	}
+	frg::scope_exit unlockOnFailure{[&] {
+		if(holdsLock)
+			slice->getView()->unlockRange(slice->offset() + offset, length);
+	}};
+
 	co_await _consistencyMutex.async_lock();
 	frg::unique_lock consistencyLock{frg::adopt_lock, _consistencyMutex};
 
@@ -478,6 +499,9 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 	if(flags & kMapNoDirtyTracking)
 		mappingFlags |= MappingFlags::noDirtyTracking;
 
+	if(holdsLock)
+		mappingFlags |= MappingFlags::holdsLock;
+
 	mapping = allocate_rcu_shared<Mapping>(Allocator{},
 		selfPtr.lock(),
 		actualAddress,
@@ -487,6 +511,8 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 		static_cast<MappingFlags>(mappingFlags)
 	);
 	mapping->selfPtr = mapping;
+	// From here on, the mapping owns the lock.
+	unlockOnFailure.release();
 
 	// We keep one reference until the detach the observer.
 	// Attach before the mapping becomes faultable, otherwise evictions can miss its PTEs.
@@ -1163,6 +1189,7 @@ coroutine<void> VirtualSpace::_unmapMappings(VirtualAddr address, size_t length,
 			mapping->state.store(MappingState::retired, std::memory_order_relaxed);
 
 			co_await mapping->view->removeObserver(mapping.get());
+			mapping->releaseLock();
 			mapping->selfPtr.policy().decrement();
 
 			// Finally, coalesce the hole in the hole tree.
