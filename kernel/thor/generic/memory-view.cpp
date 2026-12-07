@@ -4514,7 +4514,15 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 			_space->_expediteEvent.raise();
 	}
 
-	co_await evictionQueue()->breakRange(0, _length);
+	// Locked pages keep their frames and permissions; consumers that cannot fault rely on that.
+	uintptr_t breakOffset = 0;
+	for(auto [pg, src] : lockedCopies) {
+		if(pg > breakOffset)
+			co_await evictionQueue()->breakRange(breakOffset, pg - breakOffset);
+		breakOffset = pg + kPageSize;
+	}
+	if(breakOffset < _length)
+		co_await evictionQueue()->breakRange(breakOffset, _length - breakOffset);
 	co_return smarter::shared_ptr<MemoryView>{std::move(forked)};
 }
 
