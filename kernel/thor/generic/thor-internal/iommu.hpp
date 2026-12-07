@@ -103,7 +103,8 @@ public:
 	static std::expected<smarter::shared_ptr<NoopDmaSpace, BindableHandle>, Error> create() {
 		auto ptr = allocate_rcu_shared<NoopDmaSpace>(*kernelAlloc, CtorToken{});
 		ptr->selfPtr = ptr;
-		ptr->setupInitialHole(0, 1UL << 39);
+		// The first page is never handed out.
+		ptr->setupInitialHole(kPageSize, (1UL << 39) - kPageSize);
 		return constructHandle(std::move(ptr));
 	}
 

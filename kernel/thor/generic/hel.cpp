@@ -1746,16 +1746,6 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 	auto this_universe = this_thread->getUniverse();
 
 	uint32_t map_flags = 0;
-	if(flags & kHelMapFixed) {
-		map_flags |= AddressSpace::kMapFixed;
-	}else if(flags & kHelMapFixedNoReplace) {
-		map_flags |= AddressSpace::kMapFixedNoReplace;
-	}else if(flags & kHelMapPreferBottom) {
-		map_flags |= AddressSpace::kMapPreferBottom;
-	}else{
-		map_flags |= AddressSpace::kMapPreferTop;
-	}
-
 	if(flags & kHelMapProtRead)
 		map_flags |= AddressSpace::kMapProtRead;
 	if(flags & kHelMapProtWrite)
@@ -1772,6 +1762,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 	smarter::shared_ptr<MemorySlice> slice;
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	bool isVspace = false;
+	bool isDmaSpace = false;
 
 	uint32_t requiredRights = kHelRightAssign;
 	if (flags & kHelMapProtRead)
@@ -1856,6 +1847,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 				if(!dmaOutcome)
 					return std::unexpected{dmaOutcome.error()};
 				isVspace = true;
+				isDmaSpace = true;
 				space = std::move(*dmaOutcome);
 			} else {
 				return std::unexpected{Error::badDescriptor};
@@ -1864,6 +1856,21 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 		});
 		if(!spaceOutcome)
 			return std::unexpected{spaceOutcome.error()};
+	}
+
+	if(flags & kHelMapFixed) {
+		map_flags |= AddressSpace::kMapFixed;
+	}else if(flags & kHelMapFixedNoReplace) {
+		map_flags |= AddressSpace::kMapFixedNoReplace;
+	}else if(flags & kHelMapPreferBottom) {
+		map_flags |= AddressSpace::kMapPreferBottom;
+	}else if(flags & kHelMapPreferTop) {
+		map_flags |= AddressSpace::kMapPreferTop;
+	}else if(isDmaSpace) {
+		// Devices may not be able to address the entire DMA space.
+		map_flags |= AddressSpace::kMapPreferBottom;
+	}else{
+		map_flags |= AddressSpace::kMapPreferTop;
 	}
 
 	// TODO: check proper alignment
