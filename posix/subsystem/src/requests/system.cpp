@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <kerncfg.bragi.hpp>
 #include <hw.bragi.hpp>
+#include <sys/mount.h>
 
 namespace requests {
 
@@ -74,7 +75,17 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 		co_return std::unexpected(tailRes.error());
 	logBragiRequest(req);
 
-	logRequest(logRequests, self, "MOUNT", "fstype={} on={} to={}", req.fs_type(), req.path(), req.target_path());
+	auto flags = req.flags();
+	logRequest(logRequests, self, "MOUNT", "fstype={} on={} to={} flags={:#x}", req.fs_type(), req.path(), req.target_path(), flags);
+
+	constexpr uint64_t attrFlags = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME | MS_RELATIME |
+			MS_STRICTATIME;
+	constexpr uint64_t acceptedFlags = attrFlags | MS_SILENT;
+	if(flags & ~acceptedFlags) {
+		co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		co_return {};
+	}
+	flags &= attrFlags;
 
 	auto resolveResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.target_path(), self.get());
@@ -85,22 +96,22 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 	auto target = resolveResult.value();
 
 	if(req.fs_type() == "procfs" || req.fs_type() == "proc") {
-		co_await target.first->mount(target.second, getProcfs());
+		co_await target.first->mount(target.second, getProcfs(), flags);
 	}else if(req.fs_type() == "sysfs") {
-		co_await target.first->mount(target.second, co_await devserver::getSysfsRoot());
+		co_await target.first->mount(target.second, co_await devserver::getSysfsRoot(), flags);
 	}else if(req.fs_type() == "devtmpfs") {
-		co_await target.first->mount(target.second, getDevtmpfs());
+		co_await target.first->mount(target.second, getDevtmpfs(), flags);
 	}else if(req.fs_type() == "tmpfs") {
 		auto res = tmp_fs::createRoot(self.get(), req.mount_data());
 		if (!res) {
 			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError);
 			co_return {};
 		}
-		co_await target.first->mount(target.second, *res);
+		co_await target.first->mount(target.second, *res, flags);
 	}else if(req.fs_type() == "devpts") {
-		co_await target.first->mount(target.second, pts::getFsRoot());
+		co_await target.first->mount(target.second, pts::getFsRoot(), flags);
 	}else if(req.fs_type() == "cgroup2") {
-		co_await target.first->mount(target.second, getCgroupfs());
+		co_await target.first->mount(target.second, getCgroupfs(), flags);
 	}else{
 		if(req.fs_type() != "ext2" && req.fs_type() != "btrfs") {
 			std::cout << "posix: Trying to mount unsupported FS of type: " << req.fs_type() << std::endl;
@@ -127,7 +138,7 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError);
 			co_return {};
 		}
-		co_await target.first->mount(target.second, std::move(link.value()), source);
+		co_await target.first->mount(target.second, std::move(link.value()), flags, source);
 	}
 
 	logRequest(logRequests, self, "MOUNT", "succeeded");

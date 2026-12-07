@@ -66,6 +66,7 @@ enum class Error {
 	ioError = 37,
 	busy = 38,
 	noMemory = 39,
+	readOnlyFilesystem = 40,
 };
 
 struct ToFsError {
@@ -115,6 +116,7 @@ inline managarm::fs::Errors operator|(Error e, ToFsError) {
 		case Error::ioError: return managarm::fs::Errors::IO_ERROR;
 		case Error::busy: return managarm::fs::Errors::BUSY;
 		case Error::noMemory: return managarm::fs::Errors::NO_MEMORY;
+		case Error::readOnlyFilesystem: return managarm::fs::Errors::READONLY_FILESYSTEM;
 	}
 }
 
@@ -165,6 +167,7 @@ inline Error operator|(managarm::fs::Errors e, ToFsProtoError) {
 		case managarm::fs::Errors::IO_ERROR: return Error::ioError;
 		case managarm::fs::Errors::BUSY: return Error::busy;
 		case managarm::fs::Errors::NO_MEMORY: return Error::noMemory;
+		case managarm::fs::Errors::READONLY_FILESYSTEM: return Error::readOnlyFilesystem;
 	}
 }
 

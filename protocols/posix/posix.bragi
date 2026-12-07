@@ -35,6 +35,7 @@ enum Errors {
 	NO_FILE_DESCRIPTORS_AVAILABLE = 31,
 	CROSS_DEVICE_LINK = 32,
 	NO_DEVICE = 33,
+	READONLY_FILESYSTEM = 34,
 	INTERNAL_ERROR = 99
 }
 
@@ -422,6 +423,7 @@ head(128):
 
 message MountRequest 29 {
 head(128):
+	uint64 flags;
 tail:
 	string path;
 	string target_path;

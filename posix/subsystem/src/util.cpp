@@ -40,6 +40,7 @@ std::ostream& operator<<(std::ostream& os, const Error& err) {
 		case Error::badFileDescriptor: err_string = "badFileDescriptor"; break;
 		case Error::busy: err_string = "busy"; break;
 		case Error::badProcessCredentials: err_string = "badProcessCredentials"; break;
+		case Error::readOnlyFilesystem: err_string = "readOnlyFilesystem"; break;
 	}
 
 	return os << err_string;

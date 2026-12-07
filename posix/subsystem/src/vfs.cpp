@@ -36,7 +36,7 @@ std::atomic<uint64_t> nextMountId{1};
 // --------------------------------------------------------
 
 std::shared_ptr<MountView> MountView::createRoot(smarter::shared_ptr<FsLink, LinkRc> origin) {
-	return std::make_shared<MountView>(nextMountId.fetch_add(1, std::memory_order_relaxed), nullptr, nullptr, std::move(origin), ViewPath{});
+	return std::make_shared<MountView>(nextMountId.fetch_add(1, std::memory_order_relaxed), 0, nullptr, nullptr, std::move(origin), ViewPath{});
 }
 
 std::shared_ptr<MountView> MountView::getParent() const {
@@ -51,15 +51,16 @@ smarter::shared_ptr<FsLink, LinkRc> MountView::getOrigin() const {
 	return _origin;
 }
 
-async::result<void> MountView::mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin, ViewPath deviceLink) {
+async::result<void> MountView::mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin, uint64_t flags, ViewPath deviceLink) {
 	if (anchor) {
 		auto result = co_await anchor->obstruct();
 		(void)result;
 		// result is intentionally ignored to supress warnings
 	}
 
-	auto view = std::make_shared<MountView>(nextMountId.fetch_add(1, std::memory_order_relaxed), shared_from_this(),
+	auto view = std::make_shared<MountView>(nextMountId.fetch_add(1, std::memory_order_relaxed), flags, shared_from_this(),
 			std::move(anchor), std::move(origin), std::move(deviceLink));
+
 	std::unique_lock lock{_mutex};
 	_mounts.insert(std::move(view));
 	// TODO: check insert return value
@@ -93,10 +94,10 @@ async::result<void> populateRootView() {
 
 	// TODO: Check for errors from mkdir().
 	auto dev = std::get<smarter::shared_ptr<FsLink, LinkRc>>(co_await tree->getTarget()->mkdir(tree.get(), nullptr, "dev", 0755));
-	co_await rootView->mount(std::move(dev), getDevtmpfs());
+	co_await rootView->mount(std::move(dev), getDevtmpfs(), 0);
 
 	auto sys = std::get<smarter::shared_ptr<FsLink, LinkRc>>(co_await tree->getTarget()->mkdir(tree.get(), nullptr, "sys", 0755));
-	co_await rootView->mount(std::move(sys), co_await devserver::getSysfsRoot());
+	co_await rootView->mount(std::move(sys), co_await devserver::getSysfsRoot(), 0);
 
 	// Populate the tmpfs from the fs we are running on.
 	std::vector<
