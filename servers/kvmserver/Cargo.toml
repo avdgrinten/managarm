@@ -5,8 +5,12 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
+async-channel = "2.5"
+async-lock = "3"
 async-trait = "0.1"
 bragi = "0.3"
+kvm-bindings = { version = "0.14", features = ["serde"] }
 hel.workspace = true
 hel-sys.workspace = true
 managarm.workspace = true
+zerocopy.workspace = true

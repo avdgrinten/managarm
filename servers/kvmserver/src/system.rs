@@ -2,20 +2,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bragi::Message;
+use kvm_bindings::KVM_API_VERSION;
 use managarm::fs::{
     bindings as fs,
     server::{File, ServeError},
 };
 
-use crate::vm::VmFile;
+#[cfg(target_arch = "x86_64")]
+use crate::kvm_run;
+use crate::vm::{VmFile, check_extension};
 use crate::{install_file, send_response, unsupported_ioctl};
-
-const KVM_API_VERSION: u64 = 12;
-
-pub fn check_extension(_cap: u64) -> u64 {
-    // We do not report any capabilities yet.
-    0
-}
 
 /// An open file of /dev/kvm, the system fd of the KVM API.
 pub struct SystemFile {
@@ -32,7 +28,7 @@ impl SystemFile {
             eprintln!("kvmserver: unsupported VM type {machine_type}");
             return Err(fs::Errors::IllegalArgument);
         }
-        Ok(Arc::new(VmFile))
+        Ok(Arc::new(VmFile::create(&self.posix_lane)?))
     }
 }
 
@@ -46,13 +42,22 @@ impl File for SystemFile {
     ) -> Result<(), ServeError> {
         match id {
             fs::KvmGetApiVersionRequest::MESSAGE_ID => {
-                send_response(&conversation, fs::Errors::Success, KVM_API_VERSION).await
+                send_response(&conversation, fs::Errors::Success, KVM_API_VERSION as u64).await
             }
             fs::KvmCheckExtensionRequest::MESSAGE_ID => {
                 let req: fs::KvmCheckExtensionRequest =
                     bragi::head_from_bytes(&msg).map_err(ServeError::Malformed)?;
                 let value = check_extension(req.extension());
                 send_response(&conversation, fs::Errors::Success, value).await
+            }
+            #[cfg(target_arch = "x86_64")]
+            fs::KvmGetVcpuMmapSizeRequest::MESSAGE_ID => {
+                send_response(
+                    &conversation,
+                    fs::Errors::Success,
+                    kvm_run::VCPU_MAPPING_SIZE as u64,
+                )
+                .await
             }
             fs::KvmCreateVmRequest::MESSAGE_ID => {
                 let req: fs::KvmCreateVmRequest =
