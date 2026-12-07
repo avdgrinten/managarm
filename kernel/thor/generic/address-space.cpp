@@ -766,6 +766,9 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 			fetchFlags |= fetchDisallowBacking;
 		if(faultFlags & VirtualSpace::kFaultWrite)
 			fetchFlags |= fetchRequireMutable;
+		// Without page faults, there is no later write fault that could upgrade the page.
+		if(faultless_ && (flags & MappingFlags::protWrite))
+			fetchFlags |= fetchRequireMutable;
 		if(faultFlags & VirtualSpace::kFaultSynchronous)
 			fetchFlags |= fetchSynchronous;
 
