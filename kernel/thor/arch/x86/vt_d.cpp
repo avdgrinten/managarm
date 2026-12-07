@@ -5,6 +5,7 @@
 #include <async/recurring-event.hpp>
 #include <frg/algorithm.hpp>
 #include <frg/cmdline.hpp>
+#include <frg/dyn_bitset.hpp>
 #include <frg/hash_map.hpp>
 #include <frg/scope_exit.hpp>
 #include <frg/small_vector.hpp>
@@ -460,10 +461,9 @@ struct IntelIommuOperations final : PageSpace, VirtualOperations {
 	  iommu_{iommu},
 	  domainId_{domainId} {}
 
-	void retire(RetireNode *node) override {
-		// TODO: Invalidate IOTLB/context cache.
-		node->complete();
-	}
+	~IntelIommuOperations();
+
+	void retire(RetireNode *node) override;
 
 	bool submitShootdown(ShootNode *node) override;
 
@@ -521,7 +521,7 @@ public:
 	// The reserved regions are identity-mapped and cut out of the addresses that the space
 	// hands out, hence they have to be known before the space exists.
 	static std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error>
-	create(IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions);
+	create(IntelIommu *iommu, frg::span<const DmaReservedRegion> regions);
 
 	Iommu *iommu() override;
 
@@ -579,6 +579,11 @@ struct IntelIommu final : Iommu, IrqSink {
 		flush(rootTable.get(), 0x1000);
 
 		rootTable_ = frg::span{reinterpret_cast<rootTable::Entry *>(rootTable.get()), 0x1000 / sizeof(rootTable::Entry)};
+
+		freeDomainIds_ = frg::dyn_bitset<KernelAlloc>{numDomainIds(), *kernelAlloc};
+		freeDomainIds_.set_all();
+		freeDomainIds_.reset(0);
+		freeDomainIds_.reset(passthroughDomainId);
 	}
 
 	struct InvalidationQueue : public IrqSink {
@@ -1122,11 +1127,7 @@ struct IntelIommu final : Iommu, IrqSink {
 
 	std::expected<smarter::shared_ptr<DmaSpace, BindableHandle>, Error>
 	createDmaSpace(frg::span<const DmaReservedRegion> regions) override {
-		auto domainId = allocateHardwareDomainId();
-		if(!domainId)
-			return std::unexpected{Error::noMemory};
-
-		auto spaceOutcome = IntelIommuDmaSpace::create(this, *domainId, regions);
+		auto spaceOutcome = IntelIommuDmaSpace::create(this, regions);
 		if(!spaceOutcome)
 			return std::unexpected{spaceOutcome.error()};
 		return std::move(*spaceOutcome);
@@ -1268,13 +1269,22 @@ struct IntelIommu final : Iommu, IrqSink {
 
 	// Domain ids are handed out to userspace via helCreateDmaSpace(), hence this runs
 	// concurrently and cannot rely on the boot path's single-threadedness.
-	std::optional<uint16_t> allocateHardwareDomainId() {
-		auto did = hwDidAlloc_.load(std::memory_order_relaxed);
-		do {
-			if(did >= numDomainIds())
-				return std::nullopt;
-		} while(!hwDidAlloc_.compare_exchange_weak(did, did + 1, std::memory_order_relaxed));
+	std::expected<uint16_t, Error> allocateHardwareDomainId() {
+		auto lock = frg::guard(&domainIdMutex_);
+
+		auto did = freeDomainIds_.find_first();
+		if(did == frg::dyn_bitset<KernelAlloc>::npos)
+			return std::unexpected{Error::noMemory};
+		freeDomainIds_.reset(did);
 		return did;
+	}
+
+	// The IOTLB must not hold translations of the domain anymore.
+	void freeHardwareDomainId(uint16_t did) {
+		auto lock = frg::guard(&domainIdMutex_);
+
+		assert(!freeDomainIds_.test(did));
+		freeDomainIds_.set(did);
 	}
 
 private:
@@ -1356,8 +1366,29 @@ private:
 	// value for the Context Entry Address Width (AW) field for the highest supported page table level
 	uint8_t sagaw_;
 
-	std::atomic<uint32_t> hwDidAlloc_ = passthroughDomainId + 1;
+	IrqSpinlock domainIdMutex_;
+	// Domain ids that no DMA space uses. Protected by domainIdMutex_.
+	frg::dyn_bitset<KernelAlloc> freeDomainIds_{*kernelAlloc};
 };
+
+IntelIommuOperations::~IntelIommuOperations() {
+	if(iommu_->sagaw() == 3) {
+		freePt<IntelIommuCursorPolicy, 2>(rootTable());
+	} else {
+		assert(iommu_->sagaw() == 4);
+		freePt<IntelIommuCursorPolicy, 3>(rootTable());
+	}
+	iommu_->freeHardwareDomainId(domainId_);
+}
+
+void IntelIommuOperations::retire(RetireNode *node) {
+	// attachDevice() does not flush the domain that a requester leaves; do it before reuse.
+	spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(),
+			[] (IntelIommu *iommu, uint16_t domainId, RetireNode *node) -> coroutine<void> {
+		co_await iommu->qi_.invalidateDomainIotlb(domainId);
+		node->complete();
+	}(iommu_, domainId_, node));
+}
 
 bool IntelIommuOperations::submitShootdown(ShootNode *node) {
 	iommu()->qi_.invalidateRange(this, node);
@@ -1388,7 +1419,7 @@ Iommu *IntelIommuDmaSpace::iommu() {
 }
 
 std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> IntelIommuDmaSpace::create(
-		IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions) {
+		IntelIommu *iommu, frg::span<const DmaReservedRegion> regions) {
 	frg::vector<DmaReservedRegion, KernelAlloc> sorted{*kernelAlloc};
 	for(const auto &region : regions) {
 		if((region.base & (kPageSize - 1)) || !region.size || (region.size & (kPageSize - 1)))
@@ -1410,8 +1441,15 @@ std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> In
 	PageAccessor accessor{root};
 	memset(accessor.get(), 0, kPageSize);
 
+	auto domainId = iommu->allocateHardwareDomainId();
+	if(!domainId) {
+		physicalAllocator->free(root, kPageSize);
+		return std::unexpected{domainId.error()};
+	}
+
+	// From here on, the space owns the root table and the domain id.
 	auto ptr = allocate_rcu_shared<IntelIommuDmaSpace>(
-			*kernelAlloc, CtorToken{}, root, iommu, domainId);
+			*kernelAlloc, CtorToken{}, root, iommu, *domainId);
 	ptr->selfPtr = ptr;
 
 	// The reserved regions are identity-mapped for good, hence the holes are cut around them
