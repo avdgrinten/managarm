@@ -20,12 +20,12 @@ private:
 
 public:
 	static std::expected<smarter::shared_ptr<Vcpu>, Error>
-	create(smarter::shared_ptr<HypervisorSpace> space) {
+	create(smarter::shared_ptr<HypervisorSpace, BindableHandle> space) {
 		auto ptr = allocate_rcu_shared<Vcpu>(Allocator{}, CtorToken{}, std::move(space));
 		return ptr;
 	}
 
-	Vcpu(CtorToken, smarter::shared_ptr<HypervisorSpace> space);
+	Vcpu(CtorToken, smarter::shared_ptr<HypervisorSpace, BindableHandle> space);
 	~Vcpu();
 
 	Vcpu(const Vcpu &) = delete;
@@ -47,7 +47,7 @@ private:
 
 	std::optional<uint32_t> readInstruction_(uintptr_t address);
 
-	smarter::shared_ptr<HypervisorSpace> space_;
+	smarter::shared_ptr<HypervisorSpace, BindableHandle> space_;
 	HelVirtualizationRegs state_{};
 	alignas(8) char fpState_[Executor::fpStateSize]{};
 	frg::ticket_spinlock irqInjectionMutex_{};

@@ -358,7 +358,7 @@ namespace thor::vmx {
 		return true;
 	}
 
-	Vmcs::Vmcs(CtorToken, smarter::shared_ptr<EptSpace> ept)
+	Vmcs::Vmcs(CtorToken, smarter::shared_ptr<EptSpace, BindableHandle> ept)
 	: space(std::move(ept)) {
 		infoLogger() << "vmx: Creating VMCS" << frg::endlog;
 		region = (void*)physicalAllocator->allocateInfallible(PhysicalKind::pinned);

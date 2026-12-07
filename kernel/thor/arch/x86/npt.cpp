@@ -10,10 +10,12 @@ namespace thor::svm {
 constexpr uint64_t nptPresent = UINT64_C(1) << 0;
 constexpr uint64_t nptWrite = UINT64_C(1) << 1;
 constexpr uint64_t nptUser = UINT64_C(1) << 2;
+constexpr uint64_t nptAccessed = UINT64_C(1) << 5;
 constexpr uint64_t nptDirty = UINT64_C(1) << 6;
 constexpr uint64_t nptPageSize = UINT64_C(1) << 7;
 constexpr uint64_t nptXd = UINT64_C(1) << 63;
 constexpr uint64_t nptAddress = 0x000F'FFFF'FFFF'F000;
+constexpr int nptAgeShift = 9;
 
 struct NptCursorPolicy {
 	static inline constexpr size_t maxLevels = 4;
@@ -70,8 +72,8 @@ struct NptCursorPolicy {
 		return pte;
 	}
 
-	static std::pair<uint64_t, bool> pteAge(uint64_t *ptePtr, bool) {
-		return {__atomic_load_n(ptePtr, __ATOMIC_RELAXED), false};
+	static std::pair<uint64_t, bool> pteAge(uint64_t *ptePtr, bool vacate) {
+		return agePte<nptPresent, nptAccessed, nptAgeShift>(ptePtr, vacate);
 	}
 
 	static constexpr void pteWriteBarrier(uint64_t *) { }
@@ -167,9 +169,9 @@ frg::expected<Error, PagesAffected> NptOperations::unmapPages(VirtualAddr va, si
 	return unmapPagesByCursor<NptCursor>(pageSpace_, va, size, batch);
 }
 
-frg::expected<Error, PagesAffected> NptOperations::agePages(VirtualAddr, size_t, bool,
-		RevokeBatch &) {
-	return PagesAffected{};
+frg::expected<Error, PagesAffected> NptOperations::agePages(VirtualAddr va, size_t size,
+		bool vacate, RevokeBatch &batch) {
+	return agePagesByCursor<NptCursor>(pageSpace_, va, size, vacate, batch);
 }
 
 NptSpace::NptSpace(CtorToken, PhysicalAddr root)

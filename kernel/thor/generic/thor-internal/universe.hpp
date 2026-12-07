@@ -240,7 +240,7 @@ struct DescriptorTraits<DescriptorType::addressSpace> {
 template<>
 struct DescriptorTraits<DescriptorType::virtualizedSpace> {
 	using Object = VirtualizedPageSpace;
-	using Policy = smarter::default_rc_policy;
+	using Policy = BindableHandle;
 };
 
 template<>
@@ -495,6 +495,10 @@ template<>
 AnyDescriptor AnyDescriptor::make<DescriptorType::addressSpace>(
 		smarter::shared_ptr<AddressSpace, BindableHandle> ptr, uint32_t rights);
 
+template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::virtualizedSpace>(
+		smarter::shared_ptr<VirtualizedPageSpace, BindableHandle> ptr, uint32_t rights);
+
 template<DescriptorType K>
 DescriptorPointer<K> AnyDescriptor::adopt_(void *object, uint8_t extra, smarter::counter *ctr) {
 	using Policy = typename DescriptorTraits<K>::Policy;
@@ -531,6 +535,15 @@ inline smarter::shared_ptr<AddressSpace, BindableHandle>
 AnyDescriptor::adopt_<DescriptorType::addressSpace>(void *object, uint8_t, smarter::counter *) {
 	auto space = static_cast<AddressSpace *>(object);
 	return smarter::shared_ptr<AddressSpace, BindableHandle>{
+		smarter::adopt_rc, space, BindableHandle{space}
+	};
+}
+
+template<>
+inline smarter::shared_ptr<VirtualizedPageSpace, BindableHandle>
+AnyDescriptor::adopt_<DescriptorType::virtualizedSpace>(void *object, uint8_t, smarter::counter *) {
+	auto space = static_cast<VirtualizedPageSpace *>(object);
+	return smarter::shared_ptr<VirtualizedPageSpace, BindableHandle>{
 		smarter::adopt_rc, space, BindableHandle{space}
 	};
 }

@@ -78,7 +78,7 @@ namespace thor::svm {
 
 		NptSpace& operator=(const NptSpace &) = delete;
 
-		static std::expected<smarter::shared_ptr<NptSpace>, Error> create() {
+		static std::expected<smarter::shared_ptr<NptSpace, BindableHandle>, Error> create() {
 			PhysicalAddr root = physicalAllocator->allocate(kPageSize);
 			if(root == static_cast<PhysicalAddr>(-1))
 				return std::unexpected{Error::noMemory};
@@ -88,7 +88,8 @@ namespace thor::svm {
 			auto ptr = allocate_rcu_shared<NptSpace>(Allocator{}, CtorToken{}, root);
 			ptr->selfPtr = ptr;
 			ptr->setupInitialHole(0, 0x7ffffff00000);
-			return ptr;
+			spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+			return constructHandle(std::move(ptr));
 		}
 
 		PhysicalAddr rootTable() {

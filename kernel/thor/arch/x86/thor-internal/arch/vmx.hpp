@@ -220,12 +220,12 @@ namespace thor::vmx {
 
 	public:
 		static std::expected<smarter::shared_ptr<Vmcs>, Error> create(
-				smarter::shared_ptr<EptSpace> ept) {
+				smarter::shared_ptr<EptSpace, BindableHandle> ept) {
 			auto ptr = allocate_rcu_shared<Vmcs>(Allocator{}, CtorToken{}, std::move(ept));
 			return ptr;
 		}
 
-		Vmcs(CtorToken, smarter::shared_ptr<EptSpace> ept);
+		Vmcs(CtorToken, smarter::shared_ptr<EptSpace, BindableHandle> ept);
 		~Vmcs();
 
 		Vmcs(const Vmcs& vmcs) = delete;
@@ -245,7 +245,7 @@ namespace thor::vmx {
 		uint8_t* hostFstate;
 		uint8_t* guestFstate;
 
-		smarter::shared_ptr<EptSpace> space;
+		smarter::shared_ptr<EptSpace, BindableHandle> space;
 
 		GuestState state;
 		uint64_t saved_host_rsp;

@@ -83,8 +83,9 @@ Operations::unmapPages(VirtualAddr va, size_t size, RevokeBatch &batch) {
 }
 
 frg::expected<Error, PagesAffected>
-Operations::agePages(VirtualAddr va, size_t size, bool vacate, RevokeBatch &batch) {
-	return agePagesByCursor<HypervisorCursor>(pageSpace_, va, size, vacate, batch);
+Operations::agePages(VirtualAddr va, size_t size, bool, RevokeBatch &batch) {
+	// Never vacate: submitShootdown() does not reach vCPUs that are in the guest on other harts.
+	return agePagesByCursor<HypervisorCursor>(pageSpace_, va, size, false, batch);
 }
 
 HypervisorSpace::HypervisorSpace(CtorToken, PhysicalAddr root)

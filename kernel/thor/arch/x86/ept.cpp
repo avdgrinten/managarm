@@ -14,10 +14,13 @@ constexpr uint64_t eptCacheType = UINT64_C(7) << 3;
 constexpr uint64_t eptCacheWb = UINT64_C(6) << 3;
 constexpr uint64_t eptIgnorePat = UINT64_C(1) << 6;
 constexpr uint64_t eptPageSize = UINT64_C(1) << 7;
+constexpr uint64_t eptAccessed = UINT64_C(1) << 8;
 constexpr uint64_t eptDirty = UINT64_C(1) << 9;
 // TODO: Support user-executable permissions (needs VM-x bit).
 // constexpr uint64_t eptUserExecute = UINT64_C(1) << 10;
 constexpr uint64_t eptAddress = 0x000F'FFFF'FFFF'F000;
+// Bits 52 to 56 of leaf entries are ignored by the CPU.
+constexpr int eptAgeShift = 52;
 
 bool eptAccessedDirty = false;
 bool eptInveptSingleContext = false;
@@ -102,8 +105,11 @@ struct EptCursorPolicy {
 		return pte;
 	}
 
-	static std::pair<uint64_t, bool> pteAge(uint64_t *ptePtr, bool) {
-		return {__atomic_load_n(ptePtr, __ATOMIC_RELAXED), false};
+	static std::pair<uint64_t, bool> pteAge(uint64_t *ptePtr, bool vacate) {
+		// Without accessed flags, we cannot tell which pages are in use and never vacate them.
+		if(!eptAccessedDirty)
+			return {__atomic_load_n(ptePtr, __ATOMIC_RELAXED), false};
+		return agePte<eptRead, eptAccessed, eptAgeShift>(ptePtr, vacate);
 	}
 
 	static constexpr void pteWriteBarrier(uint64_t *) { }
@@ -204,9 +210,9 @@ frg::expected<Error, PagesAffected> EptOperations::unmapPages(VirtualAddr va, si
 	return unmapPagesByCursor<EptCursor>(pageSpace_, va, size, batch);
 }
 
-frg::expected<Error, PagesAffected> EptOperations::agePages(VirtualAddr, size_t, bool,
-		RevokeBatch &) {
-	return PagesAffected{};
+frg::expected<Error, PagesAffected> EptOperations::agePages(VirtualAddr va, size_t size,
+		bool vacate, RevokeBatch &batch) {
+	return agePagesByCursor<EptCursor>(pageSpace_, va, size, vacate, batch);
 }
 
 EptSpace::EptSpace(CtorToken, PhysicalAddr root)

@@ -1526,7 +1526,7 @@ HelError helCreateVirtualizedSpace(HelHandle *handle) {
 	auto this_thread = getCurrentThread();
 	auto this_universe = this_thread->getUniverse();
 
-	smarter::shared_ptr<VirtualizedPageSpace> vspace;
+	smarter::shared_ptr<VirtualizedPageSpace, BindableHandle> vspace;
 	if(getGlobalCpuFeatures()->haveVmx) {
 		auto vspaceOutcome = thor::vmx::EptSpace::create();
 		if(!vspaceOutcome)
@@ -1560,7 +1560,7 @@ HelError helCreateVirtualizedSpace(HelHandle *handle) {
 	auto vspaceOutcome = riscv_hypervisor::HypervisorSpace::create();
 	if(!vspaceOutcome)
 		return translateError(vspaceOutcome.error());
-	smarter::shared_ptr<VirtualizedPageSpace> vspace = std::move(*vspaceOutcome);
+	smarter::shared_ptr<VirtualizedPageSpace, BindableHandle> vspace = std::move(*vspaceOutcome);
 
 	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::virtualizedSpace>(
@@ -1727,7 +1727,7 @@ namespace {
 // Descriptors and flags of a mapping operation, as resolved from the syscall arguments.
 struct MapMemoryOperands {
 	smarter::shared_ptr<MemorySlice> slice;
-	smarter::shared_ptr<AddressSpace, BindableHandle> space;
+	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	smarter::shared_ptr<VirtualSpace> vspace;
 	uint32_t mapFlags;
 
@@ -1775,7 +1775,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 		map_flags |= AddressSpace::kMapNoDirtyTracking;
 
 	smarter::shared_ptr<MemorySlice> slice;
-	smarter::shared_ptr<AddressSpace, BindableHandle> space;
+	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	smarter::shared_ptr<VirtualSpace> vspace;
 	bool isVspace = false;
 
@@ -1856,7 +1856,7 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 				if(!vspaceOutcome)
 					return std::unexpected{vspaceOutcome.error()};
 				isVspace = true;
-				vspace = std::move(*vspaceOutcome);
+				space = std::move(*vspaceOutcome);
 			} else if(desc.is<DescriptorType::dmaSpace>()) {
 				auto dmaOutcome = desc.resolveObject<DescriptorType::dmaSpace>(kHelRightGrant);
 				if(!dmaOutcome)
@@ -1987,7 +1987,7 @@ namespace {
 
 // Descriptors of an unmapping operation, as resolved from the syscall arguments.
 struct UnmapMemoryOperands {
-	smarter::shared_ptr<AddressSpace, BindableHandle> space;
+	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	smarter::shared_ptr<VirtualSpace> vspace;
 
 	VirtualSpace *targetSpace() {
@@ -1999,7 +1999,7 @@ std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_han
 	auto this_thread = getCurrentThread();
 	auto this_universe = this_thread->getUniverse();
 
-	smarter::shared_ptr<AddressSpace, BindableHandle> space;
+	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	smarter::shared_ptr<VirtualSpace> vspace;
 
 	if(space_handle == kHelNullHandle) {
@@ -2017,7 +2017,7 @@ std::expected<UnmapMemoryOperands, Error> resolveUnmapMemory(HelHandle space_han
 				auto vspaceOutcome = desc.resolveObject<DescriptorType::virtualizedSpace>(kHelRightGrant);
 				if(!vspaceOutcome)
 					return std::unexpected{vspaceOutcome.error()};
-				vspace = std::move(*vspaceOutcome);
+				space = std::move(*vspaceOutcome);
 				return {};
 			}else if(desc.is<DescriptorType::dmaSpace>()) {
 				auto dmaOutcome = desc.resolveObject<DescriptorType::dmaSpace>(kHelRightGrant);
