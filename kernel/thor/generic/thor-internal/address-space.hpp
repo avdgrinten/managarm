@@ -669,8 +669,7 @@ struct Mapping final : MemoryObserver {
 
 	void protect(MappingFlags flags);
 
-	// Releases the lock of a MappingFlags::holdsLock mapping.
-	// Must only be called once no page of the mapping is mapped anymore.
+	// Drops the MappingFlags::holdsLock lock (marking written pages dirty); nothing may be mapped.
 	void releaseLock();
 
 	bool tracksDirty() const {

@@ -140,8 +140,21 @@ Mapping::~Mapping() {
 }
 
 void Mapping::releaseLock() {
-	if(!(flags.load(std::memory_order_relaxed) & MappingFlags::holdsLock))
+	auto currentFlags = flags.load(std::memory_order_relaxed);
+	if(!(currentFlags & MappingFlags::holdsLock))
 		return;
+
+	// Devices set no dirty bits: all pages count as written. The lock keeps them allocated.
+	if((currentFlags & MappingFlags::protWrite) && tracksDirty()) {
+		for(size_t progress = 0; progress < length; progress += kPageSize) {
+			auto physicalRange = view->peekRange(viewOffset + progress, fetchNone);
+			if(physicalRange.physical == PhysicalAddr(-1))
+				continue;
+			if(auto descriptor = globalPfnDb().find(physicalRange.physical))
+				markDirty(*descriptor);
+		}
+	}
+
 	view->unlockRange(viewOffset, length);
 }
 
