@@ -17,6 +17,9 @@ async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>> creat
 	if (!resolveResult)
 		co_return resolveResult.error() | toPosixError;
 
+	if (resolver.currentView()->isReadOnly())
+		co_return Error::readOnlyFilesystem;
+
 	auto directory = resolver.currentLink();
 	auto linkResult = co_await directory->getTarget()->getLinkOrCreate(directory.get(), proc, name, 0755);
 	if (!linkResult)

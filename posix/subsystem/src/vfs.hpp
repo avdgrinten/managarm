@@ -10,6 +10,7 @@
 
 #include <async/result.hpp>
 #include <hel.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 
@@ -77,6 +78,10 @@ struct MountView : std::enable_shared_from_this<MountView> {
 
 	uint64_t flags() const {
 		return flags_;
+	}
+
+	bool isReadOnly() const {
+		return flags() & MS_RDONLY;
 	}
 
 	std::shared_ptr<MountView> getParent() const;

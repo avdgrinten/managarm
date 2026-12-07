@@ -2,6 +2,7 @@
 #include "../vfs.hpp"
 #include "../device.hpp"
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <linux/limits.h>
 #include <algorithm>
@@ -250,6 +251,11 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 		co_return {};
 	}
 
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
+	}
+
 	auto result = co_await parent->mkdir(
 		parentLink.get(),
 	    self.get(),
@@ -322,6 +328,11 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 	// caught by the file system, whose error stays authoritative.
 	if(co_await parent->getLink(parentLink.get(), resolver.nextComponent())) {
 		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		co_return {};
+	}
+
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
 
@@ -420,6 +431,11 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 		co_return {};
 	}
 
+	if(new_resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
+	}
+
 	auto target = resolver.currentLink()->getTarget();
 	auto directoryLink = new_resolver.currentLink();
 	auto directory = directoryLink->getTarget();
@@ -494,6 +510,11 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 			.getPath(self->fsContext()->getRoot()),
 		resolver.nextComponent(),
 		req.target_path());
+
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
+	}
 
 	auto parentLink = resolver.currentLink();
 	auto parent = parentLink->getTarget();
@@ -676,6 +697,11 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		.getPath(self->fsContext()->getRoot()),
 		new_resolver.nextComponent());
 
+	if(resolver.currentView()->isReadOnly() || new_resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
+	}
+
 	auto superblock = resolver.currentLink()->getTarget()->superblock();
 	auto directoryLink = new_resolver.currentLink();
 	auto directory = directoryLink->getTarget();
@@ -750,6 +776,10 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
 		co_return {};
 	}
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
+	}
 	auto owner = parent->getTarget();
 	if (req.flags() & AT_REMOVEDIR) {
 		auto result = co_await owner->rmdir(std::move(name));
@@ -802,6 +832,10 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 	// Mount points resolve to the root link of the mounted file system, which has no parent.
 	if(!parent) {
 		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
+		co_return {};
+	}
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
 	auto result = co_await parent->getTarget()->rmdir(std::move(name));
@@ -966,6 +1000,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 
 	smarter::shared_ptr<File, FileHandle> file;
 	smarter::shared_ptr<FsLink, LinkRc> targetLink;
+	std::shared_ptr<MountView> targetMount;
 	managarm::posix::FstatfsResponse resp;
 
 	if(req.fd() >= 0) {
@@ -977,6 +1012,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 		}
 
 		targetLink = file->associatedLink();
+		targetMount = file->associatedMount();
 	} else {
 		PathResolver resolver;
 		resolver.setup(self->fsContext()->getRoot(), self->fsContext()->getWorkingDirectory(),
@@ -988,6 +1024,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 		}
 
 		targetLink = resolver.currentLink();
+		targetMount = resolver.currentView();
 	}
 
 	auto fsStatsResult = co_await targetLink->getTarget()->superblock()->getFsStats();
@@ -996,6 +1033,9 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 		co_return {};
 	}
 	auto fsStats = fsStatsResult.value();
+
+	if(targetMount && targetMount->isReadOnly())
+		fsStats.flags |= ST_RDONLY;
 
 	resp.set_error(managarm::posix::Errors::SUCCESS);
 	resp.set_fstype(fsStats.fsType);
@@ -1116,6 +1156,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 	ViewPath relative_to;
 	smarter::shared_ptr<File, FileHandle> file;
 	smarter::shared_ptr<FsLink, LinkRc> target_link;
+	std::shared_ptr<MountView> targetMount;
 
 	if(req.fd() == AT_FDCWD) {
 		relative_to = self->fsContext()->getWorkingDirectory();
@@ -1138,6 +1179,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 
 	if(req.path().empty() && (req.flags() & AT_EMPTY_PATH)) {
 		target_link = relative_to.second;
+		targetMount = relative_to.first;
 	} else {
 		PathResolver resolver;
 		resolver.setup(self->fsContext()->getRoot(),
@@ -1155,6 +1197,12 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		}
 
 		target_link = resolver.currentLink();
+		targetMount = resolver.currentView();
+	}
+
+	if(targetMount && targetMount->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
 	}
 
 	auto result = co_await target_link->getTarget()->chmod(req.mode());
@@ -1179,6 +1227,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 	ViewPath relativeTo;
 	smarter::shared_ptr<File, FileHandle> file;
 	smarter::shared_ptr<FsLink, LinkRc> targetLink;
+	std::shared_ptr<MountView> targetMount;
 
 	if(req.fd() == AT_FDCWD) {
 		relativeTo = self->fsContext()->getWorkingDirectory();
@@ -1201,6 +1250,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 
 	if(req.path().empty() && (req.flags() & AT_EMPTY_PATH)) {
 		targetLink = relativeTo.second;
+		targetMount = relativeTo.first;
 	} else {
 		PathResolver resolver;
 		resolver.setup(self->fsContext()->getRoot(),
@@ -1218,6 +1268,12 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 		}
 
 		targetLink = resolver.currentLink();
+		targetMount = resolver.currentView();
+	}
+
+	if(targetMount && targetMount->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
 	}
 
 	std::optional<uid_t> uid;
@@ -1253,6 +1309,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 	ViewPath relativeTo;
 	smarter::shared_ptr<File, FileHandle> file;
 	smarter::shared_ptr<FsNode> target = nullptr;
+	std::shared_ptr<MountView> targetMount;
 
 	if(req.flags() & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
 		co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
@@ -1273,6 +1330,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 
 	if(!req.path().size() && (req.flags() & AT_EMPTY_PATH)) {
 		target = relativeTo.second->getTarget();
+		targetMount = relativeTo.first;
 	} else {
 		ResolveFlags resolveFlags = 0;
 		if(req.flags() & AT_SYMLINK_NOFOLLOW) {
@@ -1289,6 +1347,12 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 		}
 
 		target = resolver.currentLink()->getTarget();
+		targetMount = resolver.currentView();
+	}
+
+	if(targetMount && targetMount->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		co_return {};
 	}
 
 	std::optional<timespec> atime = std::nullopt;
@@ -1369,6 +1433,14 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 	if(req.flags() & managarm::posix::OpenFlags::OF_APPEND)
 		semantic_flags |= semanticAppend;
 
+	// Special files that don't actually change on-disk data can be opened for writing.
+	auto writesToMount = [&](VfsType type) {
+		if(!(semantic_flags & semanticWrite) && !(req.flags() & managarm::posix::OpenFlags::OF_TRUNC))
+			return false;
+
+		return type == VfsType::regular;
+	};
+
 	ViewPath relative_to;
 	smarter::shared_ptr<File, FileHandle> file;
 	smarter::shared_ptr<FsLink, LinkRc> target_link;
@@ -1413,8 +1485,19 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto directoryLink = resolver.currentLink();
 		auto directory = directoryLink->getTarget();
 
-		auto linkResult = co_await directory->getLinkOrCreate(directoryLink.get(), self.get(), resolver.nextComponent(),
-			req.mode() & 07777, req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
+		std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error> linkResult;
+		if(resolver.currentView()->isReadOnly()) {
+			auto existing = co_await directory->getLink(directoryLink.get(), resolver.nextComponent());
+			if(!existing)
+				linkResult = std::unexpected{existing.error() == Error::noSuchFile ? Error::readOnlyFilesystem : existing.error()};
+			else if(req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE)
+				linkResult = std::unexpected{Error::alreadyExists};
+			else
+				linkResult = std::move(existing.value());
+		}else{
+			linkResult = co_await directory->getLinkOrCreate(directoryLink.get(), self.get(), resolver.nextComponent(),
+				req.mode() & 07777, req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
+		}
 		if (!linkResult) {
 			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, linkResult.error() | toPosixProtoError);
 			co_return {};
@@ -1424,6 +1507,11 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto node = link->getTarget();
 		if (node->getType() == VfsType::directory) {
 			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY);
+			co_return {};
+		}
+
+		if(resolver.currentView()->isReadOnly() && writesToMount(node->getType())) {
+			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 			co_return {};
 		}
 
@@ -1475,6 +1563,11 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 			// this can only be a symlink if O_NOFOLLOW has been passed
 			if(target->getType() == VfsType::symlink) {
 				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::SYMBOLIC_LINK_LOOP);
+				co_return {};
+			}
+
+			if(resolver.currentView()->isReadOnly() && writesToMount(target->getType())) {
+				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 				co_return {};
 			}
 
@@ -1599,6 +1692,11 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 	auto existsResult = co_await parent->getLink(parentLink.get(), resolver.nextComponent());
 	if (existsResult) {
 		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		co_return {};
+	}
+
+	if(resolver.currentView()->isReadOnly()) {
+		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
 

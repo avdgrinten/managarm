@@ -173,6 +173,9 @@ enum class Error {
 	// Credentials passed in a request did not match any known process.
 	// Maps to EIO.
 	badProcessCredentials,
+
+	// Maps to EROFS
+	readOnlyFilesystem,
 };
 
 inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
@@ -212,6 +215,7 @@ inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
 		case Error::badFileDescriptor: return protocols::fs::Error::badFileDescriptor;
 		case Error::busy: return protocols::fs::Error::busy;
 		case Error::badProcessCredentials: return protocols::fs::Error::internalError;
+		case Error::readOnlyFilesystem: return protocols::fs::Error::readOnlyFilesystem;
 		case Error::unsupportedSocketType:
 			break;
 	}
@@ -257,6 +261,7 @@ inline managarm::posix::Errors operator|(Error e, ToPosixProtoError) {
 		case Error::badFileDescriptor: return managarm::posix::Errors::NO_SUCH_FD;
 		case Error::busy: return managarm::posix::Errors::RESOURCE_IN_USE;
 		case Error::badProcessCredentials: return managarm::posix::Errors::INTERNAL_ERROR;
+		case Error::readOnlyFilesystem: return managarm::posix::Errors::READONLY_FILESYSTEM;
 		case Error::fileClosed:
 		case Error::badExecutable:
 		case Error::seekOnPipe:
@@ -307,6 +312,7 @@ inline Error operator|(protocols::fs::Error e, ToPosixError) {
 		case protocols::fs::Error::badFileDescriptor: return Error::badFileDescriptor;
 		case protocols::fs::Error::noMemory: return Error::noMemory;
 		case protocols::fs::Error::busy: return Error::busy;
+		case protocols::fs::Error::readOnlyFilesystem: return Error::readOnlyFilesystem;
 		case protocols::fs::Error::destAddrRequired:
 		case protocols::fs::Error::netUnreachable:
 		case protocols::fs::Error::messageSize:
@@ -354,6 +360,7 @@ inline Error operator|(managarm::fs::Errors e, ToPosixError) {
 		case managarm::fs::Errors::NO_FILE_DESCRIPTORS_AVAILABLE: return Error::noFileDescriptorsAvailable;
 		case managarm::fs::Errors::BAD_FILE_DESCRIPTOR: return Error::badFileDescriptor;
 		case managarm::fs::Errors::BUSY: return Error::busy;
+		case managarm::fs::Errors::READONLY_FILESYSTEM: return Error::readOnlyFilesystem;
 		case managarm::fs::Errors::DESTINATION_ADDRESS_REQUIRED:
 		case managarm::fs::Errors::NETWORK_UNREACHABLE:
 		case managarm::fs::Errors::MESSAGE_TOO_LARGE:

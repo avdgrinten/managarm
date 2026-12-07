@@ -1412,8 +1412,8 @@ async::result<std::expected<std::string, Error>> MountsNode::show(Process *proc)
 		auto mountPath = root ? "/" :
 			ViewPath{mount->getParent(), mount->getAnchor()}.getPath(rootPath);
 
-		return std::format("{} {} {} rw 0 0\n",
-			devName, mountPath, fsType);
+		return std::format("{} {} {} {} 0 0\n",
+			devName, mountPath, fsType, mount->isReadOnly() ? "ro" : "rw");
 	};
 
 	std::function<std::string(const std::vector<std::shared_ptr<MountView>> &)> processChildren =
@@ -1476,8 +1476,9 @@ async::result<std::expected<std::string, Error>> MountInfoNode::show(Process *pr
 		auto mountPath = root ? "/" :
 			ViewPath{mount->getParent(), mount->getAnchor()}.getPath(rootPath);
 
-		return std::format("{} {} {}:{} {} {} rw - {} {} rw\n",
-			mountId, parentId, major(devno), minor(devno), "/", mountPath, fsType, devName);
+		return std::format("{} {} {}:{} {} {} {} - {} {} rw\n",
+			mountId, parentId, major(devno), minor(devno), "/", mountPath,
+			mount->isReadOnly() ? "ro" : "rw", fsType, devName);
 	};
 
 	std::function<std::string(const std::vector<std::shared_ptr<MountView>> &)> processChildren =

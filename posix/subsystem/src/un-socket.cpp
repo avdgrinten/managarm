@@ -827,6 +827,8 @@ public:
 				co_return protocols::fs::Error::fileNotFound;
 			if(!resolver.hasComponent())
 				co_return protocols::fs::Error::addressInUse;
+			if(resolver.currentView()->isReadOnly())
+				co_return protocols::fs::Error::readOnlyFilesystem;
 
 			auto parentLink = resolver.currentLink();
 			auto nodeResult = co_await parentLink->getTarget()->mksocket(parentLink.get(), process,
