@@ -422,6 +422,7 @@ head(128):
 
 message MountRequest 29 {
 head(128):
+	uint64 flags;
 tail:
 	string path;
 	string target_path;

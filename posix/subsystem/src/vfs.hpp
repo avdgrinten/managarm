@@ -6,6 +6,7 @@
 #include <shared_mutex>
 #include <vector>
 #include <deque>
+#include <atomic>
 
 #include <async/result.hpp>
 #include <hel.h>
@@ -64,14 +65,18 @@ struct MountView : std::enable_shared_from_this<MountView> {
 	static std::shared_ptr<MountView> createRoot(smarter::shared_ptr<FsLink, LinkRc> origin);
 
 	// TODO: This is an implementation detail that could be hidden.
-	explicit MountView(uint64_t mountId, std::shared_ptr<MountView> parent, smarter::shared_ptr<FsLink, LinkRc> anchor,
+	explicit MountView(uint64_t mountId, uint64_t flags, std::shared_ptr<MountView> parent, smarter::shared_ptr<FsLink, LinkRc> anchor,
 			smarter::shared_ptr<FsLink, LinkRc> origin, ViewPath deviceLink)
-	: mountId_{mountId}, _parent{std::move(parent)}, _anchor{std::move(anchor)}, _origin{std::move(origin)},
+	: mountId_{mountId}, flags_{flags}, _parent{std::move(parent)}, _anchor{std::move(anchor)}, _origin{std::move(origin)},
 		deviceLink_{std::move(deviceLink)}
 	{ }
 
 	uint64_t mountId() const {
 		return mountId_;
+	}
+
+	uint64_t flags() const {
+		return flags_;
 	}
 
 	std::shared_ptr<MountView> getParent() const;
@@ -81,7 +86,8 @@ struct MountView : std::enable_shared_from_this<MountView> {
 		return deviceLink_;
 	}
 
-	async::result<void> mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin, ViewPath deviceLink = {});
+	async::result<void> mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin,
+			uint64_t flags, ViewPath deviceLink = {});
 
 	std::shared_ptr<MountView> getMount(smarter::shared_ptr<FsLink, LinkRc> link) const;
 
@@ -109,6 +115,7 @@ struct MountView : std::enable_shared_from_this<MountView> {
 private:
 
 	uint64_t mountId_;
+	std::atomic<uint64_t> flags_;
 	std::shared_ptr<MountView> _parent;
 	smarter::shared_ptr<FsLink, LinkRc> _anchor;
 	smarter::shared_ptr<FsLink, LinkRc> _origin;
