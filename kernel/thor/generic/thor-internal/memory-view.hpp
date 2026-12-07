@@ -852,7 +852,8 @@ struct ManagedSpace : CacheBundle {
 		: type{type} { }
 
 		MonitorType type;
-		async::oneshot_primitive event;
+		// Waits for fetches that are never served must be cancellable.
+		async::oneshot_event event;
 		// Next monitor attached to the same ManagedPage.
 		TransactionMonitor *chainNext{nullptr};
 		frg::default_list_hook<TransactionMonitor> pendingHook;

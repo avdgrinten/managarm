@@ -3745,7 +3745,8 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			ManagedSpace::_raiseManagement(pendingManagement);
 			// Readahead that lacked frames is retried once, after the page's own request went out.
 			if(!readaheadFrames.missing || retriedReadahead) {
-				co_await fetchMonitor->event.wait();
+				if(!co_await fetchMonitor->event.wait(ct))
+					co_return Error::cancelled;
 				co_return kPageSize - misalign;
 			}
 			retriedReadahead = true;
@@ -3784,7 +3785,8 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 
 		// Without new frames, another pass would not request any more readahead.
 		if(fetchMonitor && numReadaheadPhysicals == numUnattached) {
-			co_await fetchMonitor->event.wait();
+			if(!co_await fetchMonitor->event.wait(ct))
+				co_return Error::cancelled;
 			co_return kPageSize - misalign;
 		}
 	}
@@ -4013,7 +4015,8 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 
 		if(fetchMonitor) {
 			ManagedSpace::_raiseManagement(pendingManagement);
-			co_await fetchMonitor->event.wait();
+			if(!co_await fetchMonitor->event.wait(ct))
+				co_return Error::cancelled;
 			co_return kPageSize - misalign;
 		}
 
@@ -4301,7 +4304,8 @@ CopyOnWriteMemory::_ensureResident(CowPage *page, FetchFlags flags,
 
 		if(fetchMonitor) {
 			ManagedSpace::_raiseManagement(pendingManagement);
-			co_await fetchMonitor->event.wait();
+			if(!co_await fetchMonitor->event.wait(ct))
+				co_return Error::cancelled;
 			co_return {};
 		}
 
@@ -4764,13 +4768,16 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 		if(waitForCopy) {
 			bool stillWaiting;
 			do {
-				stillWaiting = co_await _copyEvent.async_wait_if([&] () -> bool {
+				auto outcome = co_await _copyEvent.async_wait_if([&] () -> bool {
 					// TODO: this could be faster if cowIt->state was atomic.
 					auto irqLock = frg::guard(&irqMutex());
 					auto lock = frg::guard(&_mutex);
 
 					return cowPage->state == CowState::inProgress;
-				});
+				}, ct);
+				if(!outcome)
+					co_return Error::cancelled;
+				stillWaiting = *outcome == async::maybe_awaited::awaited;
 			} while(stillWaiting);
 
 			// The copy may have failed (rolling the page back) or may already

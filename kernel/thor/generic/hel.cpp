@@ -4222,12 +4222,7 @@ HelError helFutexWake(int *pointer, unsigned int count) {
 	auto space = thisThread->getAddressSpace();
 	auto address = reinterpret_cast<uintptr_t>(pointer);
 
-	auto result = Thread::asyncBlockCurrent(
-		getGlobalFutexRealm()->wake(
-			space->globalFutexSpace(), address, count
-		),
-		thisThread->pagingWorkQueue().get()
-	);
+	auto result = getGlobalFutexRealm()->wake(space->globalFutexSpace(), address, count);
 	if(!result)
 		return translateError(result.error());
 
