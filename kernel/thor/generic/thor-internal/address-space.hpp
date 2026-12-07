@@ -822,7 +822,8 @@ public:
 	coroutine<frg::expected<Error, PhysicalAddr>>
 	retrievePhysical(VirtualAddr address);
 
-	coroutine<void> runAgingLoop();
+	// Call before the space is shared. Spaces that never age are left out of the working set goal.
+	void startAging();
 
 	size_t rss() {
 		auto value = rss_.load(std::memory_order_relaxed);
@@ -957,6 +958,8 @@ private:
 	// Updates rss_ and agingTurnover_.
 	void notifyRss_(const PagesAffected &affected);
 
+	coroutine<void> runAgingLoop();
+
 	// Returns true if the aging code should continue scanning accessed bits.
 	bool shouldContinueAging_();
 
@@ -1003,6 +1006,8 @@ private:
 	std::atomic<ptrdiff_t> agingTurnover_{0};
 	// Raise once shouldContinueAging_() becomes true.
 	async::recurring_event agingEvent_;
+	// Whether startAging() was called.
+	bool aging_ = false;
 	async::cancellation_event cancelAging_;
 	async::oneshot_event agingDoneEvent_;
 };
@@ -1075,7 +1080,7 @@ public:
 		auto ptr = allocate_rcu_shared<AddressSpace>(Allocator{}, CtorToken{});
 		ptr->selfPtr = ptr;
 		ptr->setupInitialHole(kPageSize, (UINT64_C(1) << getLowerHalfBits()) - kPageSize);
-		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		ptr->startAging();
 		return constructHandle(std::move(ptr));
 	}
 

@@ -86,7 +86,7 @@ public:
 		// TODO: This could be bigger on sv48/sv57 or when taking advantage of the bigger level 0
 		// table, it's unlikely to be an issue in practice though.
 		ptr->setupInitialHole(0, 0x8000000000);
-		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		ptr->startAging();
 		return constructHandle(std::move(ptr));
 	}
 

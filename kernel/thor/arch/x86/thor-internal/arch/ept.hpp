@@ -114,7 +114,7 @@ public:
 		auto ptr = allocate_rcu_shared<EptSpace>(Allocator{}, CtorToken{}, root);
 		ptr->selfPtr = ptr;
 		ptr->setupInitialHole(0, 0x7ffffff00000);
-		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		ptr->startAging();
 		return constructHandle(std::move(ptr));
 	}
 

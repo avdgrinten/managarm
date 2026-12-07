@@ -18,7 +18,7 @@ namespace {
 	// Used in working set limit computation.
 	// TODO: Do not make this global and add a hierarchical API that allows userspace
 	//       to control weights or similar for working set size computation.
-	constinit std::atomic<size_t> numVirtualSpaces{0};
+	constinit std::atomic<size_t> numAgingSpaces{0};
 
 	uint32_t compilePageFlags(MappingFlags mappingFlags) {
 		uint32_t pageFlags = 0;
@@ -201,12 +201,10 @@ coroutine<void> Mapping::evict(EvictMode mode, uintptr_t offset, size_t size) {
 // --------------------------------------------------------
 
 VirtualSpace::VirtualSpace(VirtualOperations *ops)
-: _ops{ops} {
-	numVirtualSpaces.fetch_add(1, std::memory_order_relaxed);
-}
+: _ops{ops} { }
 
 ptrdiff_t VirtualSpace::workingSetGoal_() {
-	auto n = numVirtualSpaces.load(std::memory_order_relaxed);
+	auto n = numAgingSpaces.load(std::memory_order_relaxed);
 	assert(n);
 	return physicalAllocator->numTotalPages() * kPageSize / n;
 }
@@ -214,7 +212,7 @@ ptrdiff_t VirtualSpace::workingSetGoal_() {
 void VirtualSpace::notifyRss_(const PagesAffected &affected) {
 	rss_.fetch_add(affected.rssIncrease - affected.rssDecrease, std::memory_order_relaxed);
 	agingTurnover_.fetch_add(affected.rssIncrease, std::memory_order_relaxed);
-	if(shouldContinueAging_())
+	if(aging_ && shouldContinueAging_())
 		agingEvent_.raise();
 }
 
@@ -235,7 +233,8 @@ void VirtualSpace::setupInitialHole(VirtualAddr address, size_t size) {
 }
 
 VirtualSpace::~VirtualSpace() {
-	numVirtualSpaces.fetch_sub(1, std::memory_order_relaxed);
+	if(aging_)
+		numAgingSpaces.fetch_sub(1, std::memory_order_relaxed);
 
 	if(logCleanup)
 		debugLogger() << "thor: VirtualSpace is destructed" << frg::endlog;
@@ -260,8 +259,10 @@ void VirtualSpace::retire() {
 	// TODO: It would be less ugly to run this in a non-detached way.
 	spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), [] (smarter::shared_ptr<VirtualSpace> self)
 			-> coroutine<void> {
-		self->cancelAging_.cancel();
-		co_await self->agingDoneEvent_.wait();
+		if(self->aging_) {
+			self->cancelAging_.cancel();
+			co_await self->agingDoneEvent_.wait();
+		}
 
 		co_await self->_consistencyMutex.async_lock();
 		frg::unique_lock consistencyLock{frg::adopt_lock, self->_consistencyMutex};
@@ -307,6 +308,13 @@ void VirtualSpace::retire() {
 			mapping->selfPtr.policy().decrement();
 		}
 	}(selfPtr.lock()));
+}
+
+void VirtualSpace::startAging() {
+	assert(!aging_);
+	aging_ = true;
+	numAgingSpaces.fetch_add(1, std::memory_order_relaxed);
+	spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), runAgingLoop());
 }
 
 coroutine<void> VirtualSpace::runAgingLoop() {
