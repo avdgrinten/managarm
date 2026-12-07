@@ -881,6 +881,9 @@ async::result<frg::expected<Error, size_t>>
 MemoryFile::pwrite(Process *, int64_t offset, const void *buffer, size_t length) {
 	auto node = static_cast<MemoryNode *>(associatedLink()->getTarget().get());
 
+	if(!(flags_ & semanticWrite))
+		co_return Error::badFileDescriptor;
+
 	co_await node->_dataMutex.async_lock();
 	frg::unique_lock data_lock{frg::adopt_lock, node->_dataMutex};
 
@@ -895,6 +898,9 @@ async::result<frg::expected<protocols::fs::Error>>
 MemoryFile::truncate(size_t size) {
 	auto node = static_cast<MemoryNode *>(associatedLink()->getTarget().get());
 
+	if(!(flags_ & semanticWrite))
+		co_return protocols::fs::Error::illegalArguments;
+
 	co_await node->_dataMutex.async_lock();
 	frg::unique_lock data_lock{frg::adopt_lock, node->_dataMutex};
 
@@ -905,6 +911,9 @@ MemoryFile::truncate(size_t size) {
 async::result<frg::expected<protocols::fs::Error>>
 MemoryFile::allocate(int64_t offset, size_t size) {
 	auto node = static_cast<MemoryNode *>(associatedLink()->getTarget().get());
+
+	if(!(flags_ & semanticWrite))
+		co_return protocols::fs::Error::badFileDescriptor;
 
 	co_await node->_dataMutex.async_lock();
 	frg::unique_lock data_lock{frg::adopt_lock, node->_dataMutex};
