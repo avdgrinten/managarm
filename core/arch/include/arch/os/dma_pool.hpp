@@ -57,7 +57,8 @@ struct dma_memory_region : dma_region {
 	    dma_pool *pool,
 	    helix::UniqueDescriptor backingMemory,
 	    size_t backingMemoryOffset,
-	    size_t s
+	    size_t s,
+	    size_t addressBits
 	)
 	: dma_region{pool},
 	  realm_{realm},
@@ -66,7 +67,8 @@ struct dma_memory_region : dma_region {
 	  borrowedMemory_{backingMemory_},
 	  backingMemoryOffset_{backingMemoryOffset},
 	  imported_{false},
-	  mapFlags_{0} {
+	  mapFlags_{0},
+	  addressBits_{addressBits} {
 		void *p = nullptr;
 		HEL_CHECK(helMapMemory(borrowedMemory_.getHandle(), kHelNullHandle, nullptr, backingMemoryOffset, s,
 		kHelMapProtRead | kHelMapProtWrite, &p));
@@ -89,7 +91,8 @@ struct dma_memory_region : dma_region {
 	  borrowedMemory_{std::move(borrowedMemory)},
 	  backingMemoryOffset_{backingMemoryOffset},
 	  imported_{imported},
-	  mapFlags_{mapFlags} {
+	  mapFlags_{mapFlags},
+	  addressBits_{64} {
 		void *p = nullptr;
 		HEL_CHECK(helMapMemory(borrowedMemory_.getHandle(), kHelNullHandle, nullptr, backingMemoryOffset, s,
 		kHelMapProtRead | kHelMapProtWrite | mapFlags, &p));
@@ -134,6 +137,8 @@ private:
 	std::array<std::atomic<per_space_state *>, max_dma_spaces> spaceStates_{};
 	bool imported_;
 	uint32_t mapFlags_;
+	// Address bits that the pool's devices can drive; 64 for imported regions (no pool).
+	size_t addressBits_;
 };
 
 // Set of DMA spaces that a driver uses. Pools attach to a realm.
