@@ -1352,6 +1352,7 @@ enum {
 enum {
   kHelVmexitCompletionDone = 0,
   kHelVmexitCompletionFault = 1,
+  kHelVmexitCompletionDiscard = 2,
 };
 
 struct HelVmexitCompletion {

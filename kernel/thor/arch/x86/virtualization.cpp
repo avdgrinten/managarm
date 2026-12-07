@@ -59,13 +59,18 @@ frg::optional<Error> X86VirtualizedCpu::applyCompletion(const HelVmexitCompletio
 	if(completionPending_ != (completion != nullptr))
 		return Error::illegalState;
 	if(completion && completion->status != kHelVmexitCompletionDone
-			&& completion->status != kHelVmexitCompletionFault)
+			&& completion->status != kHelVmexitCompletionFault
+			&& completion->status != kHelVmexitCompletionDiscard)
 		return Error::illegalArgs;
 
 	if(!completion)
 		return frg::null_opt;
 
 	completionPending_ = false;
+	if(completion->status == kHelVmexitCompletionDiscard) {
+		return frg::null_opt;
+	}
+
 	auto &pending = pendingCompletion_;
 	if(completion->status == kHelVmexitCompletionFault) {
 		queueException(GP_VECTOR, true, 0);
