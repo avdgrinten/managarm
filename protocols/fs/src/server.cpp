@@ -1526,10 +1526,8 @@ struct HandleFileRequest {
 
 		if(result) {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
-		} else if(result.error() == protocols::fs::Error::insufficientPermissions) {
-			resp.set_error(managarm::fs::Errors::INSUFFICIENT_PERMISSIONS);
 		} else {
-			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			resp.set_error(result.error() | toFsError);
 		}
 
 		auto ser = resp.SerializeAsString();
