@@ -649,6 +649,8 @@ private:
 // A Universe is open as long as AttachableHandles to it exist (i.e., descriptors of the Universe).
 // Once the last AttachableHandle is dropped, the Universe releases its descriptors and rejects new ones.
 // Other references (e.g., the one of a Thread that runs in the Universe) only keep the object itself alive.
+// Descriptors of a Universe can only be attached to universes of lower depth.
+// Hence, universes cannot keep each other open in a cycle.
 struct Universe : RcuProtected, private RcuCallable {
 	friend struct AnyDescriptor;
 	friend struct AttachableHandle;
@@ -710,9 +712,11 @@ private:
 	};
 
 public:
-	static std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error> create();
+	// A Universe that is created through another Universe has the depth of that Universe plus one.
+	static std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error>
+	create(uint64_t depth);
 
-	Universe(CtorToken);
+	Universe(CtorToken, uint64_t depth);
 
 	Universe(const Universe &) = delete;
 
@@ -723,9 +727,14 @@ public:
 	// Called when the AttachableHandle refcount reaches zero.
 	void dispose();
 
+	uint64_t depth() const {
+		return depth_;
+	}
+
 	// Fails with noHandleSlots if the Universe has no free slots left.
 	// Fails with noMemory if no memory can be allocated for new slots.
 	// Fails with deadUniverse if the Universe is not open anymore.
+	// Fails with rankViolation if the descriptor is a Universe that is not deeper than this one.
 	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
 
 	// Attaches either all descriptors or none of them.
@@ -808,6 +817,7 @@ private:
 	static void sweepRcu_(RcuCallable *base);
 
 	smarter::counter attachableCtr_;
+	const uint64_t depth_;
 
 	frg::ticket_spinlock lock_;
 	std::atomic<Mid *> top_[topSize]{};

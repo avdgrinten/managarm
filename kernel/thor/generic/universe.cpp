@@ -148,8 +148,9 @@ void AnyDescriptor::releaseOnZero_() {
 	}
 }
 
-std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error> Universe::create() {
-	auto ptr = allocate_rcu_shared<Universe>(*kernelAlloc, CtorToken{});
+std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error>
+Universe::create(uint64_t depth) {
+	auto ptr = allocate_rcu_shared<Universe>(*kernelAlloc, CtorToken{}, depth);
 	ptr->selfPtr_ = ptr;
 
 	// The AttachableHandles own one reference to the Universe until dispose() is done.
@@ -161,7 +162,8 @@ std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error> Universe::
 	};
 }
 
-Universe::Universe(CtorToken) { }
+Universe::Universe(CtorToken, uint64_t depth)
+: depth_{depth} { }
 
 auto Universe::slotAt_(uint32_t index) -> Slot * {
 	auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_relaxed);
@@ -184,6 +186,14 @@ std::expected<Handle, Error> Universe::attachDescriptor(AnyDescriptor descriptor
 std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor> descriptors,
 		std::span<Handle> handles) {
 	assert(descriptors.size() == handles.size());
+
+	// This check guarantees that universes cannot keep each other open in a cycle.
+	for(auto &descriptor : descriptors) {
+		if(!descriptor.is<DescriptorType::universe>())
+			continue;
+		if(static_cast<Universe *>(descriptor.raw_object())->depth_ <= depth_)
+			return std::unexpected{Error::rankViolation};
+	}
 
 	// Nodes are allocated without holding locks such that the allocation can block for memory.
 	frg::unique_ptr<Mid, KernelAlloc> mid{*kernelAlloc};

@@ -1499,13 +1499,23 @@ HEL_C_LINKAGE HelError helQueryHierarchy(HelHandle hierarchyHandle,
 //!
 //!    A universe is open as long as descriptors of it exist. Threads do not keep
 //! the universe that they run in open. Once the last descriptor of a universe is
-//! closed, all descriptors that are attached to the universe are closed and
-//! attaching further descriptors to it fails with ::kHelErrDeadUniverse.
+//! closed, attaching further descriptors to it fails with ::kHelErrDeadUniverse
+//! (this includes the system calls of threads that still run in the universe)
+//! and the kernel asynchronously closes all descriptors that are attached to it.
+//!
+//!    The new universe has the depth of the calling thread's universe plus one.
+//! A universe descriptor can only be attached to universes of lower depth;
+//! otherwise, attaching it (e.g., using helTransferDescriptor() or
+//! ::kHelActionPullDescriptor) fails with ::kHelErrRankViolation.
+//! This guarantees that universes cannot keep each other open.
 //! @param[out] handle
 //!    	Handle to the new universe descriptor.
 HEL_C_LINKAGE HelError helCreateUniverse(HelHandle *handle);
 
 //! Copies descriptors from the current universe to another universe.
+//!
+//!    Fails with ::kHelErrRankViolation when transferring a universe descriptor
+//! to a universe that is not of lower depth, see helCreateUniverse().
 //! @param[in] handle
 //!    	Handle the descriptor to transfer.
 //! @param[in] universeHandle

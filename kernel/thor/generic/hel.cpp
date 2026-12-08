@@ -134,6 +134,7 @@ HelError translateError(Error error) {
 	case Error::badRights: return kHelErrBadRights;
 	case Error::noHandleSlots: return kHelErrNoHandleSlots;
 	case Error::deadUniverse: return kHelErrDeadUniverse;
+	case Error::rankViolation: return kHelErrRankViolation;
 	case Error::unsupportedOperation: return kHelErrUnsupportedOperation;
 	case Error::other: return kHelErrOther;
 
@@ -268,7 +269,7 @@ HelError helCreateUniverse(HelHandle *handle) {
 	auto this_thread = getCurrentThread();
 	auto this_universe = this_thread->getUniverse();
 
-	auto universeOutcome = Universe::create();
+	auto universeOutcome = Universe::create(this_universe->depth() + 1);
 	if(!universeOutcome)
 		return translateError(universeOutcome.error());
 

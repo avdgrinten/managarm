@@ -27,6 +27,7 @@ enum class Error {
 	badRights,
 	noHandleSlots,
 	deadUniverse,
+	rankViolation,
 	unsupportedOperation,
 	other,
 	// Internal error: the remote has violated the IPC protocol.

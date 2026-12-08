@@ -337,7 +337,7 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 	assert(copyDataOutcome);
 
 	// build the stack tail area (containing the aux vector).
-	auto universeOutcome = Universe::create();
+	auto universeOutcome = Universe::create(0);
 	if(!universeOutcome)
 		panicLogger() << "thor: Failed to create universe" << frg::endlog;
 	auto universe = std::move(*universeOutcome);
