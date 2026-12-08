@@ -30,6 +30,8 @@ pub enum Error {
     FutexRace,
     BadRights,
     NoHandleSlots,
+    DeadUniverse,
+    RankViolation,
 }
 
 impl core::fmt::Display for Error {
@@ -62,6 +64,8 @@ impl core::fmt::Display for Error {
             Error::FutexRace => write!(f, "Futex race"),
             Error::BadRights => write!(f, "Bad rights"),
             Error::NoHandleSlots => write!(f, "Out of handle slots"),
+            Error::DeadUniverse => write!(f, "Universe is dead"),
+            Error::RankViolation => write!(f, "Rank violation"),
         }
     }
 }
@@ -98,6 +102,8 @@ impl From<hel_sys::HelError> for Error {
             hel_sys::kHelErrFutexRace => Error::FutexRace,
             hel_sys::kHelErrBadRights => Error::BadRights,
             hel_sys::kHelErrNoHandleSlots => Error::NoHandleSlots,
+            hel_sys::kHelErrDeadUniverse => Error::DeadUniverse,
+            hel_sys::kHelErrRankViolation => Error::RankViolation,
             _ => unreachable!(),
         }
     }

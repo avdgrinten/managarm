@@ -38,6 +38,7 @@ coroutine<void> runService(
 	managarm::svrctl::Description<KernelAlloc> desc,
 	smarter::shared_ptr<Stream, LanePolicy> controlLane,
 	smarter::shared_ptr<Hierarchy> hierarchy,
+	smarter::shared_ptr<Universe, AttachableHandle> universe,
 	smarter::shared_ptr<Thread, ActiveHandle> thread
 );
 
@@ -589,6 +590,8 @@ namespace posix {
 		Handle mbusHandle;
 		Handle controlHandle;
 		Handle hierarchyHandle;
+		// Keeps the universe of the threads open.
+		smarter::shared_ptr<Universe, AttachableHandle> universe;
 		frg::vector<OpenFile *, KernelAlloc> openFiles;
 		smarter::shared_ptr<AllocatedMemory> fileTableMemory;
 		VirtualAddr clientFileTable;
@@ -1327,6 +1330,7 @@ coroutine<void> initPosixEmulation() {
 coroutine<void> runService(managarm::svrctl::Description<KernelAlloc> desc,
 		smarter::shared_ptr<Stream, LanePolicy> controlLane,
 		smarter::shared_ptr<Hierarchy> hierarchy,
+		smarter::shared_ptr<Universe, AttachableHandle> universe,
 		smarter::shared_ptr<Thread, ActiveHandle> thread) {
 	auto stdioStreamOutcome = createStream();
 	if(!stdioStreamOutcome)
@@ -1347,6 +1351,7 @@ coroutine<void> runService(managarm::svrctl::Description<KernelAlloc> desc,
 	);
 
 	auto process = frg::construct<posix::Process>(*kernelAlloc, desc.exec());
+	process->universe = std::move(universe);
 	co_await process->setupAddressSpace(thread);
 	if (hasHardwareAccess) {
 		auto handleOutcome = thread->getUniverse()->attachDescriptor(

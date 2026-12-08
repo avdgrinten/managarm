@@ -6,6 +6,7 @@
 namespace thor {
 
 struct Thread;
+struct Universe;
 struct VirtualSpace;
 
 struct BindableHandle {
@@ -46,6 +47,27 @@ private:
 	Thread *_thread{nullptr};
 };
 static_assert(smarter::rc_policy<ActiveHandle>);
+
+struct AttachableHandle {
+	AttachableHandle() = default;
+
+	explicit AttachableHandle(Universe *universe)
+	: _universe{universe} { }
+
+	explicit operator bool() const {
+		return _universe != nullptr;
+	}
+
+	void increment() const;
+	void decrement() const;
+
+	smarter::default_rc_policy
+	downcast_policy(smarter::rc_policy_tag<smarter::default_rc_policy>) const;
+
+private:
+	Universe *_universe{nullptr};
+};
+static_assert(smarter::rc_policy<AttachableHandle>);
 
 struct EternalBase : smarter::meta_object_base {
 	EternalBase()

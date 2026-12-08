@@ -1,3 +1,4 @@
+#include <frg/container_of.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/iommu.hpp>
 #include <thor-internal/ipl.hpp>
@@ -16,6 +17,21 @@ namespace {
 		auto memory = FRG_TRY(kernelAlloc->tryAllocate(sizeof(Node)));
 		return frg::unique_ptr<Node, KernelAlloc>{*kernelAlloc, new (memory) Node{}};
 	}
+}
+
+template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::universe>(
+		smarter::shared_ptr<Universe, AttachableHandle> ptr, uint32_t rights) {
+	static_assert(IsRcuProtected<Universe>);
+	assert(ptr);
+
+	AnyDescriptor descriptor;
+	descriptor.type_ = DescriptorType::universe;
+	descriptor.rights_ = rights;
+	descriptor.object_ = ptr.get();
+	descriptor.ctr_ = &ptr->attachableCtr_;
+	ptr.release();
+	return descriptor;
 }
 
 template<>
@@ -89,6 +105,12 @@ AnyDescriptor::adopt_<DescriptorType::dmaSpace>(void *object, uint8_t, smarter::
 
 void AnyDescriptor::releaseOnZero_() {
 	switch(type_) {
+	case DescriptorType::universe: {
+		auto universe = static_cast<Universe *>(object_);
+		universe->dispose();
+		universe->selfPtr_.policy().decrement();
+		break;
+	}
 	case DescriptorType::thread: {
 		auto thread = static_cast<Thread *>(object_);
 		thread->dispose();
@@ -126,13 +148,22 @@ void AnyDescriptor::releaseOnZero_() {
 	}
 }
 
-std::expected<smarter::shared_ptr<Universe>, Error> Universe::create() {
-	auto ptr = allocate_rcu_shared<Universe>(*kernelAlloc, CtorToken{});
+std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error>
+Universe::create(uint64_t depth) {
+	auto ptr = allocate_rcu_shared<Universe>(*kernelAlloc, CtorToken{}, depth);
 	ptr->selfPtr_ = ptr;
-	return ptr;
+
+	// The AttachableHandles own one reference to the Universe until dispose() is done.
+	auto universe = ptr.get();
+	universe->attachableCtr_.setup(smarter::adopt_rc, 1);
+	ptr.release();
+	return smarter::shared_ptr<Universe, AttachableHandle>{
+		smarter::adopt_rc, universe, AttachableHandle{universe}
+	};
 }
 
-Universe::Universe(CtorToken) { }
+Universe::Universe(CtorToken, uint64_t depth)
+: depth_{depth} { }
 
 auto Universe::slotAt_(uint32_t index) -> Slot * {
 	auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_relaxed);
@@ -156,6 +187,14 @@ std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor>
 		std::span<Handle> handles) {
 	assert(descriptors.size() == handles.size());
 
+	// This check guarantees that universes cannot keep each other open in a cycle.
+	for(auto &descriptor : descriptors) {
+		if(!descriptor.is<DescriptorType::universe>())
+			continue;
+		if(static_cast<Universe *>(descriptor.raw_object())->depth_ <= depth_)
+			return std::unexpected{Error::rankViolation};
+	}
+
 	// Nodes are allocated without holding locks such that the allocation can block for memory.
 	frg::unique_ptr<Mid, KernelAlloc> mid{*kernelAlloc};
 	frg::unique_ptr<Leaf, KernelAlloc> leaf{*kernelAlloc};
@@ -165,6 +204,8 @@ std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor>
 			auto irqLock = frg::guard(&irqMutex());
 			auto guard = frg::guard(&lock_);
 
+			if(closed_)
+				return std::unexpected{Error::deadUniverse};
 			backing = FRG_TRY(backSlots_(descriptors.size(), mid, leaf));
 			if(backing == Backing::complete) {
 				for(size_t i = 0; i < descriptors.size(); ++i)
@@ -299,15 +340,8 @@ Universe::~Universe() {
 	if(logCleanup)
 		debugLogger() << "thor: Universe is deallocated" << frg::endlog;
 
-	for(uint32_t i = 0; i < numSlots_; ++i) {
-		auto slot = slotAt_(i);
-		auto h = slot->state.load(std::memory_order_relaxed);
-		if(h & invalidMarker)
-			continue;
-		// Dropping the materialized descriptor releases the slot's reference.
-		AnyDescriptor descriptor{smarter::adopt_rc, slot->type, slot->extra, slot->rights,
-			slot->object, slot->ctr};
-	}
+	// sweepRcu_() already released all descriptors.
+	assert(closed_);
 
 	for(auto &midLink : top_) {
 		auto mid = midLink.load(std::memory_order_relaxed);
@@ -317,6 +351,52 @@ Universe::~Universe() {
 			frg::destruct(*kernelAlloc, leafLink.load(std::memory_order_relaxed));
 		frg::destruct(*kernelAlloc, mid);
 	}
+}
+
+void Universe::dispose() {
+	if(logCleanup)
+		debugLogger() << "thor: Universe is closed after no more handles keep it open" << frg::endlog;
+
+	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto guard = frg::guard(&lock_);
+
+		closed_ = true;
+	}
+
+	// Release the descriptors from an RCU callback (and not from this function)
+	// such that nested universes are not released recursively.
+	// The reference is dropped by sweepRcu_().
+	selfPtr_.policy().increment();
+	submitRcu(&sweepRcuNode_, &sweepRcu_);
+}
+
+void Universe::sweepRcu_(RcuCallable *base) {
+	auto self = frg::container_of(base, &Universe::sweepRcuNode_);
+
+	// numSlots_ does not change anymore since closed_ was set before this callback was submitted.
+	for(uint32_t i = 0; i < self->numSlots_; ++i) {
+		AnyDescriptor descriptor;
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto guard = frg::guard(&self->lock_);
+
+			auto slot = self->slotAt_(i);
+			auto h = slot->state.load(std::memory_order_relaxed);
+			if(h & invalidMarker)
+				continue;
+
+			descriptor = AnyDescriptor{smarter::adopt_rc, slot->type, slot->extra, slot->rights,
+					slot->object, slot->ctr};
+			// The slot is never reused.
+			slot->state.store(invalidMarker | h, std::memory_order_relaxed);
+		}
+
+		// Note that the descriptor is released outside of the locks.
+	}
+
+	// May destroy the Universe; must not hold lock_ here.
+	self->selfPtr_.policy().decrement();
 }
 
 // Runs after a grace period has passed since the retiring batch was closed.

@@ -48,6 +48,7 @@ coroutine<void> runService(
 	managarm::svrctl::Description<KernelAlloc> desc,
 	smarter::shared_ptr<Stream, LanePolicy> control_lane,
 	smarter::shared_ptr<Hierarchy> hierarchy,
+	smarter::shared_ptr<Universe, AttachableHandle> universe,
 	smarter::shared_ptr<Thread, ActiveHandle> thread
 );
 
@@ -336,7 +337,7 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 	assert(copyDataOutcome);
 
 	// build the stack tail area (containing the aux vector).
-	auto universeOutcome = Universe::create();
+	auto universeOutcome = Universe::create(0);
 	if(!universeOutcome)
 		panicLogger() << "thor: Failed to create universe" << frg::endlog;
 	auto universe = std::move(*universeOutcome);
@@ -399,7 +400,8 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 	params.sp = mapResult.value() + tail_disp;
 	params.argument = 0;
 
-	auto threadOutcome = Thread::create(*hierarchyOutcome, std::move(universe), std::move(space),
+	auto threadOutcome = Thread::create(*hierarchyOutcome,
+			smarter::rc_policy_downcast<smarter::default_rc_policy>(universe), std::move(space),
 			params);
 	if(!threadOutcome)
 		panicLogger() << "thor: Failed to create thread" << frg::endlog;
@@ -417,7 +419,7 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 
 	// Listen to POSIX calls from the thread.
 	// Call this after resumeOther() to ensure that we do not see the initial interrupt.
-	co_await runService(desc, control_lane, std::move(*hierarchyOutcome), thread);
+	co_await runService(desc, control_lane, std::move(*hierarchyOutcome), std::move(universe), thread);
 }
 
 initgraph::Stage *getMbusAvailableStage() {

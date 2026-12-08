@@ -203,7 +203,7 @@ struct DescriptorTraits;
 template<>
 struct DescriptorTraits<DescriptorType::universe> {
 	using Object = Universe;
-	using Policy = smarter::default_rc_policy;
+	using Policy = AttachableHandle;
 };
 
 template<>
@@ -490,6 +490,10 @@ AnyDescriptor AnyDescriptor::make(DescriptorPointer<K> ptr, uint32_t rights) {
 }
 
 template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::universe>(
+		smarter::shared_ptr<Universe, AttachableHandle> ptr, uint32_t rights);
+
+template<>
 AnyDescriptor AnyDescriptor::make<DescriptorType::thread>(
 		smarter::shared_ptr<Thread, ActiveHandle> ptr, uint32_t rights);
 
@@ -525,6 +529,15 @@ DescriptorPointer<K> AnyDescriptor::adopt_(void *object, uint8_t extra, smarter:
 			smarter::default_rc_policy{smarter::meta_object_base::from_ctr(ctr)}
 		};
 	}
+}
+
+template<>
+inline smarter::shared_ptr<Universe, AttachableHandle>
+AnyDescriptor::adopt_<DescriptorType::universe>(void *object, uint8_t, smarter::counter *) {
+	auto universe = static_cast<Universe *>(object);
+	return smarter::shared_ptr<Universe, AttachableHandle>{
+		smarter::adopt_rc, universe, AttachableHandle{universe}
+	};
 }
 
 template<>
@@ -633,7 +646,15 @@ private:
 // Lookups are lock-free via RCU, modifications take a lock.
 // Handles encode a slot index in their low bits and a per-slot generation in their high bits.
 // Slot reuse bumps the generation. Slots are only reused after an RCU grace period has passed since the previous detach.
+// A Universe is open as long as AttachableHandles to it exist (i.e., descriptors of the Universe).
+// Once the last AttachableHandle is dropped, the Universe releases its descriptors and rejects new ones.
+// Other references (e.g., the one of a Thread that runs in the Universe) only keep the object itself alive.
+// Descriptors of a Universe can only be attached to universes of lower depth.
+// Hence, universes cannot keep each other open in a cycle.
 struct Universe : RcuProtected, private RcuCallable {
+	friend struct AnyDescriptor;
+	friend struct AttachableHandle;
+
 private:
 	struct CtorToken {};
 
@@ -691,9 +712,11 @@ private:
 	};
 
 public:
-	static std::expected<smarter::shared_ptr<Universe>, Error> create();
+	// A Universe that is created through another Universe has the depth of that Universe plus one.
+	static std::expected<smarter::shared_ptr<Universe, AttachableHandle>, Error>
+	create(uint64_t depth);
 
-	Universe(CtorToken);
+	Universe(CtorToken, uint64_t depth);
 
 	Universe(const Universe &) = delete;
 
@@ -701,8 +724,17 @@ public:
 
 	~Universe();
 
+	// Called when the AttachableHandle refcount reaches zero.
+	void dispose();
+
+	uint64_t depth() const {
+		return depth_;
+	}
+
 	// Fails with noHandleSlots if the Universe has no free slots left.
 	// Fails with noMemory if no memory can be allocated for new slots.
+	// Fails with deadUniverse if the Universe is not open anymore.
+	// Fails with rankViolation if the descriptor is a Universe that is not deeper than this one.
 	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
 
 	// Attaches either all descriptors or none of them.
@@ -782,6 +814,10 @@ private:
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
 	static void recycleRcu_(RcuCallable *base);
+	static void sweepRcu_(RcuCallable *base);
+
+	smarter::counter attachableCtr_;
+	const uint64_t depth_;
 
 	frg::ticket_spinlock lock_;
 	std::atomic<Mid *> top_[topSize]{};
@@ -799,9 +835,29 @@ private:
 	uint32_t retiringHead_ = nilIndex;
 	uint32_t retiringTail_ = nilIndex;
 	bool rcuInFlight_ = false;
-	// Used to keep the Universe alive while the RCU callback is in flight.
+	// Set by dispose(). No descriptors are attached afterwards.
+	bool closed_ = false;
+	// RCU callback that releases the descriptors after dispose().
+	RcuCallable sweepRcuNode_;
+	// Used to keep the Universe alive while the RCU callbacks are in flight.
 	smarter::borrowed_ptr<Universe> selfPtr_;
 };
+
+inline void AttachableHandle::increment() const {
+	_universe->attachableCtr_.increment();
+}
+
+inline void AttachableHandle::decrement() const {
+	if(_universe->attachableCtr_.decrement_and_check_if_zero()) {
+		_universe->dispose();
+		_universe->selfPtr_.policy().decrement();
+	}
+}
+
+inline smarter::default_rc_policy
+AttachableHandle::downcast_policy(smarter::rc_policy_tag<smarter::default_rc_policy>) const {
+	return _universe->selfPtr_.policy();
+}
 
 inline std::optional<AnyDescriptor> Universe::getDescriptor(Handle handle) {
 	auto pinned = inspectDescriptor(handle, [](const DescriptorView &desc) {
