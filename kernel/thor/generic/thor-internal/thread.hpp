@@ -593,6 +593,7 @@ public:
 private:
 	// Reset on termination. Only accessed by the thread itself and by holders of an ActiveHandle
 	// (the thread only terminates after the last ActiveHandle is dropped).
+	// This is not an AttachableHandle since the universe may hold a descriptor of the thread.
 	smarter::shared_ptr<Universe> _universe;
 	smarter::shared_ptr<AddressSpace, BindableHandle> _addressSpace;
 	// Kept alive by the HierarchyAllocator that allocated this Thread.

@@ -133,6 +133,7 @@ HelError translateError(Error error) {
 	case Error::badDescriptor: return kHelErrBadDescriptor;
 	case Error::badRights: return kHelErrBadRights;
 	case Error::noHandleSlots: return kHelErrNoHandleSlots;
+	case Error::deadUniverse: return kHelErrDeadUniverse;
 	case Error::unsupportedOperation: return kHelErrUnsupportedOperation;
 	case Error::other: return kHelErrOther;
 
@@ -313,7 +314,7 @@ helTransferDescriptor(
 		auto universeOutcome = thisUniverse->resolveObject<DescriptorType::universe>(universeHandle, rightsRequired);
 		if(!universeOutcome)
 			return translateError(universeOutcome.error());
-		universe = std::move(*universeOutcome);
+		universe = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*universeOutcome));
 	}
 
 	smarter::shared_ptr<Universe> srcUniverse;
@@ -421,7 +422,7 @@ HelError helCloseDescriptor(HelHandle universeHandle, HelHandle handle) {
 		auto universeOutcome = thisUniverse->resolveObject<DescriptorType::universe>(universeHandle, kHelRightGrant);
 		if(!universeOutcome)
 			return translateError(universeOutcome.error());
-		universe = std::move(*universeOutcome);
+		universe = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*universeOutcome));
 	}
 
 	auto descriptor = universe->detachDescriptor(handle);
@@ -2637,7 +2638,7 @@ HelError helCreateThread(HelHandle hierarchy_handle, HelHandle universe_handle,
 		auto universeOutcome = this_universe->resolveObject<DescriptorType::universe>(universe_handle, kHelRightGrant | kHelRightTake | kHelRightAssign);
 		if(!universeOutcome)
 			return translateError(universeOutcome.error());
-		universe = std::move(*universeOutcome);
+		universe = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*universeOutcome));
 	}
 
 	smarter::shared_ptr<AddressSpace, BindableHandle> space;

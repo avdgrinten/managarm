@@ -1496,6 +1496,11 @@ HEL_C_LINKAGE HelError helQueryHierarchy(HelHandle hierarchyHandle,
 //! @{
 
 //! Creates a new universe descriptor.
+//!
+//!    A universe is open as long as descriptors of it exist. Threads do not keep
+//! the universe that they run in open. Once the last descriptor of a universe is
+//! closed, all descriptors that are attached to the universe are closed and
+//! attaching further descriptors to it fails with ::kHelErrDeadUniverse.
 //! @param[out] handle
 //!    	Handle to the new universe descriptor.
 HEL_C_LINKAGE HelError helCreateUniverse(HelHandle *handle);
