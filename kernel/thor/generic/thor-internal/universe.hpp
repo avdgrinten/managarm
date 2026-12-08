@@ -643,8 +643,13 @@ private:
 	// Denotes the empty list in the free/pending/retiring head and tail members.
 	static constexpr uint32_t nilIndex = ~uint32_t{0};
 
-	static constexpr unsigned int chunkShift = 6;
-	static constexpr size_t chunkSize = size_t{1} << chunkShift;
+	// Slots are stored in a tree of fixed shape: top_ -> Mid -> Leaf.
+	static constexpr unsigned int leafShift = 7;
+	static constexpr unsigned int midShift = 9;
+	static constexpr unsigned int topShift = slotIndexBits - midShift - leafShift;
+	static constexpr size_t leafSize = size_t{1} << leafShift;
+	static constexpr size_t midSize = size_t{1} << midShift;
+	static constexpr size_t topSize = size_t{1} << topShift;
 
 	struct Slot {
 		// Encodes the state of this slot.
@@ -664,13 +669,17 @@ private:
 	};
 	static_assert(sizeof(Slot) == 32);
 
-	struct Root : RcuCallable {
-		size_t numChunks;
-
-		std::atomic<Slot *> *chunks() {
-			return reinterpret_cast<std::atomic<Slot *> *>(this + 1);
-		}
+	// Nodes are never removed while the Universe is alive. Hence, lookups traverse them without RCU
+	// (RCU only protects the reuse of slots) and the table never needs to be reallocated.
+	struct Leaf {
+		Slot slots[leafSize];
 	};
+	static_assert(sizeof(Leaf) == 0x1000);
+
+	struct Mid {
+		std::atomic<Leaf *> leaves[midSize];
+	};
+	static_assert(sizeof(Mid) == 0x1000);
 
 public:
 	static std::expected<smarter::shared_ptr<Universe>, Error> create();
@@ -742,14 +751,14 @@ public:
 private:
 	Slot *slotFor_(uint64_t handle) {
 		auto index = handle & slotIndexMask;
-		auto root = root_.load(std::memory_order_acquire);
-		auto chunkIndex = index >> chunkShift;
-		if(chunkIndex >= root->numChunks)
+		auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_acquire);
+		if(!mid)
 			return nullptr;
-		auto chunk = root->chunks()[chunkIndex].load(std::memory_order_acquire);
-		if(!chunk)
+		auto leaf = mid->leaves[(index >> leafShift) & (midSize - 1)]
+				.load(std::memory_order_acquire);
+		if(!leaf)
 			return nullptr;
-		return &chunk[index & (chunkSize - 1)];
+		return &leaf->slots[index & (leafSize - 1)];
 	}
 
 	std::expected<void, Error> attachDescriptors_(std::span<AnyDescriptor> descriptors,
@@ -761,11 +770,10 @@ private:
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
 	Slot *allocateSlot_();
-	void growRoot_(size_t numChunks);
 	static void recycleRcu_(RcuCallable *base);
 
 	frg::ticket_spinlock lock_;
-	std::atomic<Root *> root_{nullptr};
+	std::atomic<Mid *> top_[topSize]{};
 	// Number of slots that have been opened so far (never decreases; slots are recycled).
 	size_t numSlots_ = 0;
 	// FIFO of slots that are ready for reuse.

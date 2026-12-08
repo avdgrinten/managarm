@@ -126,14 +126,12 @@ std::expected<smarter::shared_ptr<Universe>, Error> Universe::create() {
 	return ptr;
 }
 
-Universe::Universe(CtorToken) {
-	growRoot_(16);
-}
+Universe::Universe(CtorToken) { }
 
 auto Universe::slotAt_(uint32_t index) -> Slot * {
-	auto root = root_.load(std::memory_order_relaxed);
-	auto chunk = root->chunks()[index >> chunkShift].load(std::memory_order_relaxed);
-	return &chunk[index & (chunkSize - 1)];
+	auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_relaxed);
+	auto leaf = mid->leaves[(index >> leafShift) & (midSize - 1)].load(std::memory_order_relaxed);
+	return &leaf->slots[index & (leafSize - 1)];
 }
 
 void Universe::setLink_(Slot *slot, uint32_t next) {
@@ -259,7 +257,6 @@ Universe::~Universe() {
 	if(logCleanup)
 		debugLogger() << "thor: Universe is deallocated" << frg::endlog;
 
-	auto root = root_.load(std::memory_order_relaxed);
 	for(uint32_t i = 0; i < numSlots_; ++i) {
 		auto slot = slotAt_(i);
 		auto h = slot->state.load(std::memory_order_relaxed);
@@ -270,61 +267,34 @@ Universe::~Universe() {
 			slot->object, slot->ctr};
 	}
 
-	for(size_t i = 0; i < (numSlots_ + chunkSize - 1) >> chunkShift; ++i) {
-		auto chunk = root->chunks()[i].load(std::memory_order_relaxed);
-		kernelAlloc->deallocate(chunk, chunkSize * sizeof(Slot));
+	for(auto &midLink : top_) {
+		auto mid = midLink.load(std::memory_order_relaxed);
+		if(!mid)
+			continue;
+		for(auto &leafLink : mid->leaves)
+			frg::destruct(*kernelAlloc, leafLink.load(std::memory_order_relaxed));
+		frg::destruct(*kernelAlloc, mid);
 	}
-	kernelAlloc->deallocate(root,
-			sizeof(Root) + root->numChunks * sizeof(std::atomic<Slot *>));
 }
 
 auto Universe::allocateSlot_() -> Slot * {
 	if(numSlots_ == (size_t{1} << slotIndexBits))
 		return nullptr;
-	auto root = root_.load(std::memory_order_relaxed);
-	auto chunkIndex = numSlots_ >> chunkShift;
-	if(chunkIndex >= root->numChunks) {
-		growRoot_(2 * root->numChunks);
-		root = root_.load(std::memory_order_relaxed);
+	auto &midLink = top_[numSlots_ >> (midShift + leafShift)];
+	auto mid = midLink.load(std::memory_order_relaxed);
+	if(!mid) {
+		mid = frg::construct<Mid>(*kernelAlloc);
+		midLink.store(mid, std::memory_order_release);
 	}
-	auto chunk = root->chunks()[chunkIndex].load(std::memory_order_relaxed);
-	if(!chunk) {
-		chunk = static_cast<Slot *>(kernelAlloc->allocate(chunkSize * sizeof(Slot)));
-		for(size_t i = 0; i < chunkSize; ++i)
-			new (&chunk[i]) Slot{};
-		root->chunks()[chunkIndex].store(chunk, std::memory_order_release);
+	auto &leafLink = mid->leaves[(numSlots_ >> leafShift) & (midSize - 1)];
+	auto leaf = leafLink.load(std::memory_order_relaxed);
+	if(!leaf) {
+		leaf = frg::construct<Leaf>(*kernelAlloc);
+		leafLink.store(leaf, std::memory_order_release);
 	}
-	auto slot = &chunk[numSlots_ & (chunkSize - 1)];
+	auto slot = &leaf->slots[numSlots_ & (leafSize - 1)];
 	++numSlots_;
 	return slot;
-}
-
-void Universe::growRoot_(size_t numChunks) {
-	auto memory = kernelAlloc->allocate(sizeof(Root) + numChunks * sizeof(std::atomic<Slot *>));
-	auto root = new (memory) Root{.numChunks = numChunks};
-
-	// Copy over old chunk pointers and initialize new ones to nullptr.
-	auto oldRoot = root_.load(std::memory_order_relaxed);
-	size_t i = 0;
-	if(oldRoot) {
-		for(; i < oldRoot->numChunks; ++i) {
-			new (&root->chunks()[i]) std::atomic<Slot *>{
-					oldRoot->chunks()[i].load(std::memory_order_relaxed)
-			};
-		}
-	}
-	for(; i < numChunks; ++i)
-		new (&root->chunks()[i]) std::atomic<Slot *>{nullptr};
-
-	// Publish the new root and free the old one using RCU (but not the chunks attached to it).
-	root_.store(root, std::memory_order_release);
-	if(oldRoot) {
-		submitRcu(oldRoot, [] (RcuCallable *base) {
-			auto self = static_cast<Root *>(base);
-			kernelAlloc->deallocate(self,
-					sizeof(Root) + self->numChunks * sizeof(std::atomic<Slot *>));
-		});
-	}
 }
 
 // Runs after a grace period has passed since the retiring batch was closed.
