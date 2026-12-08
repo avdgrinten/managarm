@@ -44,7 +44,9 @@ struct DmaSpace : VirtualSpace, RcuProtected {
 
 protected:
 	DmaSpace(VirtualOperations *ops)
-	: VirtualSpace{ops} { }
+	: VirtualSpace{ops} {
+		faultless_ = true;
+	}
 };
 
 struct Iommu : RcuProtected {
@@ -65,11 +67,13 @@ struct Iommu : RcuProtected {
 
 	// Creates a DMA space (i.e., one IOMMU domain) that this IOMMU translates. The reserved
 	// regions are identity-mapped and taken out of the range that the space allocates from.
-	virtual std::expected<smarter::shared_ptr<DmaSpace>, Error>
+	virtual std::expected<smarter::shared_ptr<DmaSpace, BindableHandle>, Error>
 	createDmaSpace(frg::span<const DmaReservedRegion> regions) = 0;
 
 	// Attaches a device to a DMA space. A null space attaches the device in passthrough mode.
-	virtual coroutine<std::expected<void, Error>> attachDevice(SourceId source, DmaSpace *space) = 0;
+	// The device keeps the space alive until it is detached or attached to another space.
+	virtual coroutine<std::expected<void, Error>>
+	attachDevice(SourceId source, smarter::shared_ptr<DmaSpace, BindableHandle> space) = 0;
 
 	// Detaches a device such that its DMA requests are blocked again.
 	virtual coroutine<std::expected<void, Error>> detachDevice(SourceId source) = 0;
@@ -96,11 +100,12 @@ private:
 public:
 	NoopDmaSpace(CtorToken) : DmaSpace(&ops_) {}
 
-	static std::expected<smarter::shared_ptr<NoopDmaSpace>, Error> create() {
+	static std::expected<smarter::shared_ptr<NoopDmaSpace, BindableHandle>, Error> create() {
 		auto ptr = allocate_rcu_shared<NoopDmaSpace>(*kernelAlloc, CtorToken{});
 		ptr->selfPtr = ptr;
-		ptr->setupInitialHole(0, 1UL << 39);
-		return ptr;
+		// The first page is never handed out.
+		ptr->setupInitialHole(kPageSize, (1UL << 39) - kPageSize);
+		return constructHandle(std::move(ptr));
 	}
 
 	struct NoopVirtualOperations final : VirtualOperations {

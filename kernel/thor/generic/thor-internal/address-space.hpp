@@ -633,7 +633,9 @@ enum MappingFlags : uint32_t {
 
 	dontRequireBacking = 0x100,
 	// PTE dirty bits of this mapping are discarded instead of dirtying the underlying pages.
-	noDirtyTracking = 0x200
+	noDirtyTracking = 0x200,
+	// The mapping (after a split: each fragment) holds MemoryView::lockRange() on its view range.
+	holdsLock = 0x400
 };
 
 struct TouchVirtualResult {
@@ -666,6 +668,9 @@ struct Mapping final : MemoryObserver {
 	Mapping &operator= (const Mapping &) = delete;
 
 	void protect(MappingFlags flags);
+
+	// Drops the MappingFlags::holdsLock lock (marking written pages dirty); nothing may be mapped.
+	void releaseLock();
 
 	bool tracksDirty() const {
 		return !(flags.load(std::memory_order_relaxed) & MappingFlags::noDirtyTracking);
@@ -822,7 +827,8 @@ public:
 	coroutine<frg::expected<Error, PhysicalAddr>>
 	retrievePhysical(VirtualAddr address);
 
-	coroutine<void> runAgingLoop();
+	// Call before the space is shared. Spaces that never age are left out of the working set goal.
+	void startAging();
 
 	size_t rss() {
 		auto value = rss_.load(std::memory_order_relaxed);
@@ -932,6 +938,10 @@ public:
 
 	smarter::counter _bindableCtr;
 
+protected:
+	// Set by spaces whose consumers cannot take page faults (DMA); mappings lock against reclaim.
+	bool faultless_ = false;
+
 private:
 	// Allocates a new mapping of the given length somewhere in the address space.
 	// Callers must hold _consistencyMutex exclusively.
@@ -956,6 +966,8 @@ private:
 
 	// Updates rss_ and agingTurnover_.
 	void notifyRss_(const PagesAffected &affected);
+
+	coroutine<void> runAgingLoop();
 
 	// Returns true if the aging code should continue scanning accessed bits.
 	bool shouldContinueAging_();
@@ -1003,6 +1015,8 @@ private:
 	std::atomic<ptrdiff_t> agingTurnover_{0};
 	// Raise once shouldContinueAging_() becomes true.
 	async::recurring_event agingEvent_;
+	// Whether startAging() was called.
+	bool aging_ = false;
 	async::cancellation_event cancelAging_;
 	async::oneshot_event agingDoneEvent_;
 };
@@ -1075,7 +1089,7 @@ public:
 		auto ptr = allocate_rcu_shared<AddressSpace>(Allocator{}, CtorToken{});
 		ptr->selfPtr = ptr;
 		ptr->setupInitialHole(kPageSize, (UINT64_C(1) << getLowerHalfBits()) - kPageSize);
-		spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(), ptr->runAgingLoop());
+		ptr->startAging();
 		return constructHandle(std::move(ptr));
 	}
 

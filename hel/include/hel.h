@@ -572,7 +572,9 @@ enum HelMapFlags {
 	kHelMapPreferBottom = UINT32_C(1) << 13,
 	//! Discards the mapping's dirty bits instead of scheduling the pages for writeback.
 	//! Requires kHelRightManage on the memory object.
-	kHelMapNoDirtyTracking = UINT32_C(1) << 14
+	kHelMapNoDirtyTracking = UINT32_C(1) << 14,
+	//! Default, except for DMA spaces, which are filled from the bottom.
+	kHelMapPreferTop = UINT32_C(1) << 15
 };
 
 enum HelSliceFlags {

@@ -5,6 +5,8 @@
 #include <async/recurring-event.hpp>
 #include <frg/algorithm.hpp>
 #include <frg/cmdline.hpp>
+#include <frg/dyn_bitset.hpp>
+#include <frg/hash_map.hpp>
 #include <frg/scope_exit.hpp>
 #include <frg/small_vector.hpp>
 #include <frg/span.hpp>
@@ -215,6 +217,7 @@ namespace capability {
 	constexpr arch::field<uint64_t, bool> plmr{5, 1};
 	constexpr arch::field<uint64_t, bool> phmr{6, 1};
 	constexpr arch::field<uint64_t, uint8_t> sagaw{8, 5};
+	constexpr arch::field<uint64_t, uint8_t> mgaw{16, 6};
 	constexpr arch::field<uint64_t, uint8_t> fro{24, 8};
 	constexpr arch::field<uint64_t, bool> psi{39, 1};
 	constexpr arch::field<uint64_t, uint8_t> nfr{40, 8};
@@ -459,10 +462,9 @@ struct IntelIommuOperations final : PageSpace, VirtualOperations {
 	  iommu_{iommu},
 	  domainId_{domainId} {}
 
-	void retire(RetireNode *node) override {
-		// TODO: Invalidate IOTLB/context cache.
-		node->complete();
-	}
+	~IntelIommuOperations();
+
+	void retire(RetireNode *node) override;
 
 	bool submitShootdown(ShootNode *node) override;
 
@@ -511,16 +513,21 @@ private:
 
 public:
 	// Addresses that the space translates. The first page is never handed out.
+	// The limit is further restricted by IntelIommu::addressSpaceLimit().
 	static constexpr uint64_t addressSpaceBase = 0x1000;
 	static constexpr uint64_t addressSpaceLimit = 1UL << 39;
+
+	// Requests to this range are interrupt requests; the unit does not translate them.
+	static constexpr uint64_t interruptRangeBase = 0xFEE0'0000;
+	static constexpr uint64_t interruptRangeSize = 0x10'0000;
 
 	IntelIommuDmaSpace(CtorToken, PhysicalAddr root, IntelIommu *iommu, uint16_t domainId)
 	: DmaSpace(&iommuOps_), iommuOps_{root, iommu, domainId} {}
 
 	// The reserved regions are identity-mapped and cut out of the addresses that the space
 	// hands out, hence they have to be known before the space exists.
-	static std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error>
-	create(IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions);
+	static std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error>
+	create(IntelIommu *iommu, frg::span<const DmaReservedRegion> regions);
 
 	Iommu *iommu() override;
 
@@ -578,6 +585,11 @@ struct IntelIommu final : Iommu, IrqSink {
 		flush(rootTable.get(), 0x1000);
 
 		rootTable_ = frg::span{reinterpret_cast<rootTable::Entry *>(rootTable.get()), 0x1000 / sizeof(rootTable::Entry)};
+
+		freeDomainIds_ = frg::dyn_bitset<KernelAlloc>{numDomainIds(), *kernelAlloc};
+		freeDomainIds_.set_all();
+		freeDomainIds_.reset(0);
+		freeDomainIds_.reset(passthroughDomainId);
 	}
 
 	struct InvalidationQueue : public IrqSink {
@@ -1119,23 +1131,23 @@ struct IntelIommu final : Iommu, IrqSink {
 		return ecap_ & extendedCapability::queuedInvalidation;
 	}
 
-	std::expected<smarter::shared_ptr<DmaSpace>, Error>
+	std::expected<smarter::shared_ptr<DmaSpace, BindableHandle>, Error>
 	createDmaSpace(frg::span<const DmaReservedRegion> regions) override {
-		auto domainId = allocateHardwareDomainId();
-		if(!domainId)
-			return std::unexpected{Error::noMemory};
-
-		auto spaceOutcome = IntelIommuDmaSpace::create(this, *domainId, regions);
+		auto spaceOutcome = IntelIommuDmaSpace::create(this, regions);
 		if(!spaceOutcome)
 			return std::unexpected{spaceOutcome.error()};
 		return std::move(*spaceOutcome);
 	}
 
-	coroutine<std::expected<void, Error>> attachDevice(SourceId source, DmaSpace *space) override {
+	coroutine<std::expected<void, Error>> attachDevice(SourceId source,
+			smarter::shared_ptr<DmaSpace, BindableHandle> space) override {
 		if(source.segment != segment_)
 			co_return std::unexpected{Error::illegalArgs};
 		if(space && space->iommu() != this)
 			co_return std::unexpected{Error::illegalArgs};
+
+		// Released only after the invalidations below: until then, the unit may still use it.
+		smarter::shared_ptr<DmaSpace, BindableHandle> previousSpace;
 
 		co_await lock_.async_lock();
 		frg::unique_lock logGuard{frg::adopt_lock, lock_};
@@ -1179,7 +1191,7 @@ struct IntelIommu final : Iommu, IrqSink {
 			    | contextTable::translationType(contextTable::TranslationType::Passthrough)
 			);
 		} else {
-			auto intelSpace = static_cast<IntelIommuDmaSpace *>(space);
+			auto intelSpace = static_cast<IntelIommuDmaSpace *>(space.get());
 			domainId = intelSpace->intelIommuOps()->domainId();
 			contextEntry->high.store(
 			    contextTable::addressWidth(sagaw_ - 2) | contextTable::domainId(domainId)
@@ -1193,6 +1205,11 @@ struct IntelIommu final : Iommu, IrqSink {
 		}
 
 		flush(contextEntry);
+
+		if(auto previous = attachedSpaces_.remove(uint16_t{requesterId}))
+			previousSpace = std::move(*previous);
+		if(space)
+			attachedSpaces_.insert(uint16_t{requesterId}, std::move(space));
 
 		bool do_invalidate = qiReady_;
 		logGuard.unlock();
@@ -1233,6 +1250,9 @@ struct IntelIommu final : Iommu, IrqSink {
 
 		flush(contextEntry);
 
+		// Released only after the invalidations below: until then, the unit may still use it.
+		auto previousSpace = attachedSpaces_.remove(uint16_t{requesterId});
+
 		bool do_invalidate = qiReady_;
 		logGuard.unlock();
 
@@ -1248,6 +1268,13 @@ struct IntelIommu final : Iommu, IrqSink {
 		return sagaw_;
 	}
 
+	// Limit of the addresses that DMA spaces of this unit translate.
+	uint64_t addressSpaceLimit() const {
+		// The unit faults requests beyond its maximum guest address width.
+		auto mgaw = (cap_ & capability::mgaw) + 1;
+		return std::min(IntelIommuDmaSpace::addressSpaceLimit, uint64_t{1} << std::min(mgaw, 63));
+	}
+
 	// Number of domain ids that the unit supports (VT-d specification rev 4.1, 11.4.2).
 	size_t numDomainIds() const {
 		return 1uz << (4 + 2 * (cap_ & capability::nd));
@@ -1255,13 +1282,22 @@ struct IntelIommu final : Iommu, IrqSink {
 
 	// Domain ids are handed out to userspace via helCreateDmaSpace(), hence this runs
 	// concurrently and cannot rely on the boot path's single-threadedness.
-	std::optional<uint16_t> allocateHardwareDomainId() {
-		auto did = hwDidAlloc_.load(std::memory_order_relaxed);
-		do {
-			if(did >= numDomainIds())
-				return std::nullopt;
-		} while(!hwDidAlloc_.compare_exchange_weak(did, did + 1, std::memory_order_relaxed));
+	std::expected<uint16_t, Error> allocateHardwareDomainId() {
+		auto lock = frg::guard(&domainIdMutex_);
+
+		auto did = freeDomainIds_.find_first();
+		if(did == frg::dyn_bitset<KernelAlloc>::npos)
+			return std::unexpected{Error::noMemory};
+		freeDomainIds_.reset(did);
 		return did;
+	}
+
+	// The IOTLB must not hold translations of the domain anymore.
+	void freeHardwareDomainId(uint16_t did) {
+		auto lock = frg::guard(&domainIdMutex_);
+
+		assert(!freeDomainIds_.test(did));
+		freeDomainIds_.set(did);
 	}
 
 private:
@@ -1324,6 +1360,15 @@ private:
 	frg::span<rootTable::Entry> rootTable_;
 	PhysicalAddr rootTablePhys_;
 
+	// DMA spaces that requesters are attached to, indexed by requester id.
+	// Protected by lock_.
+	frg::hash_map<
+		uint32_t,
+		smarter::shared_ptr<DmaSpace, BindableHandle>,
+		frg::hash<uint32_t>,
+		KernelAlloc
+	> attachedSpaces_{frg::hash<uint32_t>{}, *kernelAlloc};
+
 	InvalidationQueue qi_;
 
 	uint16_t segment_;
@@ -1334,8 +1379,29 @@ private:
 	// value for the Context Entry Address Width (AW) field for the highest supported page table level
 	uint8_t sagaw_;
 
-	std::atomic<uint32_t> hwDidAlloc_ = passthroughDomainId + 1;
+	IrqSpinlock domainIdMutex_;
+	// Domain ids that no DMA space uses. Protected by domainIdMutex_.
+	frg::dyn_bitset<KernelAlloc> freeDomainIds_{*kernelAlloc};
 };
+
+IntelIommuOperations::~IntelIommuOperations() {
+	if(iommu_->sagaw() == 3) {
+		freePt<IntelIommuCursorPolicy, 2>(rootTable());
+	} else {
+		assert(iommu_->sagaw() == 4);
+		freePt<IntelIommuCursorPolicy, 3>(rootTable());
+	}
+	iommu_->freeHardwareDomainId(domainId_);
+}
+
+void IntelIommuOperations::retire(RetireNode *node) {
+	// attachDevice() does not flush the domain that a requester leaves; do it before reuse.
+	spawnOnWorkQueue(*kernelAlloc, WorkQueue::memoryQueue().lock(),
+			[] (IntelIommu *iommu, uint16_t domainId, RetireNode *node) -> coroutine<void> {
+		co_await iommu->qi_.invalidateDomainIotlb(domainId);
+		node->complete();
+	}(iommu_, domainId_, node));
+}
 
 bool IntelIommuOperations::submitShootdown(ShootNode *node) {
 	iommu()->qi_.invalidateRange(this, node);
@@ -1365,14 +1431,16 @@ Iommu *IntelIommuDmaSpace::iommu() {
 	return iommuOps_.iommu();
 }
 
-std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error> IntelIommuDmaSpace::create(
-		IntelIommu *iommu, uint16_t domainId, frg::span<const DmaReservedRegion> regions) {
+std::expected<smarter::shared_ptr<IntelIommuDmaSpace, BindableHandle>, Error> IntelIommuDmaSpace::create(
+		IntelIommu *iommu, frg::span<const DmaReservedRegion> regions) {
+	auto limit = iommu->addressSpaceLimit();
+
 	frg::vector<DmaReservedRegion, KernelAlloc> sorted{*kernelAlloc};
 	for(const auto &region : regions) {
 		if((region.base & (kPageSize - 1)) || !region.size || (region.size & (kPageSize - 1)))
 			return std::unexpected{Error::illegalArgs};
-		if(region.base < addressSpaceBase || region.base >= addressSpaceLimit
-				|| region.size > addressSpaceLimit - region.base)
+		if(region.base < addressSpaceBase || region.base >= limit
+				|| region.size > limit - region.base)
 			return std::unexpected{Error::illegalArgs};
 		sorted.push_back(region);
 	}
@@ -1388,20 +1456,40 @@ std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error> IntelIommuDmaSpace
 	PageAccessor accessor{root};
 	memset(accessor.get(), 0, kPageSize);
 
+	auto domainId = iommu->allocateHardwareDomainId();
+	if(!domainId) {
+		physicalAllocator->free(root, kPageSize);
+		return std::unexpected{domainId.error()};
+	}
+
+	// From here on, the space owns the root table and the domain id.
 	auto ptr = allocate_rcu_shared<IntelIommuDmaSpace>(
-			*kernelAlloc, CtorToken{}, root, iommu, domainId);
+			*kernelAlloc, CtorToken{}, root, iommu, *domainId);
 	ptr->selfPtr = ptr;
 
 	// The reserved regions are identity-mapped for good, hence the holes are cut around them
 	// and the space never hands their addresses out.
+	struct Cut {
+		uint64_t base;
+		uint64_t size;
+	};
+	frg::vector<Cut, KernelAlloc> cuts{*kernelAlloc};
+	for(const auto &region : sorted)
+		cuts.push_back(Cut{region.base, region.size});
+	// May overlap reserved regions.
+	cuts.push_back(Cut{interruptRangeBase, interruptRangeSize});
+	frg::insertion_sort(cuts.begin(), cuts.end(),
+			[] (const Cut &a, const Cut &b) { return a.base > b.base; });
+
 	uint64_t holeBase = addressSpaceBase;
-	for(const auto &region : sorted) {
-		if(region.base > holeBase)
-			ptr->setupInitialHole(holeBase, region.base - holeBase);
-		holeBase = region.base + region.size;
+	for(const auto &cut : cuts) {
+		auto cutBase = std::min(cut.base, limit);
+		if(cutBase > holeBase)
+			ptr->setupInitialHole(holeBase, cutBase - holeBase);
+		holeBase = std::max(holeBase, cut.base + cut.size);
 	}
-	if(holeBase < addressSpaceLimit)
-		ptr->setupInitialHole(holeBase, addressSpaceLimit - holeBase);
+	if(holeBase < limit)
+		ptr->setupInitialHole(holeBase, limit - holeBase);
 
 	IntelIommuCursorPolicy policy{iommu->sagaw(), iommu->pageWalkingCoherent()};
 	PageMagazine tables;
@@ -1425,7 +1513,7 @@ std::expected<smarter::shared_ptr<IntelIommuDmaSpace>, Error> IntelIommuDmaSpace
 		}
 	}
 
-	return ptr;
+	return constructHandle(std::move(ptr));
 }
 
 frg::expected<Error, PagesAffected> IntelIommuOperations::mapPresentPages(VirtualAddr va, MemoryView *view,

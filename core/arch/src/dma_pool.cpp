@@ -31,7 +31,7 @@ dma_ptr contiguous_pool::allocate(size_t size, size_t count, size_t align) {
 
 		if (bkt->freelist.empty()) {
 			auto handle = allocate_pages_(small_region_size);
-			auto rn = new dma_memory_region{realm_, this, std::move(handle), 0, small_region_size};
+			auto rn = new dma_memory_region{realm_, this, std::move(handle), 0, small_region_size, options_.addressBits};
 			for (size_t off = 0; off + alloc_size <= small_region_size; off += alloc_size) {
 				bkt->freelist.push_back({static_cast<arch::dma_region *>(rn), off});
 			}
@@ -43,7 +43,7 @@ dma_ptr contiguous_pool::allocate(size_t size, size_t count, size_t align) {
 	} else {
 		// Large allocation. Allocate directly from the kernel.
 		auto handle = allocate_pages_(alloc_size);
-		auto rn = new dma_memory_region{realm_, this, std::move(handle), 0, alloc_size};
+		auto rn = new dma_memory_region{realm_, this, std::move(handle), 0, alloc_size, options_.addressBits};
 		ptr = {static_cast<arch::dma_region *>(rn), 0};
 	}
 
@@ -131,6 +131,10 @@ async::result<void> dma_space::establish_(dma_memory_region *reg) const {
 	HEL_CHECK(populateResult.error());
 
 	if (iommuActive_) {
+		// The physical restrictions of the pool do not apply to the addresses of the DMA space.
+		assert((reg->addressBits_ >= 64 || !((deviceVa + reg->size - 1) >> reg->addressBits_))
+				&& "DMA space address exceeds the address width of the device");
+
 		// The ioVa is contiguous, so a single range describes the region.
 		state->ranges.push_back({0, deviceVa, reg->size});
 	} else {

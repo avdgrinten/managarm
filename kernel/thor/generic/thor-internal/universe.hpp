@@ -246,7 +246,7 @@ struct DescriptorTraits<DescriptorType::virtualizedSpace> {
 template<>
 struct DescriptorTraits<DescriptorType::dmaSpace> {
 	using Object = DmaSpace;
-	using Policy = smarter::default_rc_policy;
+	using Policy = BindableHandle;
 };
 
 template<>
@@ -499,6 +499,10 @@ template<>
 AnyDescriptor AnyDescriptor::make<DescriptorType::virtualizedSpace>(
 		smarter::shared_ptr<VirtualizedPageSpace, BindableHandle> ptr, uint32_t rights);
 
+template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::dmaSpace>(
+		smarter::shared_ptr<DmaSpace, BindableHandle> ptr, uint32_t rights);
+
 template<DescriptorType K>
 DescriptorPointer<K> AnyDescriptor::adopt_(void *object, uint8_t extra, smarter::counter *ctr) {
 	using Policy = typename DescriptorTraits<K>::Policy;
@@ -547,6 +551,11 @@ AnyDescriptor::adopt_<DescriptorType::virtualizedSpace>(void *object, uint8_t, s
 		smarter::adopt_rc, space, BindableHandle{space}
 	};
 }
+
+// Defined out-of-line since DmaSpace is incomplete here.
+template<>
+smarter::shared_ptr<DmaSpace, BindableHandle>
+AnyDescriptor::adopt_<DescriptorType::dmaSpace>(void *object, uint8_t, smarter::counter *);
 
 // --------------------------------------------------------
 // DescriptorView

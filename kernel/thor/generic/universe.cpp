@@ -1,4 +1,5 @@
 #include <thor-internal/address-space.hpp>
+#include <thor-internal/iommu.hpp>
 #include <thor-internal/ipl.hpp>
 #include <thor-internal/rcu.hpp>
 #include <thor-internal/stream.hpp>
@@ -56,6 +57,30 @@ AnyDescriptor AnyDescriptor::make<DescriptorType::virtualizedSpace>(
 	return descriptor;
 }
 
+template<>
+AnyDescriptor AnyDescriptor::make<DescriptorType::dmaSpace>(
+		smarter::shared_ptr<DmaSpace, BindableHandle> ptr, uint32_t rights) {
+	static_assert(IsRcuProtected<DmaSpace>);
+	assert(ptr);
+
+	AnyDescriptor descriptor;
+	descriptor.type_ = DescriptorType::dmaSpace;
+	descriptor.rights_ = rights;
+	descriptor.object_ = ptr.get();
+	descriptor.ctr_ = &ptr->_bindableCtr;
+	ptr.release();
+	return descriptor;
+}
+
+template<>
+smarter::shared_ptr<DmaSpace, BindableHandle>
+AnyDescriptor::adopt_<DescriptorType::dmaSpace>(void *object, uint8_t, smarter::counter *) {
+	auto space = static_cast<DmaSpace *>(object);
+	return smarter::shared_ptr<DmaSpace, BindableHandle>{
+		smarter::adopt_rc, space, BindableHandle{space}
+	};
+}
+
 void AnyDescriptor::releaseOnZero_() {
 	switch(type_) {
 	case DescriptorType::thread: {
@@ -72,6 +97,12 @@ void AnyDescriptor::releaseOnZero_() {
 	}
 	case DescriptorType::virtualizedSpace: {
 		auto space = static_cast<VirtualizedPageSpace *>(object_);
+		space->dispose();
+		space->selfPtr.policy().decrement();
+		break;
+	}
+	case DescriptorType::dmaSpace: {
+		auto space = static_cast<DmaSpace *>(object_);
 		space->dispose();
 		space->selfPtr.policy().decrement();
 		break;
