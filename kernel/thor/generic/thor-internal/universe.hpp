@@ -9,10 +9,12 @@
 #include <utility>
 #include <frg/optional.hpp>
 #include <frg/tuple.hpp>
+#include <frg/unique.hpp>
 #include <assert.h>
 #include <smarter.hpp>
 #include <thor-internal/error.hpp>
 #include <thor-internal/ipl.hpp>
+#include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/mm-rc.hpp>
 #include <thor-internal/rcu-base.hpp>
 #include <thor-internal/virtualization.hpp>
@@ -643,8 +645,13 @@ private:
 	// Denotes the empty list in the free/pending/retiring head and tail members.
 	static constexpr uint32_t nilIndex = ~uint32_t{0};
 
-	static constexpr unsigned int chunkShift = 6;
-	static constexpr size_t chunkSize = size_t{1} << chunkShift;
+	// Slots are stored in a tree of fixed shape: top_ -> Mid -> Leaf.
+	static constexpr unsigned int leafShift = 7;
+	static constexpr unsigned int midShift = 9;
+	static constexpr unsigned int topShift = slotIndexBits - midShift - leafShift;
+	static constexpr size_t leafSize = size_t{1} << leafShift;
+	static constexpr size_t midSize = size_t{1} << midShift;
+	static constexpr size_t topSize = size_t{1} << topShift;
 
 	struct Slot {
 		// Encodes the state of this slot.
@@ -664,12 +671,23 @@ private:
 	};
 	static_assert(sizeof(Slot) == 32);
 
-	struct Root : RcuCallable {
-		size_t numChunks;
+	// Nodes are never removed while the Universe is alive. Hence, lookups traverse them without RCU
+	// (RCU only protects the reuse of slots) and the table never needs to be reallocated.
+	struct Leaf {
+		Slot slots[leafSize];
+	};
+	static_assert(sizeof(Leaf) == 0x1000);
 
-		std::atomic<Slot *> *chunks() {
-			return reinterpret_cast<std::atomic<Slot *> *>(this + 1);
-		}
+	struct Mid {
+		std::atomic<Leaf *> leaves[midSize];
+	};
+	static_assert(sizeof(Mid) == 0x1000);
+
+	// Tells attachDescriptors_() which node it has to allocate before it retries.
+	enum class Backing {
+		complete,
+		needsLeaf,
+		needsMid,
 	};
 
 public:
@@ -684,6 +702,7 @@ public:
 	~Universe();
 
 	// Fails with noHandleSlots if the Universe has no free slots left.
+	// Fails with noMemory if no memory can be allocated for new slots.
 	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
 
 	// Attaches either all descriptors or none of them.
@@ -742,32 +761,34 @@ public:
 private:
 	Slot *slotFor_(uint64_t handle) {
 		auto index = handle & slotIndexMask;
-		auto root = root_.load(std::memory_order_acquire);
-		auto chunkIndex = index >> chunkShift;
-		if(chunkIndex >= root->numChunks)
+		auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_acquire);
+		if(!mid)
 			return nullptr;
-		auto chunk = root->chunks()[chunkIndex].load(std::memory_order_acquire);
-		if(!chunk)
+		auto leaf = mid->leaves[(index >> leafShift) & (midSize - 1)]
+				.load(std::memory_order_acquire);
+		if(!leaf)
 			return nullptr;
-		return &chunk[index & (chunkSize - 1)];
+		return &leaf->slots[index & (leafSize - 1)];
 	}
 
 	std::expected<void, Error> attachDescriptors_(std::span<AnyDescriptor> descriptors,
 			std::span<Handle> handles);
-	// Requires lock_ to be held.
-	bool haveSlots_(size_t n);
-	// Requires lock_ to be held and a free slot (see haveSlots_()).
+	// Requires lock_ to be held. Installs the given nodes until n descriptors can be attached.
+	// Fails with noHandleSlots if the Universe has less than n slots left.
+	std::expected<Backing, Error> backSlots_(size_t n,
+			frg::unique_ptr<Mid, KernelAlloc> &mid, frg::unique_ptr<Leaf, KernelAlloc> &leaf);
+	// Requires lock_ to be held and a free slot (see backSlots_()).
 	Handle attachLocked_(AnyDescriptor &descriptor);
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
-	Slot *allocateSlot_();
-	void growRoot_(size_t numChunks);
 	static void recycleRcu_(RcuCallable *base);
 
 	frg::ticket_spinlock lock_;
-	std::atomic<Root *> root_{nullptr};
+	std::atomic<Mid *> top_[topSize]{};
 	// Number of slots that have been opened so far (never decreases; slots are recycled).
 	size_t numSlots_ = 0;
+	// Number of slots that are covered by installed leaves.
+	size_t capacity_ = 0;
 	// FIFO of slots that are ready for reuse.
 	uint32_t freeHead_ = nilIndex;
 	uint32_t freeTail_ = nilIndex;

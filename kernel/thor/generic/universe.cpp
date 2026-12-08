@@ -10,6 +10,12 @@ namespace thor {
 
 namespace {
 	constexpr bool logCleanup = false;
+
+	template<typename Node>
+	std::expected<frg::unique_ptr<Node, KernelAlloc>, Error> allocateNode() {
+		auto memory = FRG_TRY(kernelAlloc->tryAllocate(sizeof(Node)));
+		return frg::unique_ptr<Node, KernelAlloc>{*kernelAlloc, new (memory) Node{}};
+	}
 }
 
 template<>
@@ -126,14 +132,12 @@ std::expected<smarter::shared_ptr<Universe>, Error> Universe::create() {
 	return ptr;
 }
 
-Universe::Universe(CtorToken) {
-	growRoot_(16);
-}
+Universe::Universe(CtorToken) { }
 
 auto Universe::slotAt_(uint32_t index) -> Slot * {
-	auto root = root_.load(std::memory_order_relaxed);
-	auto chunk = root->chunks()[index >> chunkShift].load(std::memory_order_relaxed);
-	return &chunk[index & (chunkSize - 1)];
+	auto mid = top_[index >> (midShift + leafShift)].load(std::memory_order_relaxed);
+	auto leaf = mid->leaves[(index >> leafShift) & (midSize - 1)].load(std::memory_order_relaxed);
+	return &leaf->slots[index & (leafSize - 1)];
 }
 
 void Universe::setLink_(Slot *slot, uint32_t next) {
@@ -152,27 +156,63 @@ std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor>
 		std::span<Handle> handles) {
 	assert(descriptors.size() == handles.size());
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto guard = frg::guard(&lock_);
+	// Nodes are allocated without holding locks such that the allocation can block for memory.
+	frg::unique_ptr<Mid, KernelAlloc> mid{*kernelAlloc};
+	frg::unique_ptr<Leaf, KernelAlloc> leaf{*kernelAlloc};
+	while(true) {
+		Backing backing;
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto guard = frg::guard(&lock_);
 
-	if(!haveSlots_(descriptors.size()))
-		return std::unexpected{Error::noHandleSlots};
-	for(size_t i = 0; i < descriptors.size(); ++i)
-		handles[i] = attachLocked_(descriptors[i]);
-	return {};
+			backing = FRG_TRY(backSlots_(descriptors.size(), mid, leaf));
+			if(backing == Backing::complete) {
+				for(size_t i = 0; i < descriptors.size(); ++i)
+					handles[i] = attachLocked_(descriptors[i]);
+				return {};
+			}
+		}
+
+		// A missing mid node implies that the leaf below it is also missing.
+		if(backing == Backing::needsMid)
+			mid = FRG_TRY(allocateNode<Mid>());
+		if(!leaf)
+			leaf = FRG_TRY(allocateNode<Leaf>());
+	}
 }
 
-bool Universe::haveSlots_(size_t n) {
-	auto available = (size_t{1} << slotIndexBits) - numSlots_;
-	// Only walk the free list when we are close to running out of fresh slots.
-	for(auto index = freeHead_; available < n && index != nilIndex; ) {
-		++available;
+auto Universe::backSlots_(size_t n, frg::unique_ptr<Mid, KernelAlloc> &mid,
+		frg::unique_ptr<Leaf, KernelAlloc> &leaf) -> std::expected<Backing, Error> {
+	// Only slots that cannot be taken from the free list need to be opened.
+	size_t numFree = 0;
+	for(auto index = freeHead_; numFree < n && index != nilIndex; ) {
+		++numFree;
 		if(index == freeTail_)
 			break;
 		index = static_cast<uint32_t>(
 				slotAt_(index)->state.load(std::memory_order_relaxed) & slotIndexMask);
 	}
-	return available >= n;
+	auto numFresh = n - numFree;
+	if(numFresh > (size_t{1} << slotIndexBits) - numSlots_)
+		return std::unexpected{Error::noHandleSlots};
+
+	while(numSlots_ + numFresh > capacity_) {
+		auto leafIndex = capacity_ >> leafShift;
+		auto &midLink = top_[leafIndex >> midShift];
+		auto installedMid = midLink.load(std::memory_order_relaxed);
+		if(!installedMid) {
+			if(!mid)
+				return Backing::needsMid;
+			installedMid = mid.release();
+			midLink.store(installedMid, std::memory_order_release);
+		}
+		if(!leaf)
+			return Backing::needsLeaf;
+		installedMid->leaves[leafIndex & (midSize - 1)]
+				.store(leaf.release(), std::memory_order_release);
+		capacity_ += leafSize;
+	}
+	return Backing::complete;
 }
 
 Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
@@ -191,9 +231,9 @@ Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
 					slot->state.load(std::memory_order_relaxed) & slotIndexMask);
 		}
 	}else{
-		slot = allocateSlot_();
-		assert(slot);
-		index = static_cast<uint32_t>(numSlots_ - 1);
+		assert(numSlots_ < capacity_);
+		index = static_cast<uint32_t>(numSlots_++);
+		slot = slotAt_(index);
 	}
 
 	auto generation = (slot->state.load(std::memory_order_relaxed) & ~invalidMarker)
@@ -259,7 +299,6 @@ Universe::~Universe() {
 	if(logCleanup)
 		debugLogger() << "thor: Universe is deallocated" << frg::endlog;
 
-	auto root = root_.load(std::memory_order_relaxed);
 	for(uint32_t i = 0; i < numSlots_; ++i) {
 		auto slot = slotAt_(i);
 		auto h = slot->state.load(std::memory_order_relaxed);
@@ -270,60 +309,13 @@ Universe::~Universe() {
 			slot->object, slot->ctr};
 	}
 
-	for(size_t i = 0; i < (numSlots_ + chunkSize - 1) >> chunkShift; ++i) {
-		auto chunk = root->chunks()[i].load(std::memory_order_relaxed);
-		kernelAlloc->deallocate(chunk, chunkSize * sizeof(Slot));
-	}
-	kernelAlloc->deallocate(root,
-			sizeof(Root) + root->numChunks * sizeof(std::atomic<Slot *>));
-}
-
-auto Universe::allocateSlot_() -> Slot * {
-	if(numSlots_ == (size_t{1} << slotIndexBits))
-		return nullptr;
-	auto root = root_.load(std::memory_order_relaxed);
-	auto chunkIndex = numSlots_ >> chunkShift;
-	if(chunkIndex >= root->numChunks) {
-		growRoot_(2 * root->numChunks);
-		root = root_.load(std::memory_order_relaxed);
-	}
-	auto chunk = root->chunks()[chunkIndex].load(std::memory_order_relaxed);
-	if(!chunk) {
-		chunk = static_cast<Slot *>(kernelAlloc->allocate(chunkSize * sizeof(Slot)));
-		for(size_t i = 0; i < chunkSize; ++i)
-			new (&chunk[i]) Slot{};
-		root->chunks()[chunkIndex].store(chunk, std::memory_order_release);
-	}
-	auto slot = &chunk[numSlots_ & (chunkSize - 1)];
-	++numSlots_;
-	return slot;
-}
-
-void Universe::growRoot_(size_t numChunks) {
-	auto memory = kernelAlloc->allocate(sizeof(Root) + numChunks * sizeof(std::atomic<Slot *>));
-	auto root = new (memory) Root{.numChunks = numChunks};
-
-	// Copy over old chunk pointers and initialize new ones to nullptr.
-	auto oldRoot = root_.load(std::memory_order_relaxed);
-	size_t i = 0;
-	if(oldRoot) {
-		for(; i < oldRoot->numChunks; ++i) {
-			new (&root->chunks()[i]) std::atomic<Slot *>{
-					oldRoot->chunks()[i].load(std::memory_order_relaxed)
-			};
-		}
-	}
-	for(; i < numChunks; ++i)
-		new (&root->chunks()[i]) std::atomic<Slot *>{nullptr};
-
-	// Publish the new root and free the old one using RCU (but not the chunks attached to it).
-	root_.store(root, std::memory_order_release);
-	if(oldRoot) {
-		submitRcu(oldRoot, [] (RcuCallable *base) {
-			auto self = static_cast<Root *>(base);
-			kernelAlloc->deallocate(self,
-					sizeof(Root) + self->numChunks * sizeof(std::atomic<Slot *>));
-		});
+	for(auto &midLink : top_) {
+		auto mid = midLink.load(std::memory_order_relaxed);
+		if(!mid)
+			continue;
+		for(auto &leafLink : mid->leaves)
+			frg::destruct(*kernelAlloc, leafLink.load(std::memory_order_relaxed));
+		frg::destruct(*kernelAlloc, mid);
 	}
 }
 
