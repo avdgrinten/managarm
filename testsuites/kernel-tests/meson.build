@@ -11,6 +11,7 @@ executable('kernel-tests',
 		'src/queue-submit.cpp',
 		'src/sequenced-events.cpp',
 		'src/swap.cpp',
+		'src/universe.cpp',
 	],
 	dependencies: [ helix_dep, core_dep ],
 	install : true
