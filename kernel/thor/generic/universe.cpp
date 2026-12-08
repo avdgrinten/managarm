@@ -10,6 +10,12 @@ namespace thor {
 
 namespace {
 	constexpr bool logCleanup = false;
+
+	template<typename Node>
+	std::expected<frg::unique_ptr<Node, KernelAlloc>, Error> allocateNode() {
+		auto memory = FRG_TRY(kernelAlloc->tryAllocate(sizeof(Node)));
+		return frg::unique_ptr<Node, KernelAlloc>{*kernelAlloc, new (memory) Node{}};
+	}
 }
 
 template<>
@@ -150,27 +156,63 @@ std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor>
 		std::span<Handle> handles) {
 	assert(descriptors.size() == handles.size());
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto guard = frg::guard(&lock_);
+	// Nodes are allocated without holding locks such that the allocation can block for memory.
+	frg::unique_ptr<Mid, KernelAlloc> mid{*kernelAlloc};
+	frg::unique_ptr<Leaf, KernelAlloc> leaf{*kernelAlloc};
+	while(true) {
+		Backing backing;
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto guard = frg::guard(&lock_);
 
-	if(!haveSlots_(descriptors.size()))
-		return std::unexpected{Error::noHandleSlots};
-	for(size_t i = 0; i < descriptors.size(); ++i)
-		handles[i] = attachLocked_(descriptors[i]);
-	return {};
+			backing = FRG_TRY(backSlots_(descriptors.size(), mid, leaf));
+			if(backing == Backing::complete) {
+				for(size_t i = 0; i < descriptors.size(); ++i)
+					handles[i] = attachLocked_(descriptors[i]);
+				return {};
+			}
+		}
+
+		// A missing mid node implies that the leaf below it is also missing.
+		if(backing == Backing::needsMid)
+			mid = FRG_TRY(allocateNode<Mid>());
+		if(!leaf)
+			leaf = FRG_TRY(allocateNode<Leaf>());
+	}
 }
 
-bool Universe::haveSlots_(size_t n) {
-	auto available = (size_t{1} << slotIndexBits) - numSlots_;
-	// Only walk the free list when we are close to running out of fresh slots.
-	for(auto index = freeHead_; available < n && index != nilIndex; ) {
-		++available;
+auto Universe::backSlots_(size_t n, frg::unique_ptr<Mid, KernelAlloc> &mid,
+		frg::unique_ptr<Leaf, KernelAlloc> &leaf) -> std::expected<Backing, Error> {
+	// Only slots that cannot be taken from the free list need to be opened.
+	size_t numFree = 0;
+	for(auto index = freeHead_; numFree < n && index != nilIndex; ) {
+		++numFree;
 		if(index == freeTail_)
 			break;
 		index = static_cast<uint32_t>(
 				slotAt_(index)->state.load(std::memory_order_relaxed) & slotIndexMask);
 	}
-	return available >= n;
+	auto numFresh = n - numFree;
+	if(numFresh > (size_t{1} << slotIndexBits) - numSlots_)
+		return std::unexpected{Error::noHandleSlots};
+
+	while(numSlots_ + numFresh > capacity_) {
+		auto leafIndex = capacity_ >> leafShift;
+		auto &midLink = top_[leafIndex >> midShift];
+		auto installedMid = midLink.load(std::memory_order_relaxed);
+		if(!installedMid) {
+			if(!mid)
+				return Backing::needsMid;
+			installedMid = mid.release();
+			midLink.store(installedMid, std::memory_order_release);
+		}
+		if(!leaf)
+			return Backing::needsLeaf;
+		installedMid->leaves[leafIndex & (midSize - 1)]
+				.store(leaf.release(), std::memory_order_release);
+		capacity_ += leafSize;
+	}
+	return Backing::complete;
 }
 
 Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
@@ -189,9 +231,9 @@ Handle Universe::attachLocked_(AnyDescriptor &descriptor) {
 					slot->state.load(std::memory_order_relaxed) & slotIndexMask);
 		}
 	}else{
-		slot = allocateSlot_();
-		assert(slot);
-		index = static_cast<uint32_t>(numSlots_ - 1);
+		assert(numSlots_ < capacity_);
+		index = static_cast<uint32_t>(numSlots_++);
+		slot = slotAt_(index);
 	}
 
 	auto generation = (slot->state.load(std::memory_order_relaxed) & ~invalidMarker)
@@ -275,26 +317,6 @@ Universe::~Universe() {
 			frg::destruct(*kernelAlloc, leafLink.load(std::memory_order_relaxed));
 		frg::destruct(*kernelAlloc, mid);
 	}
-}
-
-auto Universe::allocateSlot_() -> Slot * {
-	if(numSlots_ == (size_t{1} << slotIndexBits))
-		return nullptr;
-	auto &midLink = top_[numSlots_ >> (midShift + leafShift)];
-	auto mid = midLink.load(std::memory_order_relaxed);
-	if(!mid) {
-		mid = frg::construct<Mid>(*kernelAlloc);
-		midLink.store(mid, std::memory_order_release);
-	}
-	auto &leafLink = mid->leaves[(numSlots_ >> leafShift) & (midSize - 1)];
-	auto leaf = leafLink.load(std::memory_order_relaxed);
-	if(!leaf) {
-		leaf = frg::construct<Leaf>(*kernelAlloc);
-		leafLink.store(leaf, std::memory_order_release);
-	}
-	auto slot = &leaf->slots[numSlots_ & (leafSize - 1)];
-	++numSlots_;
-	return slot;
 }
 
 // Runs after a grace period has passed since the retiring batch was closed.

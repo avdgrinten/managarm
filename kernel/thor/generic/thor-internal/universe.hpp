@@ -9,10 +9,12 @@
 #include <utility>
 #include <frg/optional.hpp>
 #include <frg/tuple.hpp>
+#include <frg/unique.hpp>
 #include <assert.h>
 #include <smarter.hpp>
 #include <thor-internal/error.hpp>
 #include <thor-internal/ipl.hpp>
+#include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/mm-rc.hpp>
 #include <thor-internal/rcu-base.hpp>
 #include <thor-internal/virtualization.hpp>
@@ -681,6 +683,13 @@ private:
 	};
 	static_assert(sizeof(Mid) == 0x1000);
 
+	// Tells attachDescriptors_() which node it has to allocate before it retries.
+	enum class Backing {
+		complete,
+		needsLeaf,
+		needsMid,
+	};
+
 public:
 	static std::expected<smarter::shared_ptr<Universe>, Error> create();
 
@@ -693,6 +702,7 @@ public:
 	~Universe();
 
 	// Fails with noHandleSlots if the Universe has no free slots left.
+	// Fails with noMemory if no memory can be allocated for new slots.
 	std::expected<Handle, Error> attachDescriptor(AnyDescriptor descriptor);
 
 	// Attaches either all descriptors or none of them.
@@ -763,19 +773,22 @@ private:
 
 	std::expected<void, Error> attachDescriptors_(std::span<AnyDescriptor> descriptors,
 			std::span<Handle> handles);
-	// Requires lock_ to be held.
-	bool haveSlots_(size_t n);
-	// Requires lock_ to be held and a free slot (see haveSlots_()).
+	// Requires lock_ to be held. Installs the given nodes until n descriptors can be attached.
+	// Fails with noHandleSlots if the Universe has less than n slots left.
+	std::expected<Backing, Error> backSlots_(size_t n,
+			frg::unique_ptr<Mid, KernelAlloc> &mid, frg::unique_ptr<Leaf, KernelAlloc> &leaf);
+	// Requires lock_ to be held and a free slot (see backSlots_()).
 	Handle attachLocked_(AnyDescriptor &descriptor);
 	Slot *slotAt_(uint32_t index);
 	void setLink_(Slot *slot, uint32_t next);
-	Slot *allocateSlot_();
 	static void recycleRcu_(RcuCallable *base);
 
 	frg::ticket_spinlock lock_;
 	std::atomic<Mid *> top_[topSize]{};
 	// Number of slots that have been opened so far (never decreases; slots are recycled).
 	size_t numSlots_ = 0;
+	// Number of slots that are covered by installed leaves.
+	size_t capacity_ = 0;
 	// FIFO of slots that are ready for reuse.
 	uint32_t freeHead_ = nilIndex;
 	uint32_t freeTail_ = nilIndex;
