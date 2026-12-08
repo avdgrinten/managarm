@@ -157,6 +157,8 @@ enum {
 	kHelErrFutexRace = 25,
 	kHelErrBadRights = 26,
 	kHelErrNoHandleSlots = 27,
+	kHelErrDeadUniverse = 28,
+	kHelErrRankViolation = 29,
 };
 
 typedef uint32_t HelRights;
@@ -2265,6 +2267,10 @@ extern inline __attribute__ (( always_inline )) const char *_helErrorString(HelE
 		return "Bad permissions";
 	case kHelErrNoHandleSlots:
 		return "Out of handle slots";
+	case kHelErrDeadUniverse:
+		return "Universe is dead";
+	case kHelErrRankViolation:
+		return "Rank violation";
 	case kHelErrOther:
 		return "Other error";
 	default:
