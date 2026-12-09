@@ -2705,11 +2705,13 @@ Error ManagedSpace::lockPages(uintptr_t offset, size_t size) {
 		return pages.error();
 
 	PageTree::magazine pageNodes{AccountAllocator{hierarchy->controller()}};
+	SlotStateTree::magazine slotNodes{AccountAllocator{hierarchy->controller()}};
 
 	auto index = pages->first;
 	while(true) {
 		// Allocates the nodes that the previous pass lacked (if any) outside of the mutex.
 		pageNodes.refill();
+		slotNodes.refill();
 
 		auto irq_lock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&mutex);
@@ -2730,7 +2732,8 @@ Error ManagedSpace::lockPages(uintptr_t offset, size_t size) {
 					_unlockSlot(findPage(uindex));
 				return Error::fault;
 			}
-			_lockSlot(pit);
+			if(!_lockSlot(slotNodes, pit))
+				break;
 		}
 		if(index >= pages->end)
 			return Error::success;
@@ -2799,10 +2802,14 @@ void ManagedSpace::unlockPageAndRaise(ManagedPage *page, bool dirty) {
 		_discardEvent.raise();
 }
 
-void ManagedSpace::_lockSlot(ManagedPage *page) {
+bool ManagedSpace::_lockSlot(SlotStateTree::magazine &nodes, ManagedPage *page) {
 	assert(isSwapSpace);
-	auto [state, wasInserted] = _slotStates.find_or_insert(page->cachePage.identity);
+	auto ins = _slotStates.find_or_insert(nodes, page->cachePage.identity);
+	if(!ins)
+		return false;
+	auto [state, wasInserted] = *ins;
 	state->locks++;
+	return true;
 }
 
 void ManagedSpace::_unlockSlot(ManagedPage *page) {
@@ -3230,9 +3237,16 @@ std::expected<size_t, Error> BackingMemory::accessRange(uintptr_t offset, size_t
 	if(offset >= backingMemoryLength)
 		return std::unexpected{Error::fault};
 
+	// Nodes for _lockSlot(), allocated outside of the mutex.
+	ManagedSpace::SlotStateTree::magazine slotNodes{
+			AccountAllocator{_managed->hierarchy->controller()}};
+
 	ManagedSpace::ManagedPage *pit;
 	PhysicalAddr physical;
-	{
+	while(true) {
+		// Allocates the nodes that the previous iteration lacked (if any) outside of the mutex.
+		slotNodes.refill();
+
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_managed->mutex);
 
@@ -3241,11 +3255,13 @@ std::expected<size_t, Error> BackingMemory::accessRange(uintptr_t offset, size_t
 				|| pit->physical == PhysicalAddr(-1))
 			return 0;
 		if(_managed->isSwapSpace) {
-			_managed->_lockSlot(pit);
+			if(!_managed->_lockSlot(slotNodes, pit))
+				continue;
 		}else{
 			_managed->lockPage(pit);
 		}
 		physical = pit->physical;
+		break;
 	}
 
 	auto chunk = frg::min(size, kPageSize - misalign);
