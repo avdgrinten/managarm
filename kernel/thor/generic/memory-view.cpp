@@ -3942,15 +3942,21 @@ SwappableMemory::~SwappableMemory() {
 	}
 }
 
-ManagedSpace::ManagedPage *SwappableMemory::_translate(uint64_t index) {
+std::expected<ManagedSpace::ManagedPage *, Error>
+SwappableMemory::_translate(TableTree::magazine &nodes, uint64_t index) {
 	auto tit = _table.find(index);
 	if(tit)
 		return *tit;
 
+	// Make sure that the insertion below does not fail after the page is allocated.
+	if(!_table.ensure_leaf(nodes, index))
+		return nullptr;
+
 	auto pit = _space->allocatePage();
 	if(!pit)
-		return nullptr;
-	_table.insert(index, pit);
+		return std::unexpected{Error::noMemory};
+	auto entry = _table.insert(nodes, index, pit);
+	assert(entry);
 	_hierarchy->chargeSwap(kPageSize);
 	return pit;
 }
@@ -3979,28 +3985,43 @@ coroutine<frg::expected<Error>> SwappableMemory::resize(size_t newSize) {
 }
 
 Error SwappableMemory::lockRange(uintptr_t offset, size_t size) {
+	TableTree::magazine tableNodes{AccountAllocator{_hierarchy->controller()}};
+
 	bool raiseDiscard = false;
 	Error result = Error::success;
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&_space->mutex);
+	uintptr_t locked = 0;
+	while(true) {
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_space->mutex);
 
-		if(offset > _length || size > _length - offset)
-			return Error::bufferTooSmall;
-		// Cannot fail: the range is within _length.
-		auto pages = pagesCovering(offset, size);
-		assert(pages);
+			// resize() never shrinks, so this only fails before any page is locked.
+			if(offset > _length || size > _length - offset)
+				return Error::bufferTooSmall;
+			// Cannot fail: the range is within _length.
+			auto pages = pagesCovering(offset, size);
+			assert(pages);
 
-		for(auto index = pages->first; index < pages->end; index++) {
-			auto page = _translate(index);
-			if(!page) {
-				// The page cannot be allocated, unwind the locks we already took.
-				_unlockPagesLocked({pages->first, index}, raiseDiscard);
-				result = Error::noMemory;
-				break;
+			for(; pages->first + locked < pages->end; locked++) {
+				auto index = pages->first + locked;
+				auto translateOutcome = _translate(tableNodes, index);
+				if(!translateOutcome) {
+					// The page cannot be allocated, unwind the locks we already took.
+					_unlockPagesLocked({pages->first, index}, raiseDiscard);
+					result = translateOutcome.error();
+					break;
+				}
+				auto page = *translateOutcome;
+				if(!page)
+					break;
+				_space->lockPage(page);
 			}
-			_space->lockPage(page);
+			if(pages->first + locked >= pages->end || result != Error::success)
+				break;
 		}
+
+		// _translate() lacks nodes; allocate them without the mutex held and resume.
+		tableNodes.refill();
 	}
 	if(raiseDiscard)
 		_space->_discardEvent.raise();
@@ -4089,6 +4110,9 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 					PhysicalKind::evictable);
 	}};
 
+	// Nodes for _translate(), allocated outside of the mutex.
+	TableTree::magazine tableNodes{AccountAllocator{_hierarchy->controller()}};
+
 	while(true) {
 		ManageList pendingManagement;
 		frg::intrusive_shared_ptr<ManagedSpace::TransactionMonitor, Allocator> fetchMonitor;
@@ -4099,34 +4123,38 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			if(index >= (_length >> kPageShift))
 				co_return Error::fault;
 
-			auto pit = _translate(index);
-			if(!pit)
-				co_return Error::noMemory;
+			auto translateOutcome = _translate(tableNodes, index);
+			if(!translateOutcome)
+				co_return translateOutcome.error();
 
-			if(_space->touchPresentPage(pit))
-				co_return kPageSize - misalign;
-
-			if(!pit->swapCopyValid) {
-				// The page is logically all-zero - zero-fill it synchronously.
-				assert(pit->transactionState == ManagedSpace::TxState::none);
-				if(freshPhysical != PhysicalAddr(-1)) {
-					// A clean install neither wakes the drain nor expedites writeback.
-					bool raiseDirty = false;
-					bool raiseExpedite = false;
-					_space->installPage(pit, freshPhysical, false, 0, raiseDirty, raiseExpedite);
-					assert(!raiseDirty && !raiseExpedite);
-					freshPhysical = PhysicalAddr(-1);
+			// Without pit, the insertion lacks nodes; a page that is inserted lacks a frame as well.
+			auto pit = *translateOutcome;
+			if(pit) {
+				if(_space->touchPresentPage(pit))
 					co_return kPageSize - misalign;
+
+				if(!pit->swapCopyValid) {
+					// The page is logically all-zero - zero-fill it synchronously.
+					assert(pit->transactionState == ManagedSpace::TxState::none);
+					if(freshPhysical != PhysicalAddr(-1)) {
+						// A clean install neither wakes the drain nor expedites writeback.
+						bool raiseDirty = false;
+						bool raiseExpedite = false;
+						_space->installPage(pit, freshPhysical, false, 0, raiseDirty, raiseExpedite);
+						assert(!raiseDirty && !raiseExpedite);
+						freshPhysical = PhysicalAddr(-1);
+						co_return kPageSize - misalign;
+					}
+					// ... no frame at hand, allocate one below without the mutex held and retry.
+				}else{
+					// The page is swapped out, read it back via the manage protocol.
+					// Without a fetch monitor, initializePage() needs a frame; allocate one below.
+					auto monitorOutcome = _space->initializePage(pit, flags, freshPhysical, nullptr,
+							pendingManagement);
+					if(!monitorOutcome)
+						co_return monitorOutcome.error();
+					fetchMonitor = std::move(*monitorOutcome);
 				}
-				// ... no frame at hand, allocate one below without the mutex held and retry.
-			}else{
-				// The page is swapped out, read it back via the manage protocol.
-				// Without a fetch monitor, initializePage() needs a frame; allocate one below.
-				auto monitorOutcome = _space->initializePage(pit, flags, freshPhysical, nullptr,
-						pendingManagement);
-				if(!monitorOutcome)
-					co_return monitorOutcome.error();
-				fetchMonitor = std::move(*monitorOutcome);
 			}
 		}
 
@@ -4137,7 +4165,10 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			co_return kPageSize - misalign;
 		}
 
-		assert(freshPhysical == PhysicalAddr(-1));
+		tableNodes.refill();
+		if(freshPhysical != PhysicalAddr(-1))
+			continue;
+
 		auto physicalOutcome = co_await chargeAndAllocate(_space->hierarchy.get(),
 				PhysicalKind::evictable, flags, ct);
 		if(!physicalOutcome)

@@ -1449,10 +1449,15 @@ public:
 	smarter::borrowed_ptr<SwappableMemory> selfPtr;
 
 private:
+	using TableTree = frg::rcu_radixtree<ManagedSpace::ManagedPage *, AccountAllocator, RcuPolicy>;
+
 	// Returns the swap page backing the given view page index, allocating one on demand.
-	// Returns null if SwapSpace::allocatePage() does.
+	// Returns null if the magazine lacks the nodes to insert the page into _table;
+	// callers refill it outside of the mutex and retry.
+	// Fails with Error::noMemory if SwapSpace::allocatePage() returns null.
 	// Must be called under the SwapSpace mutex.
-	ManagedSpace::ManagedPage *_translate(uint64_t index);
+	std::expected<ManagedSpace::ManagedPage *, Error> _translate(TableTree::magazine &nodes,
+			uint64_t index);
 
 	// Unlock counterpart of lockRange().
 	// Must be called under the SwapSpace mutex.
@@ -1464,7 +1469,7 @@ private:
 	size_t _length;
 
 	// Maps page index -> swap page. The swap pages are owned by _space.
-	frg::rcu_radixtree<ManagedSpace::ManagedPage *, AccountAllocator, RcuPolicy> _table;
+	TableTree _table;
 };
 
 struct IndirectMemory final : MemoryView {
