@@ -91,13 +91,18 @@ struct PfnDb {
 		return it->load(std::memory_order_relaxed);
 	}
 
+	// Makes sure that insert() and insertOrExchange() of the given frames do not allocate.
+	// This allocates instead (and can block for memory); hence, it must be called outside of locks.
+	void prepare(uint64_t pa, size_t size);
+
+	// The frame must have been passed to prepare().
 	void insert(uint64_t pa, PfnDescriptor descriptor) {
 		assert(!(pa & (kPageSize - 1)));
 		auto pfn = pa >> kPageShift;
 
 		auto lock = frg::guard(&mutex_);
 
-		auto [it, wasInserted] = tree_.find_or_insert(pfn);
+		auto [it, wasInserted] = findOrInsert_(pfn);
 		if (!wasInserted)
 			panicLogger() << "thor: PFN collision for address 0x"
 				<< frg::hex_fmt{pa}
@@ -118,6 +123,7 @@ struct PfnDb {
 
 	// Calls fn with the current value (or frg::null_opt on insertion),
 	// then replaces the descriptor by the return value of fn.
+	// The frame must have been passed to prepare().
 	template<typename F>
 	requires requires(F fn, frg::optional<PfnDescriptor> descriptor) {
 		{ fn(descriptor) } -> std::same_as<PfnDescriptor>;
@@ -128,7 +134,7 @@ struct PfnDb {
 
 		auto lock = frg::guard(&mutex_);
 
-		auto [it, wasInserted] = tree_.find_or_insert(pfn);
+		auto [it, wasInserted] = findOrInsert_(pfn);
 		frg::optional<PfnDescriptor> current;
 		if (!wasInserted)
 			current = it->load(std::memory_order_relaxed);
@@ -158,10 +164,23 @@ struct PfnDb {
 	}
 
 private:
+	using Tree = frg::rcu_radixtree<std::atomic<PfnDescriptor>, Allocator, RcuPolicy>;
+
+	// Callers must hold mutex_.
+	frg::tuple<std::atomic<PfnDescriptor> *, bool> findOrInsert_(uint64_t pfn) {
+		// The magazine stays empty since prepare() already allocated the nodes.
+		Tree::magazine nodes;
+		auto ins = tree_.find_or_insert(nodes, pfn);
+		if (!ins)
+			panicLogger() << "thor: PFN 0x" << frg::hex_fmt{pfn}
+				<< " was not passed to PfnDb::prepare()" << frg::endlog;
+		return *ins;
+	}
+
 	IrqSpinlock mutex_;
 	// Note that tree_ is keyed by PFN and not by physical address.
 	// Keying by address would leave gaps in the radix tree.
-	frg::rcu_radixtree<std::atomic<PfnDescriptor>, Allocator, RcuPolicy> tree_;
+	Tree tree_;
 };
 
 PfnDb &globalPfnDb();
