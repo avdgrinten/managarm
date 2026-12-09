@@ -4574,19 +4574,29 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 	//       see intermediate states (e.g., pages that are already removed from _ownedPages
 	//       but that are not available in _sharedPages yet).
 
-	{
+	// Nodes for the insertions into _sharedPages (of this view and of the forked view).
+	// They are allocated while the mutex is dropped; pages that were already inspected stay shared.
+	CowTree::magazine nodes{*kernelAlloc};
+
+	size_t pg = 0;
+	while(true) {
+		// Allocates the nodes that the previous pass lacked (if any) outside of the mutex.
+		nodes.refill();
+
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
 
 		// Create a new mapping in the forked space.
-		forked = allocate_rcu_shared<CopyOnWriteMemory>(*kernelAlloc, CtorToken{},
-				std::move(hierarchy), _space, _view, _viewOffset, _length);
-		forked->selfPtr = forked;
+		if(!forked) {
+			forked = allocate_rcu_shared<CopyOnWriteMemory>(*kernelAlloc, CtorToken{},
+					std::move(hierarchy), _space, _view, _viewOffset, _length);
+			forked->selfPtr = forked;
+		}
 
 		// Inspect all copied pages owned by the original mapping.
 		// To correctly handle locked pages, we share only non-locked pages
 		// between the original and the forked mapping.
-		for(size_t pg = 0; pg < _length; pg += kPageSize) {
+		for(; pg < _length; pg += kPageSize) {
 			auto it = _ownedPages.find(pg >> kPageShift);
 			smarter::shared_ptr<CowPage> page;
 			if(it)
@@ -4598,7 +4608,9 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 				if(auto sharedIt = _sharedPages.find(pg >> kPageShift); sharedIt) {
 					auto sharedPage = *sharedIt;
 					assert(sharedPage->state == CowState::hasCopy);
-					auto newIt = forked->_sharedPages.insert(pg >> kPageShift);
+					auto newIt = forked->_sharedPages.insert(nodes, pg >> kPageShift);
+					if(!newIt)
+						break;
 					*newIt = sharedPage;
 					++numSharedPages;
 				}
@@ -4609,15 +4621,23 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 				// The page is locked. We *need* to keep it in the old address space.
 				lockedCopies.push(frg::make_tuple(pg, page));
 			}else{
+				// Both insertions need to succeed once the page is removed from _ownedPages.
+				if(!_sharedPages.ensure_leaf(nodes, pg >> kPageShift)
+						|| !forked->_sharedPages.ensure_leaf(nodes, pg >> kPageShift))
+					break;
 				// Sharing the page shares its content (frame or swap page) with the child.
 				_ownedPages.erase(pg >> kPageShift);
-				auto sharedIt = _sharedPages.insert(pg >> kPageShift);
+				auto sharedIt = _sharedPages.insert(nodes, pg >> kPageShift);
+				assert(sharedIt);
 				*sharedIt = page;
-				auto newIt = forked->_sharedPages.insert(pg >> kPageShift);
+				auto newIt = forked->_sharedPages.insert(nodes, pg >> kPageShift);
+				assert(newIt);
 				*newIt = page;
 				++numSharedPages;
 			}
 		}
+		if(pg >= _length)
+			break;
 	}
 
 	// Charge the memory to the forked memory view.
