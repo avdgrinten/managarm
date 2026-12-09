@@ -1620,6 +1620,8 @@ private:
 			smarter::shared_ptr<CowPage> cowPage, smarter::shared_ptr<CowPage> sharedPage,
 			FetchFlags flags, async::cancellation_token ct);
 
+	using CowTree = frg::rcu_radixtree<smarter::shared_ptr<CowPage>, KernelAlloc, RcuPolicy>;
+
 	frg::ticket_spinlock _mutex;
 
 	smarter::shared_ptr<Hierarchy> _hierarchy;
@@ -1633,8 +1635,8 @@ private:
 	size_t _chargedPages{0};
 	// Swap space that backs private copies, null if the view is not swappable.
 	smarter::shared_ptr<SwapSpace> _space;
-	frg::rcu_radixtree<smarter::shared_ptr<CowPage>, KernelAlloc, RcuPolicy> _ownedPages;
-	frg::rcu_radixtree<smarter::shared_ptr<CowPage>, KernelAlloc, RcuPolicy> _sharedPages;
+	CowTree _ownedPages;
+	CowTree _sharedPages;
 	async::recurring_event _copyEvent;
 };
 

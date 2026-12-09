@@ -4661,23 +4661,35 @@ Error CopyOnWriteMemory::lockRange(uintptr_t offset, size_t size) {
 	auto pages = pagesCovering(offset, size);
 	assert(pages);
 
-	auto irqLock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&_mutex);
+	CowTree::magazine nodes{*kernelAlloc};
 
-	for(auto index = pages->first; index < pages->end; index++) {
-		auto it = _ownedPages.find(index);
-		if(it) {
-			auto page = *it;
-			_lockPage(page.get());
-		}else{
-			auto cowPage = smarter::allocate_shared<CowPage>(*kernelAlloc);
-			cowPage->lockCount = 1;
-			it = _ownedPages.insert(index);
-			*it = cowPage;
+	auto index = pages->first;
+	while(true) {
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_mutex);
+
+			for(; index < pages->end; index++) {
+				auto it = _ownedPages.find(index);
+				if(it) {
+					auto page = *it;
+					_lockPage(page.get());
+				}else{
+					it = _ownedPages.insert(nodes, index);
+					if(!it)
+						break;
+					auto cowPage = smarter::allocate_shared<CowPage>(*kernelAlloc);
+					cowPage->lockCount = 1;
+					*it = cowPage;
+				}
+			}
+			if(index >= pages->end)
+				return Error::success;
 		}
-	}
 
-	return Error::success;
+		// The loop above lacks nodes; allocate them without the mutex held and resume.
+		nodes.refill();
+	}
 }
 
 void CopyOnWriteMemory::unlockRange(uintptr_t offset, size_t size) {
@@ -4837,7 +4849,12 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 
 	auto misalign = offset & (kPageSize - 1);
 
+	CowTree::magazine nodes{*kernelAlloc};
+
 	while(true) {
+		// Allocates the nodes that the previous iteration lacked (if any) outside of the mutex.
+		nodes.refill();
+
 		smarter::shared_ptr<CowPage> cowPage;
 		smarter::shared_ptr<CowPage> sharedPage;
 		// Note: the passthrough cases here have to match peekRange() since
@@ -4869,9 +4886,11 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 					passthrough = true;
 				} else {
 					// Otherwise we need to copy from a shared page or from the root view.
+					cowIt = _ownedPages.insert(nodes, offset >> kPageShift);
+					if(!cowIt)
+						continue;
 					cowPage = smarter::allocate_shared<CowPage>(*kernelAlloc);
 					cowPage->state = CowState::inProgress;
-					cowIt = _ownedPages.insert(offset >> kPageShift);
 					*cowIt = cowPage;
 				}
 			}
