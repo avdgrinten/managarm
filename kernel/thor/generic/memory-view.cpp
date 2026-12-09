@@ -1317,28 +1317,45 @@ ImmediateMemory::~ImmediateMemory() {
 coroutine<frg::expected<Error>> ImmediateMemory::resize(size_t newSize) {
 	assert(currentIpl() == ipl::exceptionalWork);
 
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&_mutex);
+	// Frames are allocated outside of the mutex.
+	PageChain frames;
+	frg::scope_exit freeFrames{[&] {
+		while(!frames.empty())
+			physicalAllocator->free(frames.pop(), kPageSize);
+	}};
 
-		size_t currentNumPages = _physicalPages.size();
-		size_t newNumPages = (newSize + kPageSize - 1) >> kPageShift;
-		assert(newNumPages >= currentNumPages);
-		_physicalPages.resize(newNumPages, PhysicalAddr(-1));
-		for(size_t i = currentNumPages; i < newNumPages; ++i) {
+	while(true) {
+		size_t numMissing;
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_mutex);
+
+			size_t currentNumPages = _physicalPages.size();
+			size_t newNumPages = (newSize + kPageSize - 1) >> kPageShift;
+			assert(newNumPages >= currentNumPages);
+			if(frames.size() >= newNumPages - currentNumPages) {
+				_physicalPages.resize(newNumPages, PhysicalAddr(-1));
+				for(size_t i = currentNumPages; i < newNumPages; ++i) {
+					auto physical = frames.pop();
+
+					PageAccessor accessor{physical};
+					memset(accessor.get(), 0, kPageSize);
+
+					globalPfnDb().insert(physical, PfnDescriptor::otherPage());
+					_physicalPages[i] = physical;
+				}
+				co_return {};
+			}
+			numMissing = newNumPages - currentNumPages - frames.size();
+		}
+
+		for(size_t i = 0; i < numMissing; ++i) {
 			auto physical = physicalAllocator->allocate(kPageSize, 64);
 			if(physical == PhysicalAddr(-1))
 				co_return Error::noMemory;
-
-			PageAccessor accessor{physical};
-			memset(accessor.get(), 0, kPageSize);
-
-			globalPfnDb().insert(physical, PfnDescriptor::otherPage());
-			_physicalPages[i] = physical;
+			frames.push(physical);
 		}
 	}
-
-	co_return {};
 }
 
 Error ImmediateMemory::lockRange(uintptr_t, size_t) {
