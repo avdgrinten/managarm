@@ -301,7 +301,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		_device->_operational.store(regs::index, (uint16_t)RegisterIndex::offY);
 		_device->_operational.store(regs::data, fb->getBufferObject()->getAddress()
 				/ (fb->getPixelPitch() * 4));
-	}else{
+	}else if(_device->_enabled) {
+		// Only undo our own enable: before the first modeset, thor's boot screen owns the display.
 		_device->_operational.store(regs::index, (uint16_t)RegisterIndex::enable);
 		_device->_operational.store(regs::data, enable_bits::noMemClear | enable_bits::lfb);
 		_device->_enabled = false;
