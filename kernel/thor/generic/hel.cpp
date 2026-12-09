@@ -1007,6 +1007,12 @@ HelError helAlterMemoryIndirection(HelHandle indirectHandle, size_t slot,
 		return translateError(memoryOutcome.error());
 
 	if(slice) {
+		// The slot must not reach parts of the view outside of the slice.
+		size_t endOffset;
+		if(!(frg::safe_int{offset} + frg::safe_int{size}).into(endOffset))
+			return kHelErrIllegalArgs;
+		if(endOffset > slice->length())
+			return kHelErrBufferTooSmall;
 		memoryView = slice->getView();
 		offset += slice->offset();
 		cacheFlags = slice->getCachingFlags();

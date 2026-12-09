@@ -1764,7 +1764,8 @@ HEL_C_LINKAGE HelError helCreateIndirectMemory(size_t numSlots, HelHandle *handl
 //!    	Must be aligned to the system's page size.
 //! @param[in] size
 //!    	Size of the indirection in bytes.
-//!    	Must be aligned to the system's page size.
+//!    	Must be aligned to the system's page size and at most 4 GiB.
+//!    	@p offset + @p size must not exceed the size of @p memoryHandle.
 HEL_C_LINKAGE HelError helAlterMemoryIndirection(HelHandle indirectHandle, size_t slotIndex,
 		HelHandle memoryHandle, uintptr_t offset, size_t size);
 

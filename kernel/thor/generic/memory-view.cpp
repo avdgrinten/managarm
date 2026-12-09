@@ -3,6 +3,7 @@
 
 #include <async/scope.hpp>
 #include <frg/cmdline.hpp>
+#include <frg/safe_int.hpp>
 #include <frg/scope_exit.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/arch-generic/asid.hpp>
@@ -4189,6 +4190,17 @@ Error IndirectMemory::setIndirection(size_t slot, smarter::shared_ptr<MemoryView
 	// Nested indirections would allow cycles, and lookups recurse once per level.
 	if(!memory->canBeIndirectionTarget())
 		return Error::illegalArgs;
+	// Lookups translate page-aligned offsets and the mapping code relies on getting pages back.
+	if((offset & (kPageSize - 1)) || (size & (kPageSize - 1)))
+		return Error::illegalArgs;
+	// Slots are 4 GiB apart, so a larger slot would overlap the next one.
+	if(size > (size_t(1) << 32))
+		return Error::illegalArgs;
+	size_t endOffset;
+	if(!(frg::safe_int{offset} + frg::safe_int{size}).into(endOffset))
+		return Error::illegalArgs;
+	if(endOffset > memory->getLength())
+		return Error::bufferTooSmall;
 
 	auto irqLock = frg::guard(&irqMutex());
 	auto lock = frg::guard(&mutex_);

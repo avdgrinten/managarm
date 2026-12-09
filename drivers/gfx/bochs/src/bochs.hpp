@@ -121,5 +121,8 @@ private:
 	range_allocator _vramAllocator;
 	arch::io_space _operational;
 	bool _claimedDevice;
+	bool _enabled = false;
+	uint32_t _resX = 0;
+	uint32_t _resY = 0;
 };
 
