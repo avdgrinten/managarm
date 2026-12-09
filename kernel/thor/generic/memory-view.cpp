@@ -2674,8 +2674,12 @@ ManagedSpace::ManagedPage *ManagedSpace::findPage(uint64_t index) {
 	return *it;
 }
 
-ManagedSpace::ManagedPage *ManagedSpace::findOrInsertPage(uint64_t index) {
-	auto [it, wasInserted] = pages.find_or_insert(index, nullptr);
+ManagedSpace::ManagedPage *ManagedSpace::findOrInsertPage(PageTree::magazine &nodes,
+		uint64_t index) {
+	auto ins = pages.find_or_insert(nodes, index, nullptr);
+	if(!ins)
+		return nullptr;
+	auto [it, wasInserted] = *ins;
 	if(wasInserted) {
 		AccountAllocator alloc{hierarchy->controller()};
 		*it = frg::construct<ManagedPage>(alloc, this, index);
@@ -2700,25 +2704,37 @@ Error ManagedSpace::lockPages(uintptr_t offset, size_t size) {
 	if(!pages)
 		return pages.error();
 
-	auto irq_lock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&mutex);
+	PageTree::magazine pageNodes{AccountAllocator{hierarchy->controller()}};
 
-	for(auto index = pages->first; index < pages->end; index++) {
-		if(!isSwapSpace) {
-			lockPage(findOrInsertPage(index));
-			continue;
+	auto index = pages->first;
+	while(true) {
+		// Allocates the nodes that the previous pass lacked (if any) outside of the mutex.
+		pageNodes.refill();
+
+		auto irq_lock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&mutex);
+
+		for(; index < pages->end; index++) {
+			if(!isSwapSpace) {
+				auto pit = findOrInsertPage(pageNodes, index);
+				if(!pit)
+					break;
+				lockPage(pit);
+				continue;
+			}
+			// On swap spaces, the daemon may only access pages while it serves their transactions.
+			auto pit = findPage(index);
+			if(!pit || !isHandedToManager(pit)) {
+				// Unwind the locks we already took.
+				for(auto uindex = pages->first; uindex < index; uindex++)
+					_unlockSlot(findPage(uindex));
+				return Error::fault;
+			}
+			_lockSlot(pit);
 		}
-		// On swap spaces, the daemon may only access pages while it serves their transactions.
-		auto pit = findPage(index);
-		if(!pit || !isHandedToManager(pit)) {
-			// Unwind the locks we already took.
-			for(auto uindex = pages->first; uindex < index; uindex++)
-				_unlockSlot(findPage(uindex));
-			return Error::fault;
-		}
-		_lockSlot(pit);
+		if(index >= pages->end)
+			return Error::success;
 	}
-	return Error::success;
 }
 
 // Note: Neither offset nor size are necessarily multiples of the page size.
@@ -2919,7 +2935,12 @@ ManagedSpace::initializePage(ManagedPage *page, FetchFlags flags, PhysicalAddr &
 		for(size_t i = 1; i <= numReadaheadPages; ++i) {
 			if(!(index + i < numPages))
 				break;
-			auto pit = findOrInsertPage(index + i);
+			auto pit = findOrInsertPage(readaheadFrames->nodes, index + i);
+			if(!pit) {
+				// Once the page can be inserted, it needs a frame as well.
+				++readaheadFrames->missing;
+				continue;
+			}
 			if(pit->loadState == LoadState::missing
 					&& pit->transactionState == TxState::none) {
 				if(pit->physical == PhysicalAddr(-1)) {
@@ -3261,17 +3282,28 @@ BackingMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 					PhysicalKind::evictable);
 	}};
 
+	// Nodes to insert the page, allocated outside of the mutex.
+	ManagedSpace::PageTree::magazine pageNodes{AccountAllocator{_managed->hierarchy->controller()}};
+
 	while(true) {
+		// Allocates the nodes that the previous iteration lacked (if any) outside of the mutex.
+		pageNodes.refill();
+
 		{
 			auto irqLock = frg::guard(&irqMutex());
 			auto lock = frg::guard(&_managed->mutex);
 
 			// On swap spaces, the daemon may only access pages while it serves their transactions.
-			auto pit = _managed->isSwapSpace
-					? _managed->findPage(index)
-					: _managed->findOrInsertPage(index);
-			if(!pit || (_managed->isSwapSpace && !_managed->isHandedToManager(pit)))
-				co_return Error::fault;
+			ManagedSpace::ManagedPage *pit;
+			if(_managed->isSwapSpace) {
+				pit = _managed->findPage(index);
+				if(!pit || !_managed->isHandedToManager(pit))
+					co_return Error::fault;
+			}else{
+				pit = _managed->findOrInsertPage(pageNodes, index);
+				if(!pit)
+					continue;
+			}
 
 			if(pit->transactionState == ManagedSpace::TxState::performReclaim) {
 				pit->transactionState = ManagedSpace::TxState::avertReclaim;
@@ -3751,12 +3783,19 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		}
 	}};
 
+	// Nodes to insert pages, allocated outside of the mutex.
+	ManagedSpace::PageTree::magazine pageNodes{AccountAllocator{_managed->hierarchy->controller()}};
+
 	bool retriedReadahead = false;
 	while(true) {
+		// Allocates the nodes that the previous iteration lacked (if any) outside of the mutex.
+		pageNodes.refill();
+
 		ManageList pendingManagement;
 		frg::intrusive_shared_ptr<ManagedSpace::TransactionMonitor, Allocator> fetchMonitor;
 		ManagedSpace::ReadaheadFrames readaheadFrames{
-			.physicals{readaheadPhysicals.data(), numReadaheadPhysicals}
+			.physicals{readaheadPhysicals.data(), numReadaheadPhysicals},
+			.nodes{pageNodes}
 		};
 		{
 			auto irq_lock = frg::guard(&irqMutex());
@@ -3766,8 +3805,9 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 				co_return Error::fault;
 
 			// Try the fast-paths first.
-			auto pit = _managed->findOrInsertPage(index);
-			assert(pit);
+			auto pit = _managed->findOrInsertPage(pageNodes, index);
+			if(!pit)
+				continue;
 			if(_managed->touchPresentPage(pit))
 				co_return kPageSize - misalign;
 
