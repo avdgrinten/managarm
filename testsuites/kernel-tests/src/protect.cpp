@@ -48,6 +48,7 @@ async::result<void> testProtectProtNone() {
 	assert(p[0] == static_cast<std::byte>(43));
 
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
 }
 
 async::result<HelError> protectRange(void *pointer, size_t length, uint32_t flags) {
@@ -101,6 +102,7 @@ DEFINE_TEST(mapProtNone, ([] {
 	assert(helLog(kHelLogSeverityInfo, static_cast<char *>(window), kHelPageSize) == kHelErrFault);
 
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
 }))
 
 DEFINE_TEST(protectProtNone, ([] {

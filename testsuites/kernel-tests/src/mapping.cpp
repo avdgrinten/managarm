@@ -112,6 +112,7 @@ DEFINE_TEST(unmapPartialPfs, ([] {
 	// Clean up.
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p, kHelPageSize));
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p + (2 * kHelPageSize), kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
 }))
 
 DEFINE_TEST(unmapPartialPreserve, ([] {
@@ -135,6 +136,7 @@ DEFINE_TEST(unmapPartialPreserve, ([] {
 	// Clean up.
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p, kHelPageSize));
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, p + (2 * kHelPageSize), kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
 }))
 
 DEFINE_TEST(pointerPhysicalZeroMemory, ([] {
