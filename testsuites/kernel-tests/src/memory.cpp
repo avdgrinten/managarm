@@ -183,3 +183,40 @@ DEFINE_TEST(indirectionRejectsIndirectTargets, ([] {
 	helix::UniqueDescriptor plainCow{plainCowHandle};
 	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, plainCow.getHandle(), 0, kHelPageSize));
 }))
+
+DEFINE_TEST(indirectionRejectsBadRanges, ([] {
+	HelHandle indirectHandle;
+	HEL_CHECK(helCreateIndirectMemory(1, &indirectHandle));
+	helix::UniqueDescriptor indirect{indirectHandle};
+
+	HelHandle memoryHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 4 * kHelPageSize, 0, nullptr, &memoryHandle));
+	helix::UniqueDescriptor memory{memoryHandle};
+
+	auto err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0xFF, kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(), 0, kHelPageSize + 1);
+	assert(err == kHelErrIllegalArgs);
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
+			-kHelPageSize, 2 * kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
+			0, (size_t(1) << 32) + kHelPageSize);
+	assert(err == kHelErrIllegalArgs);
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
+			kHelPageSize, 4 * kHelPageSize);
+	assert(err == kHelErrBufferTooSmall);
+	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, memory.getHandle(),
+			kHelPageSize, 3 * kHelPageSize));
+
+	// A slice must not give the slot access to the view beyond the slice.
+	HelHandle sliceHandle;
+	HEL_CHECK(helCreateSliceView(memory.getHandle(), kHelPageSize, kHelPageSize, 0, &sliceHandle));
+	helix::UniqueDescriptor slice{sliceHandle};
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, 2 * kHelPageSize);
+	assert(err == kHelErrBufferTooSmall);
+	err = helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(),
+			-2 * kHelPageSize, kHelPageSize);
+	assert(err == kHelErrBufferTooSmall);
+	HEL_CHECK(helAlterMemoryIndirection(indirect.getHandle(), 0, slice.getHandle(), 0, kHelPageSize));
+}))
