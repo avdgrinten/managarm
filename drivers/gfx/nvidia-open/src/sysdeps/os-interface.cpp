@@ -213,9 +213,11 @@ void *NV_API_CALL os_map_kernel_space(NvU64 start, NvU64 size_bytes, NvU32 mode)
 	auto mappingOffset = alignedOffset;
 
 	HelHandle handle = memory.getHandle();
+	helix::UniqueDescriptor slice;
 	if (mode == NV_MEMORY_DEFAULT || mode == NV_MEMORY_WRITECOMBINED) {
 		HEL_CHECK(helCreateSliceView(memory.getHandle(), alignedOffset, alignedSize,
 			kHelSliceCacheWriteCombine, &handle));
+		slice = helix::UniqueDescriptor{handle};
 		mappingOffset = 0;
 	}
 
@@ -675,7 +677,8 @@ NV_STATUS NV_API_CALL nv_alloc_pages(
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), page_count << kHelPageShift, flags, nullptr, &handle));
 
 	if (cache_type == NV_MEMORY_DEFAULT || cache_type == NV_MEMORY_WRITECOMBINED) {
-		HEL_CHECK(helCreateSliceView(handle, 0, page_count << kHelPageShift,
+		helix::UniqueDescriptor memory{handle};
+		HEL_CHECK(helCreateSliceView(memory.getHandle(), 0, page_count << kHelPageShift,
 			kHelSliceCacheWriteCombine, &handle));
 	}
 
