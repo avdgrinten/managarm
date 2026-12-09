@@ -253,12 +253,10 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	auto primary_plane_state = state->plane(_device->_primaryPlane->id());
 	auto crtc_state = state->crtc(_device->_theCrtc->id());
 
-	drm_mode_modeinfo last_mode;
-	memset(&last_mode, 0, sizeof(drm_mode_modeinfo));
-	if(_device->_theCrtc->drmState()->mode)
-		memcpy(&last_mode, _device->_theCrtc->drmState()->mode->data(), sizeof(drm_mode_modeinfo));
-
-	auto switch_mode = last_mode.hdisplay != primary_plane_state->src_w || last_mode.vdisplay != primary_plane_state->src_h;
+	// commit() already installed the new state, so compare against what the device is programmed to.
+	auto switch_mode = !_device->_enabled
+			|| _device->_resX != primary_plane_state->src_w
+			|| _device->_resY != primary_plane_state->src_h;
 
 	if(crtc_state->mode != nullptr) {
 		if(!_device->_claimedDevice) {
@@ -282,6 +280,9 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 			_device->_operational.store(regs::data, enable_bits::enable
 					| enable_bits::noMemClear | enable_bits::lfb);
 
+			_device->_enabled = true;
+			_device->_resX = primary_plane_state->src_w;
+			_device->_resY = primary_plane_state->src_h;
 		}
 
 		auto fb = static_pointer_cast<GfxDevice::FrameBuffer>(primary_plane_state->fb);
@@ -303,6 +304,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	}else{
 		_device->_operational.store(regs::index, (uint16_t)RegisterIndex::enable);
 		_device->_operational.store(regs::data, enable_bits::noMemClear | enable_bits::lfb);
+		_device->_enabled = false;
 	}
 
 	complete();
