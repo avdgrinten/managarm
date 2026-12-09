@@ -966,10 +966,17 @@ struct ManagedSpace : CacheBundle {
 	void decrementUses(CachePage *page) override;
 	void markDirty(CachePage *page) override;
 
+	enum class ClaimOutcome {
+		claimed,
+		// The page stays on _dirtyList until a slot becomes available.
+		noSlot,
+		// The magazine lacks the nodes to index the page; the caller refills it outside of mutex and retries.
+		noNodes
+	};
+
 	// Called under mutex before a dirty page transitions to writeback.
 	// Ensures that the page holds a slot of the backing store.
-	// Returning false leaves the page on _dirtyList until a slot becomes available.
-	virtual bool claimSlot(ManagedPage *page);
+	virtual ClaimOutcome claimSlot(PageTree::magazine &nodes, ManagedPage *page);
 
 	// Releases the page's slot (if it holds one) since its disk copy became stale.
 	// Unblocks the drain coroutine if a slot was released; the caller raises _dirtyEvent.
@@ -1272,7 +1279,7 @@ struct SwapSpace final : ManagedSpace, RcuProtected {
 	SwapSpace(smarter::borrowed_ptr<Hierarchy> hierarchy);
 	~SwapSpace();
 
-	bool claimSlot(ManagedPage *page) override;
+	ClaimOutcome claimSlot(PageTree::magazine &nodes, ManagedPage *page) override;
 	void _releaseSlot(ManagedPage *page) override;
 	void _pageDiscarded(ManagedPage *page, bool &raiseDirty) override;
 

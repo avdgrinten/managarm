@@ -2039,6 +2039,8 @@ coroutine<void> ManagedSpace::_runReclaimLoop() {
 }
 
 coroutine<void> ManagedSpace::_runDrainLoop() {
+	// Whether the previous pass lacked nodes for claimSlot().
+	bool lacksNodes = false;
 	while(true) {
 		co_await _dirtyEvent.async_wait_if([this] () -> bool {
 			auto irqLock = frg::guard(&irqMutex());
@@ -2084,6 +2086,13 @@ coroutine<void> ManagedSpace::_runDrainLoop() {
 			);
 		}
 
+		// Nodes for claimSlot(), allocated outside of the mutex.
+		// They do not outlive the pass, so they are freed before dispose() continues.
+		PageTree::magazine pageNodes{AccountAllocator{hierarchy->controller()}};
+		if(lacksNodes)
+			pageNodes.reserve(1, 1);
+		lacksNodes = false;
+
 		ManageList mgmtPending;
 		{
 			auto irqLock = frg::guard(&irqMutex());
@@ -2101,8 +2110,15 @@ coroutine<void> ManagedSpace::_runDrainLoop() {
 				auto *page = frg::container_of(cp, &ManagedPage::cachePage);
 				assert(page->transactionState == TxState::dirty);
 				assert(!page->discarded || page->discardMode == DiscardMode::keepDirty);
+				auto outcome = claimSlot(pageNodes, page);
+				if(outcome == ClaimOutcome::noNodes) {
+					// The next pass continues once the nodes are allocated; it must not be delayed.
+					lacksNodes = true;
+					_writebackExpedited = true;
+					break;
+				}
 				// Dirty pages hold no slot, so once a claim fails, all further claims fail too.
-				if(!claimSlot(page))
+				if(outcome == ClaimOutcome::noSlot)
 					break;
 				_dequeueDirty(page);
 				page->transactionState = TxState::wantWriteback;
@@ -2110,7 +2126,7 @@ coroutine<void> ManagedSpace::_runDrainLoop() {
 				anyPromoted = true;
 			}
 
-			if(!anyPromoted && !_dirtyList.empty())
+			if(!anyPromoted && !lacksNodes && !_dirtyList.empty())
 				_drainBlocked = true;
 			if(anyPromoted)
 				_progressManagement(mgmtPending);
@@ -2195,9 +2211,9 @@ coroutine<void> ManagedSpace::_runInvalidationLoop() {
 	_runningLoops.done();
 }
 
-bool ManagedSpace::claimSlot(ManagedPage *) {
+ManagedSpace::ClaimOutcome ManagedSpace::claimSlot(PageTree::magazine &, ManagedPage *) {
 	// File caches write back to their backing store, so pages always hold their slot.
-	return true;
+	return ClaimOutcome::claimed;
 }
 
 void ManagedSpace::_releaseSlot(ManagedPage *) {}
@@ -2468,15 +2484,18 @@ SwapSpace::Region::Region(unsigned int regionIndex, size_t numSlots, AccountAllo
 	}
 }
 
-bool SwapSpace::claimSlot(ManagedPage *page) {
+ManagedSpace::ClaimOutcome SwapSpace::claimSlot(PageTree::magazine &nodes, ManagedPage *page) {
 	if(page->hasSlot())
-		return true;
+		return ClaimOutcome::claimed;
 	auto offset = _allocateOffset();
 	if(!offset)
-		return false;
+		return ClaimOutcome::noSlot;
+	if(!pages.insert(nodes, *offset, page)) {
+		_freeOffset(*offset);
+		return ClaimOutcome::noNodes;
+	}
 	page->cachePage.identity = *offset;
-	pages.insert(*offset, page);
-	return true;
+	return ClaimOutcome::claimed;
 }
 
 void SwapSpace::_releaseSlot(ManagedPage *page) {
