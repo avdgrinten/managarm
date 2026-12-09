@@ -1730,6 +1730,10 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		memset(accessor.get(), 0, kPageSize);
 	}
 
+	// Nodes for the insertion below, allocated outside of the mutex.
+	ChunkTree::magazine nodes{AccountAllocator{_hierarchy->controller()}};
+	nodes.reserve(1, 1);
+
 	{
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
@@ -1738,7 +1742,8 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		if(!_physicalChunks.find(index)) {
 			for(size_t pg_progress = 0; pg_progress < _chunkSize; pg_progress += kPageSize)
 				globalPfnDb().insert(physical + pg_progress, PfnDescriptor::otherPage());
-			_physicalChunks.insert(index, physical);
+			auto entry = _physicalChunks.insert(nodes, index, physical);
+			assert(entry);
 			physical = PhysicalAddr(-1);
 		}
 	}
