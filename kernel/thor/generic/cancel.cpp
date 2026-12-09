@@ -5,58 +5,27 @@ namespace thor {
 
 CancelRegistry::CancelRegistry() { }
 
-CancelGuard CancelRegistry::registerTag(uint64_t cancellationTag) {
-	if (!cancellationTag)
-		return {};
+void CancelRegistry::registerNode(CancelNode *node) {
+	assert(node->tag);
 
-	// TODO: It may be possible to do this without allocations,
-	//       e.g., by embedding the Node into a coroutine frame.
-	//       One possibility would be using a specialized coroutine promise type
-	//       that embeds the Node.
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&mutex_);
 
-	auto node = frg::construct<CancelNode>(*kernelAlloc);
-	node->tag = cancellationTag;
-	node->refcount.store(1, std::memory_order_relaxed);
-
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		tree_.insert(node);
-	}
-
-	return CancelGuard{node};
+	tree_.insert(node);
 }
 
-void CancelRegistry::unregisterTag(CancelGuard guard) {
-	auto node = guard.node_;
-	if (!node)
+void CancelRegistry::unregisterNode(CancelNode *node) {
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&mutex_);
+
+	tree_.remove(node);
+}
+
+void CancelRegistry::cancel(uint64_t cancellationTag) {
+	if (!cancellationTag)
 		return;
-	guard.node_ = nullptr;
 
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&mutex_);
-
-		tree_.remove(node);
-	}
-
-	if (node->refcount.fetch_sub(1, std::memory_order_acq_rel) == 1)
-		frg::destruct(*kernelAlloc, node);
-}
-
-unsigned int CancelRegistry::cancel(uint64_t cancellationTag) {
-	if (!cancellationTag)
-		return 0;
-
-	frg::intrusive_list<
-		CancelNode,
-		frg::locate_member<
-			CancelNode,
-			frg::default_list_hook<CancelNode>,
-			&CancelNode::listHook
-		>
-	> pending;
+	async::deferred_cancellation deferred;
 	{
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&mutex_);
@@ -77,26 +46,16 @@ unsigned int CancelRegistry::cancel(uint64_t cancellationTag) {
 		}
 
 		for (auto it = leftmost; it && it->tag == cancellationTag; it = CancelNodeTree::successor(it)) {
-			// Make sure to not enqueue the same Node multiple times.
 			if (it->cancelled)
 				continue;
 			it->cancelled = true;
-			it->refcount.fetch_add(1, std::memory_order_relaxed);
-			pending.push_back(it);
+			it->event.cancel_deferred(deferred);
 		}
 	}
 
-	unsigned int count = 0;
-	while (!pending.empty()) {
-		auto node = pending.pop_front();
-		node->event.cancel();
-
-		if (node->refcount.fetch_sub(1, std::memory_order_acq_rel) == 1)
-			frg::destruct(*kernelAlloc, node);
-		++count;
-	}
-
-	return count;
+	// Callbacks may resume coroutines that destroy their nodes, so we must not hold mutex_.
+	// Nodes outlive their pending callbacks by the contract on get_cancellation_token.
+	deferred.invoke();
 }
 
 } // namespace thor

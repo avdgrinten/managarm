@@ -1,6 +1,7 @@
 #pragma once
 
 #include <async/basic.hpp>
+#include <thor-internal/cancel.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/work-queue.hpp>
 #include <type_traits>
@@ -467,30 +468,31 @@ struct detached_coroutine_promise {
 		// Do nothing.
 	}
 
+	struct InitialAwaiter : thor::Worklet {
+		bool await_ready() { return false; }
+
+		template<typename Promise>
+		void await_suspend(std::coroutine_handle<Promise> h) {
+			h_ = h;
+			auto wq = h.promise().wq_;
+			if (wq->immediatelyDispatchable())
+				return h_.resume();
+			Worklet::setup([] (thor::Worklet *base) {
+				auto self = static_cast<InitialAwaiter *>(base);
+				auto h = self->h_;
+				h.resume();
+			});
+			h.promise().wq_->post(this);
+		}
+
+		void await_resume() { }
+
+	private:
+		std::coroutine_handle<> h_;
+	};
+
 	auto initial_suspend() {
-		struct Awaiter : thor::Worklet {
-			bool await_ready() { return false; }
-
-			void await_suspend(std::coroutine_handle<detached_coroutine_promise> h) {
-				h_ = h;
-				auto wq = h.promise().wq_;
-				if (wq->immediatelyDispatchable())
-					return h_.resume();
-				Worklet::setup([] (thor::Worklet *base) {
-					auto self = static_cast<Awaiter *>(base);
-					auto h = self->h_;
-					h.resume();
-				});
-				h.promise().wq_->post(this);
-			}
-
-			void await_resume() { }
-
-		private:
-			std::coroutine_handle<detached_coroutine_promise> h_;
-		};
-
-		return Awaiter{};
+		return InitialAwaiter{};
 	}
 
 	auto final_suspend() noexcept {
@@ -514,19 +516,91 @@ struct last_type {
 template<typename... Ts>
 using last_type_t = typename last_type<Ts...>::type;
 
+// Maps the marker type (i.e., the last argument) of detached coroutines to their promise type.
+template<typename Marker>
+struct detached_promise_for { };
+
+template<>
+struct detached_promise_for<enable_detached_coroutine> {
+	using type = detached_coroutine_promise;
+};
+
 namespace std {
 	template<typename... Args>
-	requires (std::is_same_v<last_type_t<Args...>, enable_detached_coroutine>)
+	requires requires { typename detached_promise_for<last_type_t<Args...>>::type; }
 	struct coroutine_traits<void, Args...> {
-		using promise_type = detached_coroutine_promise;
+		using promise_type = typename detached_promise_for<last_type_t<Args...>>::type;
 	};
 
 	template<typename X, typename... Args>
-	requires (std::is_same_v<last_type_t<Args...>, enable_detached_coroutine>)
+	requires requires { typename detached_promise_for<last_type_t<Args...>>::type; }
 	struct coroutine_traits<void, X, Args...> {
-		using promise_type = detached_coroutine_promise;
+		using promise_type = typename detached_promise_for<last_type_t<Args...>>::type;
 	};
 }
+
+namespace thor {
+
+// co_await inside an enable_cancellable_coroutine to obtain its cancellation token.
+// The token must not outlive the coroutine, and operations awaiting it must not complete before
+// their cancellation handler ran (e.g., by using cancellation_observer or cancellation_resolver):
+// this keeps node_ alive for CancelRegistry::cancel()'s deferred invoke().
+struct get_cancellation_token { };
+
+// Marks void functions as detached coroutines that embed a CancelNode (must be the last argument).
+// The tag is registered on frame creation so that cancel() sees all processed SQ elements.
+struct enable_cancellable_coroutine {
+	smarter::shared_ptr<WorkQueue> wq;
+	smarter::shared_ptr<CancelRegistry> registry;
+	uint64_t cancellationTag{0};
+};
+
+struct cancellable_coroutine_promise : detached_coroutine_promise {
+	// Raw pointers are safe since the promise is destroyed before the parameter copies.
+	template<typename... Args>
+	cancellable_coroutine_promise(Args &... args)
+	: detached_coroutine_promise{args...},
+			registry_{args...[sizeof...(Args) - 1].registry.get()} {
+		node_.tag = args...[sizeof...(Args) - 1].cancellationTag;
+		if(node_.tag) {
+			registry_->registerNode(&node_);
+			registered_ = true;
+		}
+	}
+
+	~cancellable_coroutine_promise() {
+		if(registered_)
+			registry_->unregisterNode(&node_);
+	}
+
+	using detached_coroutine_promise::await_transform;
+
+	auto await_transform(get_cancellation_token) {
+		struct Awaiter {
+			bool await_ready() { return true; }
+			void await_suspend(std::coroutine_handle<void>) { }
+			async::cancellation_token await_resume() { return token; }
+
+			async::cancellation_token token;
+		};
+
+		if(registered_)
+			return Awaiter{async::cancellation_token{node_.event}};
+		return Awaiter{};
+	}
+
+private:
+	CancelRegistry *registry_;
+	CancelNode node_;
+	bool registered_{false};
+};
+
+} // namespace thor
+
+template<>
+struct detached_promise_for<thor::enable_cancellable_coroutine> {
+	using type = thor::cancellable_coroutine_promise;
+};
 
 namespace thor {
 
