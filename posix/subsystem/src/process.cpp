@@ -1749,7 +1749,6 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 		kHelRightInvoke,
 	    &process->_clientPosixLane
 	));
-	client_lane.release();
 
 	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
 			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
@@ -1846,7 +1845,6 @@ Process::fork(std::shared_ptr<Process> original) {
 		kHelRightInvoke,
 	    &process->_clientPosixLane
 	));
-	client_lane.release();
 
 	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
 			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
@@ -1978,7 +1976,6 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 		kHelRightInvoke,
 	    &process->_clientPosixLane
 	));
-	client_lane.release();
 
 	process->_clientThreadPage = static_cast<posix::ThreadPage *>(
 			co_await process->_vmContext->mapServerArea(process->_threadPageMemory,
@@ -2066,7 +2063,6 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 		kHelRightInvoke,
 	    &exec_posix_lane
 	));
-	client_lane.release();
 
 	posix::ThreadPage *exec_thread_page;
 	void *exec_clk_tracker_page;
