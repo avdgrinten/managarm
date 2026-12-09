@@ -431,8 +431,10 @@ async::result<void> GfxDevice::BufferObject::wait() {
 }
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
-	auto region = static_cast<arch::dma_memory_region *>(dmaObject_.get_dma_ptr().region());
-	return region->getMemory();
+	auto ptr = dmaObject_.get_dma_ptr();
+	auto region = static_cast<arch::dma_memory_region *>(ptr.region());
+	auto [memory, regionOffset] = region->getMemory();
+	return {memory, regionOffset + ptr.offset()};
 }
 
 async::detached GfxDevice::BufferObject::_initHw() {
