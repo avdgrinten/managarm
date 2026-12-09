@@ -775,10 +775,12 @@ public:
 private:
 	frg::ticket_spinlock _mutex;
 
+	using ChunkTree = frg::rcu_radixtree<PhysicalAddr, AccountAllocator, RcuPolicy>;
+
 	// Kept alive by the HierarchyAllocator that allocated this AllocatedMemory.
 	smarter::borrowed_ptr<Hierarchy> _hierarchy;
 	// Maps chunk indices to the physical addresses of chunks that are already allocated.
-	frg::rcu_radixtree<PhysicalAddr, AccountAllocator, RcuPolicy> _physicalChunks;
+	ChunkTree _physicalChunks;
 	size_t _length;
 	int _addressBits;
 	size_t _chunkSize, _chunkAlign;
