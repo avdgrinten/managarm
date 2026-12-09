@@ -951,6 +951,7 @@ struct ManagedSpace : CacheBundle {
 	};
 
 	using PageTree = frg::rcu_radixtree<ManagedPage *, AccountAllocator, RcuPolicy>;
+	using SlotStateTree = frg::rcu_radixtree<SlotState, AccountAllocator, RcuPolicy>;
 
 	static std::expected<smarter::shared_ptr<ManagedSpace>, Error> create(
 			smarter::shared_ptr<Hierarchy> hierarchy, size_t length, bool readahead);
@@ -1066,8 +1067,10 @@ struct ManagedSpace : CacheBundle {
 
 	// Lock the page's slot for the swap daemon (instead of lockPage()/unlockPage()).
 	// The page must be handed to the manager (see isHandedToManager()) when it is locked.
+	// _lockSlot() returns false (without locking) if the magazine lacks the nodes for the slot's state;
+	// callers refill it outside of mutex and retry.
 	// Must be called under mutex.
-	void _lockSlot(ManagedPage *page);
+	bool _lockSlot(SlotStateTree::magazine &nodes, ManagedPage *page);
 	void _unlockSlot(ManagedPage *page);
 	// Must be called outside of locks.
 	void _unlockSlotAndRaise(ManagedPage *page, bool dirty);
@@ -1215,7 +1218,7 @@ struct ManagedSpace : CacheBundle {
 
 	// See SlotState. Only used on swap spaces.
 	// Protected by mutex.
-	frg::rcu_radixtree<SlotState, AccountAllocator, RcuPolicy> _slotStates;
+	SlotStateTree _slotStates;
 
 	ManageList _managementQueue;
 
