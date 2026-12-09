@@ -63,6 +63,7 @@ chargeAndAllocate(Hierarchy *hierarchy, PhysicalKind kind, FetchFlags flags,
 		hierarchy->unchargeMemory(kPageSize);
 		co_return std::unexpected{physical.error()};
 	}
+	globalPfnDb().prepare(*physical, kPageSize);
 	co_return *physical;
 }
 
@@ -77,6 +78,7 @@ tryChargeAndAllocate(Hierarchy *hierarchy, size_t size, PhysicalKind kind, int a
 		hierarchy->unchargeMemory(size);
 		return std::unexpected{physical.error()};
 	}
+	globalPfnDb().prepare(*physical, size);
 	return *physical;
 }
 
@@ -1196,6 +1198,7 @@ public:
 		PageAccessor accessor{_zeroPage};
 		memset(accessor.get(), 0, kPageSize);
 
+		globalPfnDb().prepare(_zeroPage, kPageSize);
 		globalPfnDb().insert(_zeroPage, PfnDescriptor::otherPage());
 	}
 	ZeroMemory(const ZeroMemory &) = delete;
@@ -1296,6 +1299,7 @@ ImmediateMemory::create(size_t length) {
 		PageAccessor accessor{physical};
 		memset(accessor.get(), 0, kPageSize);
 
+		globalPfnDb().prepare(physical, kPageSize);
 		globalPfnDb().insert(physical, PfnDescriptor::otherPage());
 		ptr->_physicalPages[i] = physical;
 	}
@@ -1353,6 +1357,7 @@ coroutine<frg::expected<Error>> ImmediateMemory::resize(size_t newSize) {
 			auto physical = physicalAllocator->allocate(kPageSize, 64);
 			if(physical == PhysicalAddr(-1))
 				co_return Error::noMemory;
+			globalPfnDb().prepare(physical, kPageSize);
 			frames.push(physical);
 		}
 	}
@@ -1490,6 +1495,7 @@ HardwareMemory::HardwareMemory(CtorToken, PhysicalAddr base, size_t length, Cach
 	assert(!(base % kPageSize));
 	assert(!(length % kPageSize));
 
+	globalPfnDb().prepare(_base, _length);
 	for(PhysicalAddr pa = _base; pa < _base + _length; pa += kPageSize)
 		globalPfnDb().insertOrExchange(pa, [](frg::optional<PfnDescriptor> descriptor) {
 			if(!descriptor)
@@ -4921,8 +4927,11 @@ CopyOnWriteMemory::_allocateCopy(FetchFlags flags, async::cancellation_token ct)
 		co_return co_await chargeAndAllocate(_space->hierarchy.get(), PhysicalKind::evictable,
 				flags, ct);
 	// Non-swappable CopyOnWriteMemory only needs the charge in tryChargePages_().
-	co_return co_await physicalAllocator->allocateAwaitable(
+	auto physical = co_await physicalAllocator->allocateAwaitable(
 			userAllocationPolicy(_hierarchy.get(), flags), PhysicalKind::pinned, ct);
+	if(physical)
+		globalPfnDb().prepare(*physical, kPageSize);
+	co_return physical;
 }
 
 void CopyOnWriteMemory::_freeCopy(PhysicalAddr physical) {
