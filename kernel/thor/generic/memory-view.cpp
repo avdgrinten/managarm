@@ -2671,8 +2671,12 @@ ManagedSpace::ManagedPage *ManagedSpace::findPage(uint64_t index) {
 	return *it;
 }
 
-ManagedSpace::ManagedPage *ManagedSpace::findOrInsertPage(uint64_t index) {
-	auto [it, wasInserted] = pages.find_or_insert(index, nullptr);
+ManagedSpace::ManagedPage *ManagedSpace::findOrInsertPage(PageTree::magazine &nodes,
+		uint64_t index) {
+	auto ins = pages.find_or_insert(nodes, index, nullptr);
+	if(!ins)
+		return nullptr;
+	auto [it, wasInserted] = *ins;
 	if(wasInserted) {
 		AccountAllocator alloc{hierarchy->controller()};
 		*it = frg::construct<ManagedPage>(alloc, this, index);
@@ -2697,25 +2701,39 @@ Error ManagedSpace::lockPages(uintptr_t offset, size_t size) {
 	if(!pages)
 		return pages.error();
 
-	auto irq_lock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&mutex);
+	PageTree::magazine pageNodes{AccountAllocator{hierarchy->controller()}};
 
-	for(auto index = pages->first; index < pages->end; index++) {
-		if(!isSwapSpace) {
-			lockPage(findOrInsertPage(index));
-			continue;
+	auto index = pages->first;
+	while(true) {
+		{
+			auto irq_lock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&mutex);
+
+			for(; index < pages->end; index++) {
+				if(!isSwapSpace) {
+					auto pit = findOrInsertPage(pageNodes, index);
+					if(!pit)
+						break;
+					lockPage(pit);
+					continue;
+				}
+				// On swap spaces, the daemon may only access pages while it serves their transactions.
+				auto pit = findPage(index);
+				if(!pit || !isHandedToManager(pit)) {
+					// Unwind the locks we already took.
+					for(auto uindex = pages->first; uindex < index; uindex++)
+						_unlockSlot(findPage(uindex));
+					return Error::fault;
+				}
+				_lockSlot(pit);
+			}
+			if(index >= pages->end)
+				return Error::success;
 		}
-		// On swap spaces, the daemon may only access pages while it serves their transactions.
-		auto pit = findPage(index);
-		if(!pit || !isHandedToManager(pit)) {
-			// Unwind the locks we already took.
-			for(auto uindex = pages->first; uindex < index; uindex++)
-				_unlockSlot(findPage(uindex));
-			return Error::fault;
-		}
-		_lockSlot(pit);
+
+		// The loop above lacks nodes; allocate them without the mutex held and resume.
+		pageNodes.refill();
 	}
-	return Error::success;
 }
 
 // Note: Neither offset nor size are necessarily multiples of the page size.
@@ -2916,7 +2934,12 @@ ManagedSpace::initializePage(ManagedPage *page, FetchFlags flags, PhysicalAddr &
 		for(size_t i = 1; i <= numReadaheadPages; ++i) {
 			if(!(index + i < numPages))
 				break;
-			auto pit = findOrInsertPage(index + i);
+			auto pit = findOrInsertPage(readaheadFrames->nodes, index + i);
+			if(!pit) {
+				// Once the page can be inserted, it needs a frame as well.
+				++readaheadFrames->missing;
+				continue;
+			}
 			if(pit->loadState == LoadState::missing
 					&& pit->transactionState == TxState::none) {
 				if(pit->physical == PhysicalAddr(-1)) {
@@ -3258,35 +3281,48 @@ BackingMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 					PhysicalKind::evictable);
 	}};
 
+	// Nodes to insert the page, allocated outside of the mutex.
+	ManagedSpace::PageTree::magazine pageNodes{AccountAllocator{_managed->hierarchy->controller()}};
+
 	while(true) {
 		{
 			auto irqLock = frg::guard(&irqMutex());
 			auto lock = frg::guard(&_managed->mutex);
 
 			// On swap spaces, the daemon may only access pages while it serves their transactions.
-			auto pit = _managed->isSwapSpace
-					? _managed->findPage(index)
-					: _managed->findOrInsertPage(index);
-			if(!pit || (_managed->isSwapSpace && !_managed->isHandedToManager(pit)))
-				co_return Error::fault;
-
-			if(pit->transactionState == ManagedSpace::TxState::performReclaim) {
-				pit->transactionState = ManagedSpace::TxState::avertReclaim;
-			} else if(pit->transactionState == ManagedSpace::TxState::performDiscard) {
-				pit->transactionState = ManagedSpace::TxState::avertDiscard;
+			ManagedSpace::ManagedPage *pit;
+			if(_managed->isSwapSpace) {
+				pit = _managed->findPage(index);
+				if(!pit || !_managed->isHandedToManager(pit))
+					co_return Error::fault;
+			}else{
+				pit = _managed->findOrInsertPage(pageNodes, index);
 			}
 
-			if(pit->physical != PhysicalAddr(-1))
-				co_return kPageSize - misalign;
-			// The daemon only reaches pages in transactions, which always have a frame.
-			assert(!_managed->isSwapSpace);
+			// Without pit, the insertion lacks nodes; a page that is inserted lacks a frame as well.
+			if(pit) {
+				if(pit->transactionState == ManagedSpace::TxState::performReclaim) {
+					pit->transactionState = ManagedSpace::TxState::avertReclaim;
+				} else if(pit->transactionState == ManagedSpace::TxState::performDiscard) {
+					pit->transactionState = ManagedSpace::TxState::avertDiscard;
+				}
 
-			if(freshPhysical != PhysicalAddr(-1)) {
-				_managed->attachFrame(pit, freshPhysical);
-				freshPhysical = PhysicalAddr(-1);
-				co_return kPageSize - misalign;
+				if(pit->physical != PhysicalAddr(-1))
+					co_return kPageSize - misalign;
+				// The daemon only reaches pages in transactions, which always have a frame.
+				assert(!_managed->isSwapSpace);
+
+				if(freshPhysical != PhysicalAddr(-1)) {
+					_managed->attachFrame(pit, freshPhysical);
+					freshPhysical = PhysicalAddr(-1);
+					co_return kPageSize - misalign;
+				}
 			}
 		}
+
+		pageNodes.refill();
+		if(freshPhysical != PhysicalAddr(-1))
+			continue;
 
 		// Faulting threads attach frames before they request initialization (see initializePage()),
 		// so this is only reached if the manager touches pages outside of initialization.
@@ -3748,12 +3784,16 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		}
 	}};
 
+	// Nodes to insert pages, allocated outside of the mutex.
+	ManagedSpace::PageTree::magazine pageNodes{AccountAllocator{_managed->hierarchy->controller()}};
+
 	bool retriedReadahead = false;
 	while(true) {
 		ManageList pendingManagement;
 		frg::intrusive_shared_ptr<ManagedSpace::TransactionMonitor, Allocator> fetchMonitor;
 		ManagedSpace::ReadaheadFrames readaheadFrames{
-			.physicals{readaheadPhysicals.data(), numReadaheadPhysicals}
+			.physicals{readaheadPhysicals.data(), numReadaheadPhysicals},
+			.nodes{pageNodes}
 		};
 		{
 			auto irq_lock = frg::guard(&irqMutex());
@@ -3762,18 +3802,20 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			if(index >= _managed->numPages)
 				co_return Error::fault;
 
-			// Try the fast-paths first.
-			auto pit = _managed->findOrInsertPage(index);
-			assert(pit);
-			if(_managed->touchPresentPage(pit))
-				co_return kPageSize - misalign;
+			// Without pit, the insertion lacks nodes; a page that is inserted lacks a frame as well.
+			auto pit = _managed->findOrInsertPage(pageNodes, index);
+			if(pit) {
+				// Try the fast-paths first.
+				if(_managed->touchPresentPage(pit))
+					co_return kPageSize - misalign;
 
-			// We have to take the slow-path, i.e., perform the fetch asynchronously.
-			auto monitorOutcome = _managed->initializePage(pit, flags, freshPhysical,
-					&readaheadFrames, pendingManagement);
-			if(!monitorOutcome)
-				co_return monitorOutcome.error();
-			fetchMonitor = std::move(*monitorOutcome);
+				// We have to take the slow-path, i.e., perform the fetch asynchronously.
+				auto monitorOutcome = _managed->initializePage(pit, flags, freshPhysical,
+						&readaheadFrames, pendingManagement);
+				if(!monitorOutcome)
+					co_return monitorOutcome.error();
+				fetchMonitor = std::move(*monitorOutcome);
+			}
 		}
 
 		if(fetchMonitor) {
@@ -3785,9 +3827,8 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 				co_return kPageSize - misalign;
 			}
 			retriedReadahead = true;
-		}else{
+		}else if(freshPhysical == PhysicalAddr(-1)) {
 			// initializePage() needs a frame, allocate one without the mutex held and retry.
-			assert(freshPhysical == PhysicalAddr(-1));
 			auto physicalOutcome = co_await chargeAndAllocate(_managed->hierarchy.get(),
 					PhysicalKind::evictable, flags, ct);
 			if(!physicalOutcome)
@@ -3796,6 +3837,7 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			PageAccessor accessor{freshPhysical};
 			memset(accessor.get(), 0, kPageSize);
 		}
+		pageNodes.refill();
 
 		// Drop the entries that initializePage() attached, then allocate the missing frames.
 		// Readahead is best effort, so its frames do not wait for memory.

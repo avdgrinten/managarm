@@ -950,6 +950,8 @@ struct ManagedSpace : CacheBundle {
 		uint8_t attachedMonitors{0};
 	};
 
+	using PageTree = frg::rcu_radixtree<ManagedPage *, AccountAllocator, RcuPolicy>;
+
 	static std::expected<smarter::shared_ptr<ManagedSpace>, Error> create(
 			smarter::shared_ptr<Hierarchy> hierarchy, size_t length, bool readahead);
 
@@ -1119,10 +1121,12 @@ struct ManagedSpace : CacheBundle {
 	// Must be called under mutex.
 	bool touchPresentPage(ManagedPage *page);
 
-	// Frames that the faulting thread provides for readahead.
+	// Frames (and nodes of the page tree) that the faulting thread provides for readahead.
 	struct ReadaheadFrames {
 		// initializePage() resets the entries that it attaches to -1.
 		std::span<PhysicalAddr> physicals;
+		// initializePage() skips pages that it cannot insert with these nodes.
+		PageTree::magazine &nodes;
 		// Set by initializePage() to the number of frames that readahead needs beyond physicals.
 		size_t missing = 0;
 	};
@@ -1153,8 +1157,10 @@ struct ManagedSpace : CacheBundle {
 	// Must be called under mutex.
 	ManagedPage *findPage(uint64_t index);
 	// Returns the page with the given identity, creating a fresh one if there is none.
+	// Returns null if the magazine lacks the nodes to insert the page;
+	// callers refill it outside of mutex and retry.
 	// Must be called under mutex.
-	ManagedPage *findOrInsertPage(uint64_t index);
+	ManagedPage *findOrInsertPage(PageTree::magazine &nodes, uint64_t index);
 	// Whether the page is in an initialization or writeback transaction.
 	// On swap spaces, the daemon may only reach such pages through BackingMemory.
 	// Must be called under mutex.
@@ -1175,7 +1181,7 @@ struct ManagedSpace : CacheBundle {
 
 	// Heap-allocated page objects, indexed by identity. File-backed spaces own their pages;
 	// on swap spaces, the attached views own them and only pages that hold a slot are indexed.
-	frg::rcu_radixtree<ManagedPage *, AccountAllocator, RcuPolicy> pages;
+	PageTree pages;
 
 	size_t numPages;
 	bool readahead;
