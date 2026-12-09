@@ -26,7 +26,7 @@ std::expected<void, Error> checkServerIpc(HelError error) {
 // Like helix_ng::exchangeMsgs(), but sends a CancelOperation for cancelId on the same lane
 // if ct is cancelled while the request is in flight.
 template <typename... Args>
-auto exchangeMsgsCancelViaLane(helix::BorrowedDescriptor lane, HelHandle credsToken,
+auto exchangeMsgsCancelViaLane(helix::BorrowedDescriptor lane, helix::BorrowedDescriptor credsToken,
 		uint64_t cancelId, async::cancellation_token ct, Args... args)
 		-> async::result<decltype(helix_ng::createResultsTuple(args...))> {
 	auto exchange = helix_ng::exchangeMsgs(lane, std::move(args)...);
@@ -98,7 +98,9 @@ async::result<Error> synchronize(helix::BorrowedDescriptor lane, SynchronizeFlag
 
 File::File(helix::UniqueDescriptor lane)
 : _lane(std::move(lane)) {
-	helCreateToken(&credsToken_);
+	HelHandle credsToken;
+	HEL_CHECK(helCreateToken(&credsToken));
+	credsToken_ = helix::UniqueDescriptor{credsToken};
 }
 
 async::result<void> File::seekAbsolute(int64_t offset) {
