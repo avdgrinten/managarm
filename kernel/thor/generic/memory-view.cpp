@@ -3941,15 +3941,21 @@ SwappableMemory::~SwappableMemory() {
 	}
 }
 
-ManagedSpace::ManagedPage *SwappableMemory::_translate(uint64_t index) {
+std::expected<ManagedSpace::ManagedPage *, Error>
+SwappableMemory::_translate(TableTree::magazine &nodes, uint64_t index) {
 	auto tit = _table.find(index);
 	if(tit)
 		return *tit;
 
+	// Make sure that the insertion below does not fail after the page is allocated.
+	if(!_table.ensure_leaf(nodes, index))
+		return nullptr;
+
 	auto pit = _space->allocatePage();
 	if(!pit)
-		return nullptr;
-	_table.insert(index, pit);
+		return std::unexpected{Error::noMemory};
+	auto entry = _table.insert(nodes, index, pit);
+	assert(entry);
 	_hierarchy->chargeSwap(kPageSize);
 	return pit;
 }
@@ -3978,28 +3984,41 @@ coroutine<frg::expected<Error>> SwappableMemory::resize(size_t newSize) {
 }
 
 Error SwappableMemory::lockRange(uintptr_t offset, size_t size) {
+	TableTree::magazine tableNodes{AccountAllocator{_hierarchy->controller()}};
+
 	bool raiseDiscard = false;
 	Error result = Error::success;
-	{
+	uintptr_t locked = 0;
+	while(true) {
+		// Allocates the nodes that the previous pass lacked (if any) outside of the mutex.
+		tableNodes.refill();
+
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_space->mutex);
 
+		// resize() never shrinks, so this only fails before any page is locked.
 		if(offset > _length || size > _length - offset)
 			return Error::bufferTooSmall;
 		// Cannot fail: the range is within _length.
 		auto pages = pagesCovering(offset, size);
 		assert(pages);
 
-		for(auto index = pages->first; index < pages->end; index++) {
-			auto page = _translate(index);
-			if(!page) {
+		for(; pages->first + locked < pages->end; locked++) {
+			auto index = pages->first + locked;
+			auto translateOutcome = _translate(tableNodes, index);
+			if(!translateOutcome) {
 				// The page cannot be allocated, unwind the locks we already took.
 				_unlockPagesLocked({pages->first, index}, raiseDiscard);
-				result = Error::noMemory;
+				result = translateOutcome.error();
 				break;
 			}
+			auto page = *translateOutcome;
+			if(!page)
+				break;
 			_space->lockPage(page);
 		}
+		if(pages->first + locked >= pages->end || result != Error::success)
+			break;
 	}
 	if(raiseDiscard)
 		_space->_discardEvent.raise();
@@ -4088,7 +4107,13 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 					PhysicalKind::evictable);
 	}};
 
+	// Nodes for _translate(), allocated outside of the mutex.
+	TableTree::magazine tableNodes{AccountAllocator{_hierarchy->controller()}};
+
 	while(true) {
+		// Allocates the nodes that the previous iteration lacked (if any) outside of the mutex.
+		tableNodes.refill();
+
 		ManageList pendingManagement;
 		frg::intrusive_shared_ptr<ManagedSpace::TransactionMonitor, Allocator> fetchMonitor;
 		{
@@ -4098,9 +4123,12 @@ SwappableMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			if(index >= (_length >> kPageShift))
 				co_return Error::fault;
 
-			auto pit = _translate(index);
+			auto translateOutcome = _translate(tableNodes, index);
+			if(!translateOutcome)
+				co_return translateOutcome.error();
+			auto pit = *translateOutcome;
 			if(!pit)
-				co_return Error::noMemory;
+				continue;
 
 			if(_space->touchPresentPage(pit))
 				co_return kPageSize - misalign;
