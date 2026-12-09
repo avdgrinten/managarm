@@ -4554,50 +4554,94 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 	//       see intermediate states (e.g., pages that are already removed from _ownedPages
 	//       but that are not available in _sharedPages yet).
 
-	{
-		auto irqLock = frg::guard(&irqMutex());
-		auto lock = frg::guard(&_mutex);
+	// Nodes for the insertions into _sharedPages (of this view and of the forked view).
+	// They are allocated while the mutex is dropped.
+	CowTree::magazine nodes{*kernelAlloc};
 
-		// Create a new mapping in the forked space.
-		forked = allocate_rcu_shared<CopyOnWriteMemory>(*kernelAlloc, CtorToken{},
-				std::move(hierarchy), _space, _view, _viewOffset, _length);
-		forked->selfPtr = forked;
+	// Offsets up to which the pages are prepared and inspected, respectively.
+	size_t preparedPg = 0;
+	size_t inspectedPg = 0;
+	while(true) {
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_mutex);
 
-		// Inspect all copied pages owned by the original mapping.
-		// To correctly handle locked pages, we share only non-locked pages
-		// between the original and the forked mapping.
-		for(size_t pg = 0; pg < _length; pg += kPageSize) {
-			auto it = _ownedPages.find(pg >> kPageShift);
-			smarter::shared_ptr<CowPage> page;
-			if(it)
-				page = *it;
-
-			// Pages without a published copy (null or inProgress) still have the content
-			// of their source, i.e., the shared page (if any) or the root view.
-			if(!page || page->state != CowState::hasCopy) {
-				if(auto sharedIt = _sharedPages.find(pg >> kPageShift); sharedIt) {
-					auto sharedPage = *sharedIt;
-					assert(sharedPage->state == CowState::hasCopy);
-					auto newIt = forked->_sharedPages.insert(pg >> kPageShift);
-					*newIt = sharedPage;
-					++numSharedPages;
-				}
-				continue;
+			// Create a new mapping in the forked space.
+			if(!forked) {
+				forked = allocate_rcu_shared<CopyOnWriteMemory>(*kernelAlloc, CtorToken{},
+						std::move(hierarchy), _space, _view, _viewOffset, _length);
+				forked->selfPtr = forked;
 			}
 
-			if(page->lockCount /*|| disableCow */) {
-				// The page is locked. We *need* to keep it in the old address space.
-				lockedCopies.push(frg::make_tuple(pg, page));
-			}else{
-				// Sharing the page shares its content (frame or swap page) with the child.
-				_ownedPages.erase(pg >> kPageShift);
-				auto sharedIt = _sharedPages.insert(pg >> kPageShift);
-				*sharedIt = page;
-				auto newIt = forked->_sharedPages.insert(pg >> kPageShift);
-				*newIt = page;
-				++numSharedPages;
+			// Prepare the insertions of the loop below before sharing the first page,
+			// such that dropping the mutex for nodes does not expose a partially forked view.
+			for(; preparedPg < _length; preparedPg += kPageSize) {
+				auto index = preparedPg >> kPageShift;
+				auto it = _ownedPages.find(index);
+				auto page = it ? it->get() : nullptr;
+				if(!page || page->state != CowState::hasCopy) {
+					if(_sharedPages.find(index) && !forked->_sharedPages.ensure_leaf(nodes, index))
+						break;
+				}else if(!page->lockCount) {
+					if(!_sharedPages.ensure_leaf(nodes, index)
+							|| !forked->_sharedPages.ensure_leaf(nodes, index))
+						break;
+				}
+			}
+
+			if(preparedPg >= _length) {
+				// Inspect all copied pages owned by the original mapping.
+				// To correctly handle locked pages, we share only non-locked pages
+				// between the original and the forked mapping.
+				// Insertions only lack nodes here if pages were copied since they were prepared.
+				for(; inspectedPg < _length; inspectedPg += kPageSize) {
+					auto pg = inspectedPg;
+					auto it = _ownedPages.find(pg >> kPageShift);
+					smarter::shared_ptr<CowPage> page;
+					if(it)
+						page = *it;
+
+					// Pages without a published copy (null or inProgress) still have the content
+					// of their source, i.e., the shared page (if any) or the root view.
+					if(!page || page->state != CowState::hasCopy) {
+						if(auto sharedIt = _sharedPages.find(pg >> kPageShift); sharedIt) {
+							auto sharedPage = *sharedIt;
+							assert(sharedPage->state == CowState::hasCopy);
+							auto newIt = forked->_sharedPages.insert(nodes, pg >> kPageShift);
+							if(!newIt)
+								break;
+							*newIt = sharedPage;
+							++numSharedPages;
+						}
+						continue;
+					}
+
+					if(page->lockCount /*|| disableCow */) {
+						// The page is locked. We *need* to keep it in the old address space.
+						lockedCopies.push(frg::make_tuple(pg, page));
+					}else{
+						// Both insertions need to succeed before the page is moved.
+						auto newIt = forked->_sharedPages.insert(nodes, pg >> kPageShift);
+						if(!newIt)
+							break;
+						auto sharedIt = _sharedPages.insert(nodes, pg >> kPageShift);
+						if(!sharedIt) {
+							forked->_sharedPages.erase(pg >> kPageShift);
+							break;
+						}
+						// Sharing the page shares its content (frame or swap page) with the child.
+						_ownedPages.erase(pg >> kPageShift);
+						*sharedIt = page;
+						*newIt = page;
+						++numSharedPages;
+					}
+				}
+				if(inspectedPg >= _length)
+					break;
 			}
 		}
+
+		nodes.refill();
 	}
 
 	// Charge the memory to the forked memory view.
