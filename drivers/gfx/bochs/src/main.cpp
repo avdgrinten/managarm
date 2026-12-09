@@ -403,7 +403,7 @@ size_t GfxDevice::BufferObject::getSize() {
 }
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
-	return std::make_pair(helix::BorrowedDescriptor{_memoryView}, getAddress());
+	return std::make_pair(helix::BorrowedDescriptor{_memoryView}, 0);
 }
 
 size_t GfxDevice::BufferObject::getAlignment() {
