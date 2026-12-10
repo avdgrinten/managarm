@@ -392,8 +392,15 @@ coroutine<void> VirtualSpace::runAgingLoop() {
 			}
 			nextAddress = mapping->address + mapping->length;
 
-			if(mapping->state.load(std::memory_order_relaxed) != MappingState::active)
+			if(mapping->state.load(std::memory_order_relaxed) != MappingState::active) {
+				// Same as in handleFault(): wait for the writer instead of spinning on this WQ.
+				// No guards are held here and only retire() waits for aging (before it locks).
+				co_await _consistencyMutex.async_lock_shared();
+				_consistencyMutex.unlock_shared();
+				// Rescan the range, since the writer may have replaced the mapping.
+				nextAddress = mapping->address;
 				continue;
+			}
 
 			bool anyRevoked;
 			{
