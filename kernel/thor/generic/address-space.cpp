@@ -365,6 +365,13 @@ coroutine<void> VirtualSpace::runAgingLoop() {
 		if (!waitOutcome)
 			break;
 
+		// Turnover accumulates while aging waits; bound the work of one run to about the goal.
+		auto goal = workingSetGoal_();
+		auto turnover = agingTurnover_.load(std::memory_order_relaxed);
+		while(turnover > goal && !agingTurnover_.compare_exchange_weak(turnover, goal,
+				std::memory_order_relaxed))
+			;
+
 		// Only a pass over the whole space that scanned nothing proves that there is nothing to age.
 		bool fullPass = !nextAddress;
 		ptrdiff_t passScanned = 0;
