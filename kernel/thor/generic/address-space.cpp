@@ -345,14 +345,30 @@ coroutine<void> VirtualSpace::runAgingLoop() {
 	// It does not do one pass at a time, instead we stop when shouldContinueAging_() becomes false.
 	// nextAddress is the virtual address that we will continue at.
 	VirtualAddr nextAddress{0};
+	bool idle = false;
+	ptrdiff_t passTurnover = 0;
 	while(true) {
-		auto waitOutcome = co_await agingEvent_.async_wait_if([&] {
-			return !shouldContinueAging_();
-		}, cancelAging_);
+		bool waitOutcome;
+		if(idle) {
+			// shouldContinueAging_() still holds after an idle pass; wait until faults add turnover.
+			// Comparing against the pass's snapshot keeps raises during the pass from being lost.
+			waitOutcome = bool(co_await agingEvent_.async_wait_if([&] {
+				return agingTurnover_.load(std::memory_order_relaxed) == passTurnover;
+			}, cancelAging_));
+			idle = false;
+		}else{
+			waitOutcome = bool(co_await agingEvent_.async_wait_if([&] {
+				return !shouldContinueAging_();
+			}, cancelAging_));
+		}
 
 		if (!waitOutcome)
 			break;
 
+		// Only a pass over the whole space that scanned nothing proves that there is nothing to age.
+		bool fullPass = !nextAddress;
+		ptrdiff_t passScanned = 0;
+		passTurnover = agingTurnover_.load(std::memory_order_relaxed);
 		while(shouldContinueAging_()) {
 			if (logRss && !nextAddress) {
 				// Only log on wrap-around to avoid log spam.
@@ -387,7 +403,15 @@ coroutine<void> VirtualSpace::runAgingLoop() {
 
 			// Wrap-around when we reach the end of the address space.
 			if(!mapping) {
+				// Without suspension points, rescanning a space with nothing to age would spin.
 				nextAddress = 0;
+				if(fullPass && !passScanned) {
+					idle = true;
+					break;
+				}
+				fullPass = true;
+				passScanned = 0;
+				passTurnover = agingTurnover_.load(std::memory_order_relaxed);
 				continue;
 			}
 			nextAddress = mapping->address + mapping->length;
@@ -414,6 +438,7 @@ coroutine<void> VirtualSpace::runAgingLoop() {
 						});
 				assert(ageOutcome);
 				agingTurnover_.fetch_sub(ageOutcome.value().scanned, std::memory_order_relaxed);
+				passScanned += ageOutcome.value().scanned;
 				notifyRss_(ageOutcome.value());
 				anyRevoked = ageOutcome.value().anyRevoked;
 			}
