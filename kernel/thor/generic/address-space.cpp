@@ -743,7 +743,17 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 	assert(currentIpl() == ipl::exceptionalWork);
 
 	PageMagazine tables;
+	bool awaitMappingChange = false;
 	while (true) {
+		if(awaitMappingChange) {
+			// Mappings leave the active state and the tree under an exclusive _consistencyMutex.
+			// Wait for it instead of spinning (the writer may run at a lower priority), but never
+			// hold it across touchRange(), which can block indefinitely.
+			co_await _consistencyMutex.async_lock_shared();
+			_consistencyMutex.unlock_shared();
+			awaitMappingChange = false;
+		}
+
 		smarter::shared_ptr<Mapping> mapping;
 		{
 			auto irq_lock = frg::guard(&irqMutex());
@@ -799,8 +809,11 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 		{
 			LocalRcuEngine::Guard exposeGuard{mapping->exposeRcu};
 
-			if (mapping->state.load(std::memory_order_relaxed) != MappingState::active)
+			if (mapping->state.load(std::memory_order_relaxed) != MappingState::active) {
+				// Wait outside of the RCU guard, since the operation awaits its barrier.
+				awaitMappingChange = true;
 				continue;
+			}
 			auto flags = mapping->flags.load(std::memory_order_relaxed);
 			// Re-check under the RCU guard: a concurrent protect() may have dropped all
 			// access and unmapped the range, so the page must not be made present again.
