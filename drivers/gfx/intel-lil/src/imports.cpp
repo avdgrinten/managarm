@@ -29,7 +29,6 @@ async::result<std::pair<void *, uintptr_t>> readBar(protocols::hw::Device *dev, 
 
 	HEL_CHECK(helMapMemory(bar_handle.getHandle(), kHelNullHandle, nullptr,
 		0, len, kHelMapProtRead | kHelMapProtWrite, &bar_addr));
-	bar_handle.release();
 
 	co_return {bar_addr, len};
 }

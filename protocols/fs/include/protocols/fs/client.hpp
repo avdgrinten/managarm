@@ -55,7 +55,7 @@ private:
 	helix::UniqueDescriptor _lane;
 	// Sockets are served on a control and a passthrough lane; closing the former closes the socket.
 	helix::UniqueDescriptor ctrlLane_;
-	HelHandle credsToken_;
+	helix::UniqueDescriptor credsToken_;
 };
 
 } // namespace _detail
