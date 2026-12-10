@@ -8,8 +8,6 @@ use managarm::mbus::create_entity;
 
 use crate::entity::{dismiss_requests, serve_entity_lanes, string};
 use crate::leak;
-use crate::uacpi::namespace::{self, IterationDecision, NamespaceNode};
-use crate::uacpi::runtime::{self, Aml};
 
 const ACPI_HID_PS2_KEYBOARDS: &[&CStr] = &[
     c"PNP0300", c"PNP0301", c"PNP0302", c"PNP0303", c"PNP0304", c"PNP0305", c"PNP0306", c"PNP0307",
@@ -25,29 +23,6 @@ const ACPI_HID_PS2_MICE: &[&CStr] = &[
     c"PNP0F18", c"PNP0F19", c"PNP0F1A", c"PNP0F1B", c"PNP0F1C", c"PNP0F1D", c"PNP0F1E", c"PNP0F1F",
     c"PNP0F20", c"PNP0F21", c"PNP0F22", c"PNP0F23", c"PNP0FFC", c"PNP0FFF",
 ];
-
-fn find_devices(aml: Aml, hids: &[&CStr]) -> Result<Vec<NamespaceNode>> {
-    let mut nodes = Vec::new();
-    namespace::find_devices_at(aml, NamespaceNode::root(), hids, |node| {
-        nodes.push(node);
-        IterationDecision::Continue
-    })?;
-    Ok(nodes)
-}
-
-async fn publish_devices(hids: &'static [&'static CStr]) -> Result<()> {
-    let nodes = runtime::run(move |aml| find_devices(aml, hids)).await?;
-
-    for (instance, node) in nodes.into_iter().enumerate() {
-        if let Err(err) = crate::acpi::object::publish(node, instance).await {
-            println!(
-                "sif: acpi: Not publishing {}: {err:#}",
-                node.absolute_path()
-            );
-        }
-    }
-    Ok(())
-}
 
 // Notifies listeners that all PS/2 objects of the ACPI namespace have been published,
 // so that they can stop running mbus filters indefinitely.
@@ -67,7 +42,7 @@ async fn publish_status() -> Result<()> {
 /// Publishes the acpi-object entities of all PS/2 keyboards and mice.
 pub async fn publish() -> Result<()> {
     for hids in [ACPI_HID_PS2_KEYBOARDS, ACPI_HID_PS2_MICE] {
-        if let Err(err) = publish_devices(hids).await {
+        if let Err(err) = crate::acpi::object::publish_devices(hids).await {
             println!("sif: acpi: Failed to search for PS/2 devices: {err:#}");
         }
     }
