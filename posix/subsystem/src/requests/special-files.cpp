@@ -512,7 +512,7 @@ HandleRequest::operator()(managarm::posix::SignalfdCreateRequest &&req,
 	resp.set_error(managarm::posix::Errors::SUCCESS);
 
 	if(req.fd() == -1) {
-		auto file = createSignalFile(req.sigset(),
+		auto file = createSignalFile(req.sigset() & ~unblockableSignals,
 				req.flags() & managarm::posix::OpenFlags::OF_NONBLOCK);
 		auto fd = self->fileContext()->attachFile(file,
 				req.flags() & managarm::posix::OpenFlags::OF_CLOEXEC);
@@ -529,7 +529,7 @@ HandleRequest::operator()(managarm::posix::SignalfdCreateRequest &&req,
 			resp.set_error(managarm::posix::Errors::ILLEGAL_ARGUMENTS);
 		} else {
 			auto signal_file = static_cast<signal_fd::OpenFile *>(file.get());
-			signal_file->setMask(req.sigset());
+			signal_file->setMask(req.sigset() & ~unblockableSignals);
 			resp.set_fd(req.fd());
 		}
 	}

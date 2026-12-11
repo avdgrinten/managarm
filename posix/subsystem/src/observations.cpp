@@ -676,7 +676,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			uintptr_t gprs[kHelNumGprs];
 			HEL_CHECK(helLoadRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 
-			auto mask = gprs[kHelRegArg0];
+			auto mask = gprs[kHelRegArg0] & ~unblockableSignals;
 			auto timeout = gprs[kHelRegArg1];
 			auto infoPtr = gprs[kHelRegArg2];
 
