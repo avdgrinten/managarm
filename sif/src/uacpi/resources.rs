@@ -105,10 +105,6 @@ impl Io<'_> {
         self.io.minimum
     }
 
-    pub fn maximum(self) -> u16 {
-        self.io.maximum
-    }
-
     /// Number of ports of the range.
     pub fn length(self) -> u8 {
         self.io.length

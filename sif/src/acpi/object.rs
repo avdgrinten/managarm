@@ -30,7 +30,11 @@ impl NodeObject {
 
 fn port_list(resource: &Resource) -> Option<Vec<u16>> {
     match resource {
-        Resource::Io(io) => Some((io.minimum()..=io.maximum()).collect()),
+        Resource::Io(io) => Some(
+            (0..u16::from(io.length()))
+                .map(|i| io.minimum() + i)
+                .collect(),
+        ),
         Resource::FixedIo(io) => Some(
             (0..u16::from(io.length()))
                 .map(|i| io.address() + i)
@@ -65,7 +69,9 @@ fn collect_resources(aml: Aml, node: NamespaceNode) -> Option<AcpiResources> {
     let mut out = AcpiResources::default();
     for resource in resources.iter() {
         match &resource {
-            Resource::Io(io) => out.io_ports.extend(io.minimum()..=io.maximum()),
+            Resource::Io(io) => out
+                .io_ports
+                .extend((0..u16::from(io.length())).map(|i| io.minimum() + i)),
             Resource::FixedIo(io) => out
                 .fixed_io_ports
                 .extend((0..u16::from(io.length())).map(|i| io.address() + i)),
