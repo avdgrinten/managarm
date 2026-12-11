@@ -15,7 +15,7 @@ HandleRequest::operator()(managarm::posix::WaitIdRequest &&req,
 	logBragiRequest(req);
 
 	if((req.flags() & ~(WNOHANG | WCONTINUED | WEXITED | WSTOPPED | WNOWAIT)) ||
-		!(req.flags() & (WEXITED /*| WSTOPPED | WCONTINUED*/))) {
+		!(req.flags() & (WEXITED | WSTOPPED | WCONTINUED))) {
 		std::cout << "posix: WAIT_ID invalid flags: " << req.flags() << std::endl;
 		co_await sendErrorResponse<managarm::posix::WaitIdResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
 		co_return {};
@@ -30,10 +30,10 @@ HandleRequest::operator()(managarm::posix::WaitIdRequest &&req,
 		flags |= waitExited;
 
 	if(req.flags() & WSTOPPED)
-		std::cout << "\e[31mposix: WAIT_ID flag WSTOPPED is silently ignored\e[39m" << std::endl;
+		flags |= waitStopped;
 
 	if(req.flags() & WCONTINUED)
-		std::cout << "\e[31mposix: WAIT_ID flag WCONTINUED is silently ignored\e[39m" << std::endl;
+		flags |= waitContinued;
 
 	if(req.flags() & WNOWAIT)
 		flags |= waitLeaveZombie;
@@ -83,6 +83,12 @@ HandleRequest::operator()(managarm::posix::WaitIdRequest &&req,
 		}else if(auto bySignal = std::get_if<TerminationBySignal>(&proc_state.state); bySignal) {
 			resp.set_status(bySignal->signo);
 			resp.set_code(CLD_KILLED);
+		}else if(auto stopped = std::get_if<StoppedBySignal>(&proc_state.state); stopped) {
+			resp.set_status(stopped->signo);
+			resp.set_code(CLD_STOPPED);
+		}else if(std::holds_alternative<ContinuedBySignal>(proc_state.state)) {
+			resp.set_status(SIGCONT);
+			resp.set_code(CLD_CONTINUED);
 		}else{
 			resp.set_status(0);
 			resp.set_code(0);
@@ -127,10 +133,10 @@ HandleRequest::operator()(managarm::posix::WaitRequest &&req,
 		flags |= waitNonBlocking;
 
 	if(req.flags() & WUNTRACED)
-		std::println("\e[31mposix: WAIT flag WUNTRACED is silently ignored\e[39m");
+		flags |= waitStopped;
 
 	if(req.flags() & WCONTINUED)
-		std::println("\e[31mposix: WAIT flag WCONTINUED is silently ignored\e[39m");
+		flags |= waitContinued;
 
 	logRequest(logRequests, self, "WAIT", "pid={}", req.pid());
 
@@ -148,6 +154,10 @@ HandleRequest::operator()(managarm::posix::WaitRequest &&req,
 			status |= W_EXITCODE(byExit->code, 0);
 		}else if(auto bySignal = std::get_if<TerminationBySignal>(&proc_state.state); bySignal) {
 			status |= W_EXITCODE(0, bySignal->signo);
+		}else if(auto stopped = std::get_if<StoppedBySignal>(&proc_state.state); stopped) {
+			status |= W_EXITCODE(stopped->signo, 0x7f);
+		}else if(std::holds_alternative<ContinuedBySignal>(proc_state.state)) {
+			status |= 0xffff;
 		}else{
 			assert(std::holds_alternative<std::monostate>(proc_state.state));
 		}
@@ -592,7 +602,7 @@ HandleRequest::operator()(managarm::posix::SigactionRequest &&req,
 		if(req.flags() & SA_ONSTACK)
 			handler.flags |= signalOnStack;
 		if(req.flags() & SA_NOCLDSTOP)
-			std::cout << "\e[31mposix: Ignoring SA_NOCLDSTOP\e[39m" << std::endl;
+			handler.flags |= signalNoChildStopped;
 		if(req.flags() & SA_NOCLDWAIT)
 			handler.flags |= signalNoChildWait;
 
@@ -612,6 +622,8 @@ HandleRequest::operator()(managarm::posix::SigactionRequest &&req,
 		saved_flags |= SA_ONSTACK;
 	if(saved_handler.flags & signalNoChildWait)
 		saved_flags |= SA_NOCLDWAIT;
+	if(saved_handler.flags & signalNoChildStopped)
+		saved_flags |= SA_NOCLDSTOP;
 
 	resp.set_error(managarm::posix::Errors::SUCCESS);
 	resp.set_flags(saved_flags);

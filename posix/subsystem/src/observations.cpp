@@ -378,6 +378,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			co_await self->terminate(&lastInGroup);
 			if (lastInGroup)
 				co_await self->threadGroup()->terminateGroup(TerminationByExit{static_cast<int>(code & 0xFF)});
+			else
+				self->threadGroup()->checkStopComplete();
 		}else if(observe.observation() == kHelObserveSuperCall + posix::superSigMask) {
 			if(logRequests)
 				std::cout << "posix: SIG_MASK supercall" << std::endl;
@@ -644,9 +646,12 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			if (seq == self->enteredSignalSeq()) {
 				auto check = self->checkSignal();
 
-				if (!std::get<1>(check))
+				if (!std::get<1>(check)) {
+					self->beginStoppableWait();
 					co_await self->pollSignal(std::get<0>(check), ~self->signalMask(),
 							self->terminationRequested);
+					co_await self->endStoppableWait();
+				}
 			}
 
 			// Resuming from a supercall does not handle the latched interrupt, so terminate here.
@@ -718,6 +723,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			} else if(timeout) {
 				std::unique_ptr<SignalItem> item;
 
+				self->beginStoppableWait();
 				co_await async::race_and_cancel(
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
 						if(timeout != UINT64_MAX) {
@@ -733,6 +739,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						co_await async::suspend_indefinitely(c, self->terminationRequested);
 					})
 				);
+				co_await self->endStoppableWait();
 
 				if(item) {
 					if(infoPtr) {
