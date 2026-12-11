@@ -1379,9 +1379,9 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 		mtime = {static_cast<time_t>(req.mtimeSec()), static_cast<long>(req.mtimeNsec())};
 	}
 
-	co_await target->utimensat(atime, mtime, time);
+	auto error = co_await target->utimensat(atime, mtime, time);
 
-	co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, error | toPosixProtoError);
 	co_return {};
 }
 
