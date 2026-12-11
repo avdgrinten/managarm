@@ -15,7 +15,7 @@
 namespace protocols {
 namespace svrctl {
 
-enum class Error {
+enum class [[nodiscard]] Error {
 	success,
 	deviceNotSupported = 4
 };
