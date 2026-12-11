@@ -1327,6 +1327,10 @@ private:
 	// Issues a signal to the queue of the group or to the queue of one of its threads.
 	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
 
+	// Queues SIGCHLD for the parent, which must exist; the caller raises the parent's signal bell.
+	// Callers must hold processGraphMutex.
+	void queueSigchldLocked_(int code, int status);
+
 	// Protected by processGraphMutex.
 	ThreadGroup *parent_;
 	// The leading thread is kept alive until the thread group is terminated, as we need to expose

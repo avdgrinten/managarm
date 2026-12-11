@@ -2805,23 +2805,18 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 				parent_->_notifyQueue.push_back(this);
 
 				// Queue SIGCHLD before the parent can reap us; the bell is raised after unlocking.
-				ChildSignal info;
-				info.pid = hull_->getPid();
-				info.uid = uid();
-				info.utime = selfUsage().userTime;
-
+				int code = 0;
+				int status = 0;
 				if(std::get_if<TerminationByExit>(&_state)) {
-					info.status = std::get<TerminationByExit>(_state).code;
-					info.code = CLD_EXITED;
+					status = std::get<TerminationByExit>(_state).code;
+					code = CLD_EXITED;
 				} else if(std::get_if<TerminationBySignal>(&_state)) {
-					info.status = std::get<TerminationBySignal>(_state).signo;
-					info.code = dumpable_ ? CLD_DUMPED : CLD_KILLED;
+					status = std::get<TerminationBySignal>(_state).signo;
+					code = dumpable_ ? CLD_DUMPED : CLD_KILLED;
 				} else {
 					std::println("posix: unhandled SIGCHLD reason");
 				}
-
-				std::lock_guard signalLock{parent_->signalMutex_};
-				parent_->signalQueue_.issueSignal(SIGCHLD, info, ++parent_->currentSignalSeq_);
+				queueSigchldLocked_(code, status);
 			} else {
 				retired = retireLocked_(this);
 			}
@@ -2850,6 +2845,18 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 	} else {
 		finishRetire_(std::move(*retired));
 	}
+}
+
+void ThreadGroup::queueSigchldLocked_(int code, int status) {
+	ChildSignal info;
+	info.code = code;
+	info.pid = hull_->getPid();
+	info.uid = uid();
+	info.status = status;
+	info.utime = selfUsage().userTime;
+
+	std::lock_guard signalLock{parent_->signalMutex_};
+	parent_->signalQueue_.issueSignal(SIGCHLD, info, ++parent_->currentSignalSeq_);
 }
 
 ThreadGroup::Retired ThreadGroup::retireLocked_(ThreadGroup *tg) {
