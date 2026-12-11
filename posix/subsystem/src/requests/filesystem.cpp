@@ -1600,7 +1600,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 				std::cout << "posix: Unable to get controlling terminal (" << (int)cts.error() << ")" << std::endl;
 		} else {
 			// This re-checks the conditions above since the session may have changed meanwhile.
-			cts.value()->assignSessionOf(self.get(), false);
+			(void)cts.value()->assignSessionOf(self.get(), false);
 		}
 	}
 

@@ -90,7 +90,7 @@ private:
 using SharedFilePtr = smarter::shared_ptr<File, FileHandle>;
 
 // TODO: Rename this enum as is not part of the VFS.
-enum class Error {
+enum class [[nodiscard]] Error {
 	success,
 	notDirectory,
 	noSuchFile,

@@ -273,9 +273,9 @@ HandleRequest::operator()(managarm::posix::SockpairRequest &&req,
 	} else {
 		resp.set_error((!fd0 ? fd0.error() : fd1.error()) | toPosixProtoError);
 		if (fd0)
-			self->fileContext()->closeFile(fd0.value());
+			(void)self->fileContext()->closeFile(fd0.value());
 		if (fd1)
-			self->fileContext()->closeFile(fd1.value());
+			(void)self->fileContext()->closeFile(fd1.value());
 	}
 
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(

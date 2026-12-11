@@ -5,7 +5,7 @@
 
 namespace {
 
-enum class ProtocolError {
+enum class [[nodiscard]] ProtocolError {
 	none,
 	unknownPacket,
 	malformedPacket
