@@ -11,7 +11,7 @@
 
 namespace sound {
 
-enum class Status {
+enum class [[nodiscard]] Status {
 	success,
 	invalidParameters
 };
