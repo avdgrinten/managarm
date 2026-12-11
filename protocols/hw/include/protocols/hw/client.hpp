@@ -23,7 +23,7 @@ enum {
 namespace protocols {
 namespace hw {
 
-enum class Error {
+enum class [[nodiscard]] Error {
 	outOfBounds,
 	illegalArguments,
 	resourceExhaustion,
