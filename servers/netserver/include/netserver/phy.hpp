@@ -7,7 +7,7 @@
 
 namespace nic {
 
-enum class PhyError {
+enum class [[nodiscard]] PhyError {
 	none,
 	timeout,
 	hardwareError,
