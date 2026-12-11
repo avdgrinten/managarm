@@ -2715,6 +2715,7 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 				// Queue SIGCHLD before the parent can reap us; the bell is raised after unlocking.
 				ChildSignal info;
 				info.pid = hull_->getPid();
+				info.uid = uid();
 				info.utime = selfUsage().userTime;
 
 				if(std::get_if<TerminationByExit>(&_state)) {
