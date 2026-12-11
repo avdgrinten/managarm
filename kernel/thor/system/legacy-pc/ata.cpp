@@ -156,7 +156,9 @@ private:
 				co_return irqError;
 		}else{
 			infoLogger() << "thor: Dismissing conversation due to illegal HW request." << frg::endlog;
-			co_await dismiss(lane);
+			auto dismissError = co_await dismiss(lane);
+			if(dismissError != Error::success)
+				co_return dismissError;
 			co_return Error::protocolViolation;
 		}
 
