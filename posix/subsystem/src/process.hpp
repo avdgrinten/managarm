@@ -469,11 +469,17 @@ constexpr uint64_t signalBit(int sn) {
 struct SignalItem {
 	int signalNumber;
 	SignalInfo info;
+	// ThreadGroup::stopCancelSeq_ at the time the item was dequeued.
+	uint64_t stopCancelSeq = 0;
 	frg::default_list_hook<SignalItem> hook_;
 };
 
 // SIGKILL and SIGSTOP can neither be blocked nor be caught or ignored.
 inline constexpr uint64_t unblockableSignals = signalBit(SIGKILL) | signalBit(SIGSTOP);
+
+// Signals whose default action is to stop the process.
+inline constexpr uint64_t stopSignals
+		= signalBit(SIGSTOP) | signalBit(SIGTSTP) | signalBit(SIGTTIN) | signalBit(SIGTTOU);
 
 using PollSignalResult = std::tuple<uint64_t, uint64_t>;
 using CheckSignalResult = std::tuple<uint64_t, uint64_t>;
@@ -518,6 +524,9 @@ private:
 	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
 	void issueSignal(int sn, SignalInfo info, uint64_t seq);
 
+	// Must be called with the ThreadGroup's signalMutex_ held.
+	void discardSignals(uint64_t mask);
+
 	// Protected by the ThreadGroup's signalMutex_.
 	SignalSlot slots_[64];
 	async::recurring_event signalBell_;
@@ -542,6 +551,7 @@ struct SignalContext {
 
 	struct SignalHandling {
 		bool killed = false;
+		bool stopped = false;
 		bool ignored = false;
 		SignalHandler handler;
 	};
@@ -574,8 +584,9 @@ struct std::formatter<SignalContext::SignalHandling> : std::formatter<string_vie
 	auto format(const SignalContext::SignalHandling &sh, format_context &ctx) const {
 		return std::format_to(
 		    ctx.out(),
-		    "SignalHandling(killed={}, ignored={}, handler={})",
+		    "SignalHandling(killed={}, stopped={}, ignored={}, handler={})",
 		    sh.killed,
+		    sh.stopped,
 		    sh.ignored,
 		    sh.handler
 		);
@@ -717,12 +728,13 @@ public:
 	// Only for the thread's own serve tree, which is the only writer of the descriptor, and for the
 	// caller of fork() and clone() until it calls startServe() (the new thread has no serve tree
 	// before that).
-	// Other callers use killThread(), setAffinity() and getAffinity().
+	// Other callers use interruptThread(), killThread(), setAffinity() and getAffinity().
 	helix::BorrowedDescriptor threadDescriptor() {
 		return _threadDescriptor;
 	}
 
 	// These do nothing and return kHelErrThreadTerminated once the thread terminated.
+	void interruptThread();
 	void killThread();
 	HelError setAffinity(uint8_t *mask, size_t size);
 	HelError getAffinity(uint8_t *mask, size_t size, size_t *actualSize);
@@ -790,6 +802,11 @@ public:
 	// If not, request the thread to raise its signals.
 	// Preconditon: the thread has to be stopped!
 	bool checkOrRequestSignalRaise();
+
+	// Waits while the group is stopped; returns early if the thread is forced to terminate.
+	// Threads stop here when they handle the interrupt from initiateStop().
+	// This MUST only be called from the Process's observation loop.
+	async::result<void> parkWhileStopped();
 
 	void dumpRegisters();
 
@@ -1201,6 +1218,15 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 
 	void issueThreadGroupSignal(int sn, SignalInfo info);
 
+	// Stops the group on behalf of a thread that dequeued a stop signal whose action is to stop.
+	// Does nothing if SIGCONT or SIGKILL was generated since the signal was dequeued.
+	void initiateStop(SignalItem *item, Process *initiator);
+
+	bool isStopped() {
+		std::lock_guard lock{signalMutex_};
+		return stopSigno_;
+	}
+
 	void setParentDeathSignal(std::optional<int> sig) {
 		parentDeathSignal_ = sig.value_or(0);
 	}
@@ -1297,6 +1323,9 @@ private:
 	// Callers must hold processGraphMutex exclusively.
 	static Retired retireLocked_(ThreadGroup *group);
 	static void finishRetire_(Retired retired);
+
+	// Issues a signal to the queue of the group or to the queue of one of its threads.
+	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
 
 	// Protected by processGraphMutex.
 	ThreadGroup *parent_;
@@ -1409,6 +1438,15 @@ private:
 	uint64_t currentSignalSeq_ = 1;
 	// ThreadGroup-wide signal queue for signals with no thread to accept them.
 	SignalQueue signalQueue_;
+	// Incremented when SIGCONT or SIGKILL is generated, which cancels the stops of signals that
+	// were dequeued before.
+	// Protected by signalMutex_.
+	uint64_t stopCancelSeq_ = 0;
+	// Signal that stopped the group; zero if the group is not stopped.
+	// Protected by signalMutex_.
+	int stopSigno_ = 0;
+	// Raised after stopSigno_ is cleared.
+	async::recurring_event stopBell_;
 	// Zero if no signal is requested.
 	std::atomic<int> parentDeathSignal_ = 0;
 

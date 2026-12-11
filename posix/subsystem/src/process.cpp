@@ -1007,21 +1007,80 @@ void SignalQueue::issueSignal(int sn, SignalInfo info, uint64_t seq) {
 	activeSet_ |= signalBit(sn);
 }
 
-void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
-	{
-		std::lock_guard lock{signalMutex_};
-		signalQueue_.issueSignal(sn, info, ++currentSignalSeq_);
+void SignalQueue::discardSignals(uint64_t mask) {
+	for(int sn = 1; sn <= 64; sn++) {
+		if(!(mask & signalBit(sn)))
+			continue;
+		while(!slots_[sn - 1].asyncQueue.empty())
+			delete slots_[sn - 1].asyncQueue.pop_front();
 	}
-	signalQueue_.signalBell_.raise();
+	activeSet_ &= ~mask;
+}
+
+void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
+	auto bit = signalBit(sn);
+
+	if (!(bit & (stopSignals | signalBit(SIGCONT) | signalBit(SIGKILL)))) {
+		{
+			std::lock_guard lock{signalMutex_};
+			queue.issueSignal(sn, info, ++currentSignalSeq_);
+		}
+		queue.signalBell_.raise();
+		return;
+	}
+
+	// Stop signals and SIGCONT discard each other when they are generated, and SIGCONT continues
+	// the group even if it is blocked or ignored. SIGKILL has to reach a stopped group as well.
+	bool continued = false;
+	{
+		std::shared_lock graphLock{processGraphMutex};
+		std::lock_guard lock{signalMutex_};
+
+		auto discard = [&](uint64_t mask) {
+			signalQueue_.discardSignals(mask);
+			for (auto &thread : threads_)
+				thread->signalQueue.discardSignals(mask);
+		};
+
+		if (bit & stopSignals) {
+			discard(UINT64_C(1) << (SIGCONT - 1));
+		} else {
+			if (sn == SIGCONT)
+				discard(stopSignals);
+			stopCancelSeq_++;
+			continued = std::exchange(stopSigno_, 0);
+		}
+
+		queue.issueSignal(sn, info, ++currentSignalSeq_);
+	}
+	queue.signalBell_.raise();
+	if (continued)
+		stopBell_.raise();
+}
+
+void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
+	issueSignal_(signalQueue_, sn, info);
 }
 
 void Process::issueThreadSignal(int sn, SignalInfo info) {
-	auto tg = threadGroup();
+	threadGroup()->issueSignal_(signalQueue, sn, info);
+}
+
+void ThreadGroup::initiateStop(SignalItem *item, Process *initiator) {
 	{
-		std::lock_guard lock{tg->signalMutex_};
-		signalQueue.issueSignal(sn, info, ++tg->currentSignalSeq_);
+		std::lock_guard lock{signalMutex_};
+		if (item->stopCancelSeq != stopCancelSeq_)
+			return;
+		if (stopSigno_)
+			return;
+		stopSigno_ = item->signalNumber;
 	}
-	signalQueue.signalBell_.raise();
+
+	// The other threads stop when they handle the interrupt.
+	for (auto &thread : threads()) {
+		if (thread.get() != initiator)
+			thread->interruptThread();
+	}
 }
 
 async::result<PollSignalResult>
@@ -1101,6 +1160,8 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			signalQueue.slots_[sn - 1].asyncQueue.pop_front();
 			if(signalQueue.slots_[sn - 1].asyncQueue.empty())
 				signalQueue.activeSet_ &= ~signalBit(sn);
+			// Lets a SIGCONT that is generated from now on cancel the stop.
+			item->stopCancelSeq = threadGroup()->stopCancelSeq_;
 			return item;
 		}
 
@@ -1110,6 +1171,8 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.pop_front();
 			if(threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.empty())
 				threadGroup()->signalQueue_.activeSet_ &= ~signalBit(sn);
+			// Lets a SIGCONT that is generated from now on cancel the stop.
+			item->stopCancelSeq = threadGroup()->stopCancelSeq_;
 			return item;
 		}
 	}
@@ -1198,10 +1261,16 @@ SignalContext::SignalHandling SignalContext::acceptSignal(SignalItem *item, Proc
 	// Handle default dispositions properly
 	if(handler.disposition == SignalDisposition::none) {
 		switch (item->signalNumber) {
-			// TODO: Handle SIGTSTP, SIGSTOP and SIGCONT
+			case SIGSTOP:
+			case SIGTSTP:
+			case SIGTTIN:
+			case SIGTTOU:
+				result.stopped = true;
+				break;
 			case SIGCHLD:
 			case SIGURG:
 			case SIGWINCH:
+			case SIGCONT:
 				// Ignore the signal.
 				result.ignored = true;
 				break;
@@ -1589,6 +1658,12 @@ std::shared_ptr<ProcessGroup> Process::pgPointer() {
 	return threadGroup()->pgPointer();
 }
 
+void Process::interruptThread() {
+	std::lock_guard lock{taskMutex_};
+	if(_threadDescriptor)
+		HEL_CHECK(helInterruptThread(_threadDescriptor.getHandle()));
+}
+
 void Process::killThread() {
 	std::lock_guard lock{taskMutex_};
 	if(_threadDescriptor)
@@ -1638,6 +1713,23 @@ bool Process::checkOrRequestSignalRaise() {
 				<< gsf << " of global signal flag" "\e[39m" << std::endl;
 	}
 	return false;
+}
+
+async::result<void> Process::parkWhileStopped() {
+	auto tg = threadGroup();
+	while (!forceTermination && tg->isStopped()) {
+		co_await async::race_and_cancel(
+			[&](async::cancellation_token c) {
+				return async::transform(
+					tg->stopBell_.async_wait_if([&] { return tg->isStopped(); }, c),
+					[](auto) {}
+				);
+			},
+			[&](async::cancellation_token c) {
+				return async::suspend_indefinitely(c, terminationRequested);
+			}
+		);
+	}
 }
 
 void Process::dumpRegisters() {

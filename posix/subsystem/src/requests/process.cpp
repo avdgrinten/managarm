@@ -559,7 +559,7 @@ HandleRequest::operator()(managarm::posix::SigactionRequest &&req,
 				delete item;
 	};
 
-	std::set<int> defaultIgnoredSignals = {SIGCHLD, SIGURG, SIGWINCH};
+	std::set<int> defaultIgnoredSignals = {SIGCHLD, SIGURG, SIGWINCH, SIGCONT};
 
 	SignalHandler saved_handler;
 	if(req.mode()) {
