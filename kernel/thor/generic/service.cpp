@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <async/mutex.hpp>
+#include <atomic>
 #include <bragi/helpers-all.hpp>
 #include <bragi/helpers-frigg.hpp>
 #include <frg/span.hpp>
@@ -34,6 +37,11 @@ static MfsRegular *urandomNode = nullptr;
 // Tails of POSIX requests carry paths of up to PATH_MAX bytes, plus the tail's framing.
 constexpr size_t maxPosixTailSize = 2 * kPageSize;
 
+// Number of slots in the file table that is shared with emulated POSIX processes.
+constexpr size_t fileTableSlots = 1024;
+constexpr size_t fileTableBytes =
+    frg::align_up(fileTableSlots * sizeof(::posix::FdSlot), kPageSize);
+
 coroutine<void> runService(
 	managarm::svrctl::Description<KernelAlloc> desc,
 	smarter::shared_ptr<Stream, LanePolicy> controlLane,
@@ -47,6 +55,9 @@ struct OpenFile {
 	: isTerminal{false} { };
 
 	bool isTerminal;
+	// Number of fds that refer to this file. Once it drops to zero, clientLane is dropped,
+	// such that the file's request loop sees endOfLane and destructs the file.
+	size_t numFds = 0;
 	smarter::shared_ptr<Stream, LanePolicy> clientLane;
 	// The initrd node that backs this file, if any.
 	MfsNode *mfsNode = nullptr;
@@ -62,7 +73,7 @@ namespace stdio {
 	// Longer lines are split.
 	constexpr size_t maxStdioLineSize = 1024;
 
-	coroutine<void> runStdioRequests(smarter::shared_ptr<Stream, LanePolicy> lane) {
+	coroutine<void> runStdioRequests(StdioFile *file, smarter::shared_ptr<Stream, LanePolicy> lane) {
 		frg::string<KernelAlloc> lineBuffer{*kernelAlloc};
 
 		while(true) {
@@ -156,6 +167,8 @@ namespace stdio {
 				assert(dismissError == Error::success);
 			}
 		}
+
+		frg::destruct(*kernelAlloc, file);
 	}
 
 } // namespace stdio
@@ -300,6 +313,8 @@ namespace initrd {
 			}
 
 		}
+
+		frg::destruct(*kernelAlloc, file);
 	}
 
 	coroutine<void> runDirectoryRequests(OpenDirectory *file, smarter::shared_ptr<Stream, LanePolicy> lane) {
@@ -389,13 +404,15 @@ namespace initrd {
 				assert(dismissError == Error::success);
 			}
 		}
+
+		frg::destruct(*kernelAlloc, file);
 	}
 } // namepace initrd
 
 namespace urandom {
 	struct OpenUrandom : OpenFile { };
 
-	coroutine<void> runUrandomRequests(OpenUrandom *, smarter::shared_ptr<Stream, LanePolicy> lane) {
+	coroutine<void> runUrandomRequests(OpenUrandom *file, smarter::shared_ptr<Stream, LanePolicy> lane) {
 		while(true) {
 			auto [acceptError, conversation] = co_await accept(lane);
 			if(acceptError == Error::endOfLane)
@@ -459,6 +476,8 @@ namespace urandom {
 				assert(dismissError == Error::success);
 			}
 		}
+
+		frg::destruct(*kernelAlloc, file);
 	}
 } // namespace urandom
 
@@ -476,19 +495,19 @@ namespace posix {
 	struct Process {
 		Process(frg::string<KernelAlloc> name)
 		: _name{std::move(name)}, openFiles(*kernelAlloc) {
-			auto memoryOutcome = AllocatedMemory::create(rootHierarchy(), kPageSize);
+			auto memoryOutcome = AllocatedMemory::create(rootHierarchy(), fileTableBytes);
 			if(!memoryOutcome)
 				panicLogger() << "thor: Failed to create memory" << frg::endlog;
 			fileTableMemory = std::move(*memoryOutcome);
 		}
 
 		coroutine<void> setupAddressSpace(smarter::shared_ptr<Thread, ActiveHandle> thread) {
-			auto viewOutcome = MemorySlice::create(fileTableMemory, 0, kPageSize);
+			auto viewOutcome = MemorySlice::create(fileTableMemory, 0, fileTableBytes);
 			if(!viewOutcome)
 				panicLogger() << "thor: Failed to create memory slice" << frg::endlog;
 			auto view = std::move(*viewOutcome);
 			auto result = co_await thread->getAddressSpace()->map(std::move(view),
-					0, 0, kPageSize,
+					0, 0, fileTableBytes,
 					AddressSpace::kMapPreferTop | AddressSpace::kMapProtRead);
 			assert(result);
 			clientFileTable = result.value();
@@ -555,6 +574,53 @@ namespace posix {
 			mbusHandle = *handleOutcome;
 		}
 
+		// Updates a slot of the client's file table and returns the handle that was stored before.
+		// Clients read slots locklessly; the seqlock (odd while updating) keeps them consistent.
+		// Must be called with fileTableMutex held.
+		coroutine<Handle> writeFileSlot(int fd, Handle handle, uint64_t fdPersonality) {
+			auto offset = sizeof(::posix::FdSlot) * fd;
+
+			::posix::FdSlot slot;
+			auto readOutcome = co_await fileTableMemory->copyFrom(offset,
+					&slot, sizeof(slot), fetchNone, {});
+			assert(readOutcome);
+			auto replaced = slot.handle;
+			auto seq = slot.sequence;
+
+			uint64_t oddSeq = seq + 1;
+			auto beginOutcome = co_await fileTableMemory->copyTo(
+					offset + offsetof(::posix::FdSlot, sequence),
+					&oddSeq, sizeof(oddSeq), fetchNone, {});
+			assert(beginOutcome);
+			std::atomic_thread_fence(std::memory_order_release);
+
+			slot.handle = handle;
+			slot.fdPersonality = fdPersonality;
+			slot.reserved = 0;
+			auto dataOutcome = co_await fileTableMemory->copyTo(
+					offset + offsetof(::posix::FdSlot, handle),
+					&slot.handle, sizeof(slot) - offsetof(::posix::FdSlot, handle),
+					fetchNone, {});
+			assert(dataOutcome);
+			std::atomic_thread_fence(std::memory_order_release);
+
+			uint64_t evenSeq = seq + 2;
+			auto endOutcome = co_await fileTableMemory->copyTo(
+					offset + offsetof(::posix::FdSlot, sequence),
+					&evenSeq, sizeof(evenSeq), fetchNone, {});
+			assert(endOutcome);
+
+			co_return replaced;
+		}
+
+		// Returns the file that fd refers to, or nullptr if fd is not open.
+		// Must be called with fileTableMutex held; the file may be destructed once it is released.
+		OpenFile *lookupFile(int fd) {
+			if(fd < 0 || static_cast<size_t>(fd) >= openFiles.size())
+				return nullptr;
+			return openFiles[fd];
+		}
+
 		coroutine<int> attachFile(smarter::shared_ptr<Thread, ActiveHandle> thread, OpenFile *file) {
 			auto handleOutcome = thread->getUniverse()->attachDescriptor(
 					AnyDescriptor::make<DescriptorType::lane>(file->clientLane, kHelRightInvoke));
@@ -562,29 +628,49 @@ namespace posix {
 				panicLogger() << "thor: Failed to attach file lane" << frg::endlog;
 			Handle handle = *handleOutcome;
 
-			::posix::FdSlot slot{
-				.sequence = 2,
-				.handle = handle,
-				.fdPersonality = ::posix::fdPersonalityDefault,
-				.reserved = 0,
-			};
+			co_await fileTableMutex.async_lock();
+			frg::unique_lock lock{frg::adopt_lock, fileTableMutex};
 
-			for(int fd = 0; fd < (int)openFiles.size(); ++fd) {
-				if(openFiles[fd])
-					continue;
+			int fd = std::ranges::distance(openFiles.begin(),
+					std::ranges::find(openFiles, nullptr));
+			if(static_cast<size_t>(fd) >= fileTableSlots)
+				panicLogger() << "thor: File table of " << _name
+						<< " is full (" << fileTableSlots << " slots)" << frg::endlog;
+			if(fd == (int)openFiles.size())
+				openFiles.push(file);
+			else
 				openFiles[fd] = file;
-				auto copyOutcome = co_await fileTableMemory->copyTo(sizeof(slot) * fd,
-						&slot, sizeof(slot), fetchNone, {});
-				assert(copyOutcome);
-				co_return fd;
-			}
+			file->numFds++;
 
-			int fd = openFiles.size();
-			openFiles.push(file);
-			auto copyOutcome = co_await fileTableMemory->copyTo(sizeof(slot) * fd,
-					&slot, sizeof(slot), fetchNone, {});
-			assert(copyOutcome);
+			co_await writeFileSlot(fd, handle, ::posix::fdPersonalityDefault);
 			co_return fd;
+		}
+
+		// Returns false if fd is not open.
+		coroutine<bool> closeFile(smarter::shared_ptr<Thread, ActiveHandle> thread, int fd) {
+			smarter::shared_ptr<Stream, LanePolicy> lane;
+			frg::optional<AnyDescriptor> descriptor;
+			{
+				co_await fileTableMutex.async_lock();
+				frg::unique_lock lock{frg::adopt_lock, fileTableMutex};
+
+				auto file = lookupFile(fd);
+				if(!file)
+					co_return false;
+
+				auto handle = co_await writeFileSlot(fd, kHelNullHandle, 0);
+				openFiles[fd] = nullptr;
+				descriptor = thread->getUniverse()->detachDescriptor(handle);
+
+				assert(file->numFds);
+				if(!--file->numFds)
+					lane = std::move(file->clientLane);
+			}
+			// Dropping the last reference to the client lane ends the file's request loop,
+			// which then destructs the file. Hence, the file must not be accessed after this.
+			descriptor = frg::null_opt;
+			lane = nullptr;
+			co_return true;
 		}
 
 		frg::string<KernelAlloc> _name;
@@ -599,6 +685,8 @@ namespace posix {
 		Handle hierarchyHandle;
 		// Keeps the universe of the threads open.
 		smarter::shared_ptr<Universe, AttachableHandle> universe;
+		// Protects openFiles and the contents of fileTableMemory.
+		async::mutex fileTableMutex;
 		frg::vector<OpenFile *, KernelAlloc> openFiles;
 		smarter::shared_ptr<AllocatedMemory> fileTableMemory;
 		VirtualAddr clientFileTable;
@@ -821,8 +909,10 @@ namespace posix {
 				MfsNode *module = nullptr;
 				bool byFd = (req->flags() & AT_EMPTY_PATH) && req->path().empty();
 				if(byFd) {
-					if((size_t)req->fd() < openFiles.size() && openFiles[req->fd()])
-						module = openFiles[req->fd()]->mfsNode;
+					co_await fileTableMutex.async_lock();
+					frg::unique_lock lock{frg::adopt_lock, fileTableMutex};
+					if(auto file = lookupFile(req->fd()); file)
+						module = file->mfsNode;
 				}else{
 					module = resolveModule(req->path());
 				}
@@ -878,12 +968,21 @@ namespace posix {
 					co_return;
 				}
 
-				assert((size_t)req->fd() < openFiles.size());
-				auto file = openFiles[req->fd()];
+				frg::optional<bool> isTerminal;
+				{
+					co_await fileTableMutex.async_lock();
+					frg::unique_lock lock{frg::adopt_lock, fileTableMutex};
+					if(auto file = lookupFile(req->fd()); file)
+						isTerminal = file->isTerminal;
+				}
 
 				managarm::posix::IsTtyResponse<KernelAlloc> resp(*kernelAlloc);
-				resp.set_error(managarm::posix::Errors::SUCCESS);
-				resp.set_mode(file->isTerminal ? 1 : 0);
+				if(isTerminal) {
+					resp.set_error(managarm::posix::Errors::SUCCESS);
+					resp.set_mode(*isTerminal ? 1 : 0);
+				}else{
+					resp.set_error(managarm::posix::Errors::NO_SUCH_FD);
+				}
 
 				frg::string<KernelAlloc> ser(*kernelAlloc);
 				resp.SerializeToString(&ser);
@@ -900,9 +999,11 @@ namespace posix {
 					co_return;
 				}
 
-				// TODO: for now we just ignore close requests.
+				bool closed = co_await closeFile(info.thread, req->fd());
+
 				managarm::posix::CloseResponse<KernelAlloc> resp(*kernelAlloc);
-				resp.set_error(managarm::posix::Errors::SUCCESS);
+				resp.set_error(closed ? managarm::posix::Errors::SUCCESS
+						: managarm::posix::Errors::NO_SUCH_FD);
 
 				frg::string<KernelAlloc> ser(*kernelAlloc);
 				resp.SerializeToString(&ser);
@@ -972,11 +1073,27 @@ namespace posix {
 						fileMemory = std::move(*memoryOutcome);
 					}
 				}else{
-					// TODO: improve error handling here.
-					assert((size_t)req->fd() < openFiles.size());
-					auto abstractFile = openFiles[req->fd()];
-					auto moduleFile = static_cast<initrd::OpenRegular *>(abstractFile);
-					fileMemory = moduleFile->module->getMemory();
+					{
+						co_await fileTableMutex.async_lock();
+						frg::unique_lock lock{frg::adopt_lock, fileTableMutex};
+						if(auto abstractFile = lookupFile(req->fd()); abstractFile) {
+							auto moduleFile = static_cast<initrd::OpenRegular *>(abstractFile);
+							fileMemory = moduleFile->module->getMemory();
+						}
+					}
+					if(!fileMemory) {
+						managarm::posix::VmMapResponse<KernelAlloc> resp(*kernelAlloc);
+						resp.set_error(managarm::posix::Errors::NO_SUCH_FD);
+
+						frg::string<KernelAlloc> ser(*kernelAlloc);
+						resp.SerializeToString(&ser);
+						frg::unique_memory<KernelAlloc> respBuffer{*kernelAlloc, ser.size()};
+						memcpy(respBuffer.data(), ser.data(), ser.size());
+						auto respError = co_await sendBuffer(conversation, std::move(respBuffer));
+						// TODO: improve error handling here.
+						assert(respError == Error::success);
+						continue;
+					}
 				}
 
 				smarter::shared_ptr<MemorySlice> slice;
@@ -1182,7 +1299,7 @@ namespace posix {
 					mbusHandle,
 					nullptr,
 					reinterpret_cast<::posix::FdSlot *>(clientFileTable),
-					0x1000 / sizeof(::posix::FdSlot),
+					fileTableSlots,
 					nullptr,
 					hierarchyHandle,
 				};
@@ -1348,7 +1465,7 @@ coroutine<void> runService(managarm::svrctl::Description<KernelAlloc> desc,
 	stdioFile->clientLane = std::move(stdioStream.get<1>());
 
 	spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(),
-			stdio::runStdioRequests(stdioStream.get<0>()));
+			stdio::runStdioRequests(stdioFile, stdioStream.get<0>()));
 
 	bool hasHardwareAccess = std::any_of(
 		desc.owned_tokens().begin(),
