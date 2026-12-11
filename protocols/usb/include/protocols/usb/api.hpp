@@ -14,7 +14,7 @@ namespace protocols::usb {
 struct Hub;
 
 
-enum class UsbError {
+enum class [[nodiscard]] UsbError {
 	none,
 	stall,
 	babble,
