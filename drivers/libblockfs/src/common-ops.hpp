@@ -546,7 +546,8 @@ doOpen(std::shared_ptr<void> object, bool write, bool read, bool append) {
 		co_await self->inodeMutex.async_lock();
 		frg::unique_lock inodeLock{frg::adopt_lock, self->inodeMutex};
 		timeLock = lockTimer.elapsed();
-		co_await self->updateTimes(clk::getRealtime(), std::nullopt, std::nullopt);
+		// Failing to update atime must not fail the open.
+		(void)co_await self->updateTimes(clk::getRealtime(), std::nullopt, std::nullopt);
 	}
 
 	helix::DispatcherPool::global().detach([] (smarter::shared_ptr<File> file, BaseFileSystem &fs,
