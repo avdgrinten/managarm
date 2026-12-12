@@ -25,7 +25,7 @@ enum class SynchronizeFlags : uint32_t {
 	dataOnly = 1,
 };
 
-enum class Error {
+enum class [[nodiscard]] Error {
 	none = 0,
 	fileNotFound = 1,
 	endOfFile = 2,

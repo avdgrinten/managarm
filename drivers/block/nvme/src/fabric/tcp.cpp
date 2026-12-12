@@ -361,7 +361,8 @@ async::result<void> TcpQueue::submitCommandToDevice(std::unique_ptr<Command> cmd
 	if(broken_)
 		co_return;
 
-	co_await sendExact(buf_.data(), capsuleCmd->ch.pduLength);
+	// sendExact() fails the queue on error, which completes the command.
+	(void)co_await sendExact(buf_.data(), capsuleCmd->ch.pduLength);
 }
 
 async::detached TcpQueue::sendH2CData(uint16_t slot, uint16_t transferTag, uint32_t offset, uint32_t length) {

@@ -1773,10 +1773,10 @@ struct HandleNodeRequest {
 
 		timespec ctime = {static_cast<time_t>(req.ctime_sec()), static_cast<long>(req.ctime_nsec())};
 
-		co_await node_ops->utimensat(node, atime, mtime, ctime);
+		auto error = co_await node_ops->utimensat(node, atime, mtime, ctime);
 
 		managarm::fs::SvrResponse resp;
-		resp.set_error(managarm::fs::Errors::SUCCESS);
+		resp.set_error(error | toFsError);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(
 			conversation,
@@ -2166,14 +2166,14 @@ struct HandleNodeRequest {
 		id = preamble.id();
 		logBragiRequest(req);
 
-		co_await node_ops->chown(
+		auto error = co_await node_ops->chown(
 		    node,
 		    (req.uid() == ~0U) ? std::nullopt : std::optional{req.uid()},
 		    (req.gid() == ~0U) ? std::nullopt : std::optional{req.gid()}
 		);
 
 		managarm::fs::ChownResponse resp;
-		resp.set_error(managarm::fs::Errors::SUCCESS);
+		resp.set_error(error | toFsError);
 
 		auto ser = resp.SerializeAsString();
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(

@@ -2660,8 +2660,10 @@ HelError helCreateThread(HelHandle hierarchy_handle, HelHandle universe_handle,
 	LoadBalancer::singleton().connect(new_thread.get(), cpu);
 	Scheduler::associate(new_thread.get(), &localScheduler.get(cpu));
 	Scheduler::resume(new_thread.get());
-	if(!(flags & kHelThreadStopped))
-		Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(new_thread));
+	if(!(flags & kHelThreadStopped)) {
+		if(auto e = Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(new_thread)); e != Error::success)
+			panicLogger() << "thor: Failed to resume new thread" << frg::endlog;
+	}
 
 	auto handleOutcome = this_universe->attachDescriptor(
 		AnyDescriptor::make<DescriptorType::thread>(

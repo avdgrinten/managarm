@@ -12,7 +12,7 @@
 #include <vector>
 
 struct DevicePathParser {
-	enum class Error {
+	enum class [[nodiscard]] Error {
 		invalidNodeArgument,
 		// Some device along the path is not published (yet); retrying later may succeed.
 		notYetAvailable,

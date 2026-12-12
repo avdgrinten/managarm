@@ -29,7 +29,9 @@ struct NoSmbios final : KernelBusObject {
 			co_return Error::protocolViolation;
 
 		infoLogger() << "thor: Dismissing conversation due to illegal HW request." << frg::endlog;
-		co_await dismiss(conversation);
+		auto dismissError = co_await dismiss(conversation);
+		if (dismissError != Error::success)
+			co_return dismissError;
 
 		co_return frg::success;
 	}
@@ -105,7 +107,7 @@ struct Smbios3 final : KernelBusObject {
 				co_return respError;
 
 			auto dataError = co_await sendBuffer(conversation, std::move(dataBuffer));
-			if (respError != Error::success)
+			if (dataError != Error::success)
 				co_return dataError;
 		} else if (preamble.id() == bragi::message_id<managarm::hw::GetSmbiosTableRequest>) {
 			managarm::hw::GetSmbiosTableReply<KernelAlloc> resp{*kernelAlloc};
@@ -123,12 +125,14 @@ struct Smbios3 final : KernelBusObject {
 				co_return respError;
 
 			auto dataError = co_await sendBuffer(conversation, std::move(dataBuffer));
-			if (respError != Error::success)
+			if (dataError != Error::success)
 				co_return dataError;
 		} else {
 			infoLogger() << "thor: Dismissing conversation due to illegal HW request."
 			             << frg::endlog;
-			co_await dismiss(conversation);
+			auto dismissError = co_await dismiss(conversation);
+			if (dismissError != Error::success)
+				co_return dismissError;
 		}
 
 		co_return frg::success;

@@ -415,7 +415,8 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 	LoadBalancer::singleton().connect(thread.get(), getCpuData());
 	Scheduler::associate(thread.get(), scheduler);
 	Scheduler::resume(thread.get());
-	Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(thread));
+	if(auto e = Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(thread)); e != Error::success)
+		panicLogger() << "thor: Failed to resume server thread" << frg::endlog;
 
 	// Listen to POSIX calls from the thread.
 	// Call this after resumeOther() to ensure that we do not see the initial interrupt.

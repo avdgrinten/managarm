@@ -481,9 +481,9 @@ HandleRequest::operator()(managarm::posix::PipeCreateRequest &&req,
 	} else {
 		resp.set_error((!r_fd ? r_fd.error() : w_fd.error()) | toPosixProtoError);
 		if (r_fd)
-			self->fileContext()->closeFile(r_fd.value());
+			(void)self->fileContext()->closeFile(r_fd.value());
 		if (w_fd)
-			self->fileContext()->closeFile(w_fd.value());
+			(void)self->fileContext()->closeFile(w_fd.value());
 	}
 
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,

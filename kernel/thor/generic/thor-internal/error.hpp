@@ -2,7 +2,7 @@
 
 namespace thor {
 
-enum class Error {
+enum class [[nodiscard]] Error {
 	success,
 	illegalArgs,
 	illegalObject,

@@ -110,7 +110,7 @@ struct Connection {
 // Errors.
 // ------------------------------------------------------------------------
 
-enum class Error {
+enum class [[nodiscard]] Error {
 	success,
 	protocolViolation,
 	noSuchEntity,

@@ -8,7 +8,7 @@
 #include <bragi/helpers-std.hpp>
 #include <helix/ipc.hpp>
 
-enum class DispatchError {
+enum class [[nodiscard]] DispatchError {
 	none, ///< No error
 	shutdown, ///< The IPC lane was shut down (e.g. due to a client exit)
 	ipcError, ///< An IPC error occured
