@@ -27,6 +27,7 @@ namespace command {
 namespace status {
 	arch::field<uint16_t, bool> transactionIrq(0, 1);
 	arch::field<uint16_t, bool> errorIrq(1, 1);
+	arch::field<uint16_t, bool> resumeDetect(2, 1);
 	arch::field<uint16_t, bool> hostSystemError(3, 1);
 	arch::field<uint16_t, bool> hostProcessError(4, 1);
 }
