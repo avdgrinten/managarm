@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Result, bail};
+use async_trait::async_trait;
 use managarm::hw::Error as HwError;
 use managarm::hw::pci::IoType;
 use managarm::hw::server::{BarDescriptor, CapDescriptor, FbInfo, serve_pci_device};
@@ -40,6 +41,7 @@ fn io_type_of(type_: BarType) -> IoType {
     }
 }
 
+#[async_trait(?Send)]
 impl managarm::hw::server::PciDevice for ServedEntity {
     fn num_msis(&self) -> u32 {
         let ServedEntity::Device(device) = self else {

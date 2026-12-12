@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
+use async_trait::async_trait;
 use managarm::hw::Error as HwError;
 use managarm::hw::server::{FbInfo, Framebuffer, serve_framebuffer};
 use managarm::kerncfg::{self, KernelDeviceResource, KernelDeviceResourceKind, KernelFramebuffer};
@@ -175,6 +176,7 @@ pub fn framebuffer_of(entity: &PciEntity) -> Option<&'static KernelDevice> {
 
 struct FreestandingFramebuffer(&'static KernelDevice);
 
+#[async_trait(?Send)]
 impl Framebuffer for FreestandingFramebuffer {
     fn fb_info(&self) -> FbInfo {
         self.0
