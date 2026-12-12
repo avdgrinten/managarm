@@ -258,6 +258,7 @@ async::detached Controller::_handleIrqs() {
 					 + fnr::literal{op_regs::status.offset()}
 			) & fnr::literal{static_cast<uint16_t>(status::transactionIrq(true)
 					| status::errorIrq(true)
+					| status::resumeDetect(true)
 					| status::hostProcessError(true)
 					| status::hostSystemError(true))},
 			[&] (auto usbsts) {
