@@ -6,11 +6,95 @@ use super::quirks_rpi4::upload_raspberry_pi4_vl805_firmware;
 
 use crate::acpi::PAGE_MASK;
 
-fn uhci_smi_disable(dev: &'static PciDevice) {
-    println!("sif:     Disabling UHCI SMI generation!");
+// USBLEGSUP is defined by the UHCI spec, revision 1.1, pp. 39
+const UHCI_USBLEGSUP: u16 = 0xC0;
+// The R/WC status bits of USBLEGSUP. Writing them with all other bits clear also disables SMI
+// generation, the port 60/64 traps and the routing of the controller's IRQ to its INTx line.
+const UHCI_USBLEGSUP_RWC: u16 = 0x8F00;
+
+// The registers in UHCI's I/O space, which BAR 4 maps.
+#[cfg(target_arch = "x86_64")]
+const UHCI_IO_BAR: usize = 4;
+#[cfg(target_arch = "x86_64")]
+const UHCI_IO_SIZE: usize = 0x20;
+#[cfg(target_arch = "x86_64")]
+const UHCI_USBCMD: usize = 0x00;
+#[cfg(target_arch = "x86_64")]
+const UHCI_USBINTR: usize = 0x04;
+#[cfg(target_arch = "x86_64")]
+const UHCI_USBCMD_HCRESET: u16 = 1 << 1;
+
+// Takes the controller away from the BIOS before any driver binds to it, such that SMM USB legacy
+// emulation neither traps port 60/64 accesses nor keeps driving the controller.
+fn uhci_bios_takeover(dev: &'static PciDevice) {
     let bus = dev.entity.parent_bus;
-    // USBLEGSUP is defined by UHCI, not by PCI.
-    unsafe { bus.write_config_half(dev.entity.slot, dev.entity.function, 0xC0, 0x2000) };
+    let legsup =
+        unsafe { bus.read_config_half(dev.entity.slot, dev.entity.function, UHCI_USBLEGSUP) };
+    println!("sif:     Taking UHCI controller over from the BIOS (USBLEGSUP {legsup:#06x})");
+    unsafe {
+        bus.write_config_half(
+            dev.entity.slot,
+            dev.entity.function,
+            UHCI_USBLEGSUP,
+            UHCI_USBLEGSUP_RWC,
+        )
+    };
+
+    #[cfg(target_arch = "x86_64")]
+    if let Err(err) = uhci_reset(dev) {
+        println!("sif:     Cannot access the UHCI registers: {err}");
+    }
+}
+
+// Stops the schedule that the BIOS left running, such that the controller neither performs DMA nor
+// raises IRQs until a driver binds to it. This has to come after disabling SMIs, as the BIOS might
+// set the controller up again otherwise.
+#[cfg(target_arch = "x86_64")]
+fn uhci_reset(dev: &'static PciDevice) -> hel::Result<()> {
+    use super::BarType;
+    use crate::EXPECT_LOCK;
+    use crate::pio::PioWindow;
+    use std::time::Duration;
+
+    let bar = dev
+        .entity
+        .bars
+        .lock()
+        .expect(EXPECT_LOCK)
+        .get(UHCI_IO_BAR)
+        .copied();
+    let Some(bar) = bar.filter(|bar| {
+        bar.allocated && bar.host_type == BarType::Io && bar.length >= UHCI_IO_SIZE as u64
+    }) else {
+        println!("sif:     UHCI I/O BAR is not usable, not resetting the controller");
+        return Ok(());
+    };
+
+    let base = bar.host_address as usize;
+    let window = PioWindow::new(base..base + UHCI_IO_SIZE)?;
+    let space = window.enable()?;
+
+    // SAFETY: the window covers the registers of the controller, which no driver accesses yet.
+    unsafe { space.scalar_store::<u16>(UHCI_USBCMD, UHCI_USBCMD_HCRESET) };
+    let mut reset_done = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_micros(100));
+        // SAFETY: as above.
+        if unsafe { space.scalar_load::<u16>(UHCI_USBCMD) } & UHCI_USBCMD_HCRESET == 0 {
+            reset_done = true;
+            break;
+        }
+    }
+    if !reset_done {
+        println!("sif:     UHCI controller reset timed out");
+    }
+
+    // SAFETY: as above.
+    unsafe {
+        space.scalar_store::<u16>(UHCI_USBINTR, 0);
+        space.scalar_store::<u16>(UHCI_USBCMD, 0);
+    }
+    Ok(())
 }
 
 fn switch_usb_ports_to_xhci(dev: &'static PciDevice) {
@@ -235,7 +319,7 @@ static QUIRKS: &[Quirk] = &[
         pci_class: Some(0x0C),
         pci_subclass: Some(0x03),
         pci_interface: Some(0x00),
-        func: uhci_smi_disable,
+        func: uhci_bios_takeover,
         ..DEFAULT_QUIRK
     },
     Quirk {
