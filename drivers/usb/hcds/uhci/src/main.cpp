@@ -251,6 +251,8 @@ async::result<void> Controller::initialize() {
 	// Enable interrupts.
 	_ioSpace.store(op_regs::irqEnable, irq::timeout(true) | irq::resume(true)
 			| irq::transaction(true) | irq::shortPacket(true));
+	// The BIOS takeover may have disabled the routing of the controller's IRQ.
+	co_await _hwDevice.storePciSpace(kPciLegacySupport, 2, legacy_support::pirqEnable);
 
 	_enumerator.observeHub(std::make_shared<RootHub>(this));
 	_handleIrqs();
@@ -1036,8 +1038,7 @@ async::detached bindController(mbus_ng::Entity entity) {
 	auto uhciEntity = (co_await mbus_ng::Instance::global().createEntity(
 				"uhci-controller", descriptor)).unwrap();
 
-	// TODO: Disable the legacy support registers of all UHCI devices
-	// before using one of them!
+	// sif takes the controller over from the BIOS before it publishes the device.
 	auto legsup = co_await device.loadPciSpace(kPciLegacySupport, 2);
 	std::cout << "uhci: Legacy support register: " << legsup << std::endl;
 

@@ -136,3 +136,8 @@ enum {
 	kPciLegacySupport = 0xC0
 };
 
+namespace legacy_support {
+	// Routes the controller's interrupt to its PCI INTx line.
+	inline constexpr uint16_t pirqEnable = 0x2000;
+}
+
