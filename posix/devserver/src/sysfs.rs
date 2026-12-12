@@ -22,7 +22,7 @@ pub trait Attribute: Send + Sync {
     }
 
     fn size(&self) -> u64 {
-        /// Some files report actual sizes but most files default to page size.
+        // Some files report actual sizes but most files default to page size.
         4096
     }
 

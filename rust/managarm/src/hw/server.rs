@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use bragi::Message;
 use hel::{Accept, Handle, PushDescriptor, ReceiveInline, SendBuffer, submit_async};
 
@@ -45,6 +46,7 @@ pub struct FbInfo {
     pub fb_type: u32,
 }
 
+#[async_trait(?Send)]
 pub trait PciDevice {
     fn bars(&self) -> [BarDescriptor; 6];
     fn capabilities(&self) -> Vec<CapDescriptor>;
@@ -104,6 +106,7 @@ pub trait PciDevice {
 }
 
 /// A framebuffer that is not attributed to a PCI device (or any other bus device).
+#[async_trait(?Send)]
 pub trait Framebuffer {
     fn fb_info(&self) -> FbInfo;
     fn access_fb_memory(&self) -> super::Result<Handle>;
