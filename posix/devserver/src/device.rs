@@ -344,6 +344,7 @@ impl Device {
         &self.name
     }
 
+    #[allow(dead_code)]
     pub fn parent(&self) -> Option<&Arc<Device>> {
         self.parent.as_ref()
     }
