@@ -127,11 +127,11 @@ async::result<protocols::fs::FileStats> getStats(std::shared_ptr<void> object) {
 	stats.uid = self->uid;
 	stats.gid = self->gid;
 	stats.accessTime.tv_sec = disk_inode->atime.sec;
-	stats.accessTime.tv_nsec = disk_inode->atime.sec;
+	stats.accessTime.tv_nsec = disk_inode->atime.nsec;
 	stats.dataModifyTime.tv_sec = disk_inode->mtime.sec;
-	stats.dataModifyTime.tv_nsec = disk_inode->mtime.sec;
+	stats.dataModifyTime.tv_nsec = disk_inode->mtime.nsec;
 	stats.anyChangeTime.tv_sec = disk_inode->ctime.sec;
-	stats.anyChangeTime.tv_nsec = disk_inode->ctime.sec;
+	stats.anyChangeTime.tv_nsec = disk_inode->ctime.nsec;
 
 	co_return stats;
 }
