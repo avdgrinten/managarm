@@ -41,6 +41,9 @@ namespace flags {
 		constexpr arch::field<uint32_t, uint8_t> iocqes{20, 4};
 		constexpr arch::field<uint32_t, uint8_t> iosqes{16, 4};
 		constexpr arch::field<uint32_t, uint8_t> shn{14, 2};
+		constexpr arch::field<uint32_t, uint8_t> ams{11, 3};
+		constexpr arch::field<uint32_t, uint8_t> mps{7, 4};
+		constexpr arch::field<uint32_t, uint8_t> css{4, 3};
 		constexpr arch::field<uint32_t, bool> enable{0, 1};
 	} // namespace cc
 
@@ -156,9 +159,16 @@ async::result<std::expected<void, Error>> PciExpressController::waitStatus(bool 
 }
 
 async::result<std::expected<void, Error>> PciExpressController::enable() {
-	auto cc = regs_.load(regs::cc);
-	auto new_val = cc / flags::cc::iosqes(6) / flags::cc::iocqes(4) / flags::cc::enable(true);
-	regs_.store(regs::cc, new_val);
+	// Build CC from scratch instead of keeping what the firmware left in it.
+	auto cc = arch::bit_value<uint32_t>{0}
+		/ flags::cc::css(0) // NVM command set.
+		/ flags::cc::mps(mps_)
+		/ flags::cc::ams(0) // Round robin arbitration.
+		/ flags::cc::shn(0)
+		/ flags::cc::iosqes(6) // 64 byte submission queue entries.
+		/ flags::cc::iocqes(4) // 16 byte completion queue entries.
+		/ flags::cc::enable(true);
+	regs_.store(regs::cc, cc);
 
 	co_return co_await waitStatus(true);
 }
@@ -211,6 +221,7 @@ async::result<std::expected<void, Error>> PciExpressController::reset() {
 				getpagesize() / 1024, mpsMin, mpsMax) << std::endl;
 		co_return std::unexpected{Error::Unsupported};
 	}
+	mps_ = mps;
 
 	if (!((cap & flags::cap::css) & 1)) {
 		std::cout << std::format(

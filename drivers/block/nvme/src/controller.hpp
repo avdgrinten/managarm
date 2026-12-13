@@ -143,6 +143,8 @@ private:
 
 	unsigned int queueDepth_;
 	uint32_t dbStride_;
+	// CC.MPS that matches the host page size.
+	uint8_t mps_;
 	// worst-case time for CSTS.RDY to change after toggling CC.EN (CAP.TO)
 	uint64_t readyTimeoutNs_;
 
