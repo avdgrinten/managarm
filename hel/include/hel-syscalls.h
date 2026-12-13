@@ -367,7 +367,10 @@ extern inline __attribute__ (( always_inline )) HelError helWriteFsBase(void *po
 };
 
 extern inline __attribute__ (( always_inline )) HelError helReadFsBase(void **pointer) {
-	return helSyscall1(kHelCallReadFsBase, (HelWord)pointer);
+	HelWord pointer_word;
+	HelError error = helSyscall0_1(kHelCallReadFsBase, &pointer_word);
+	*pointer = (void *)pointer_word;
+	return error;
 };
 
 extern inline __attribute__ (( always_inline )) HelError helWriteGsBase(void *pointer) {
@@ -375,7 +378,10 @@ extern inline __attribute__ (( always_inline )) HelError helWriteGsBase(void *po
 };
 
 extern inline __attribute__ (( always_inline )) HelError helReadGsBase(void **pointer) {
-	return helSyscall1(kHelCallReadGsBase, (HelWord)pointer);
+	HelWord pointer_word;
+	HelError error = helSyscall0_1(kHelCallReadGsBase, &pointer_word);
+	*pointer = (void *)pointer_word;
+	return error;
 };
 
 extern inline __attribute__ (( always_inline )) HelError helGetCurrentCpu(int *cpu) {
