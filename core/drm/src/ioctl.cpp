@@ -1738,6 +1738,54 @@ struct drm_core::File::HandleIoctl {
 	}
 };
 
+namespace {
+
+template<typename ...Messages>
+struct IoctlRequests {
+	template<typename Visitor>
+	static async::result<std::expected<void, DispatchError>>
+	dispatch(helix::BorrowedLane conversation, helix_ng::RecvInlineResult msg,
+			Visitor &visitor, drm_core::File *self) {
+		co_return co_await dispatchRequest<Messages...>(conversation, std::move(msg), visitor, self);
+	}
+};
+
+// Requests that core/drm handles itself, independently of the driver.
+using CoreIoctlRequests = IoctlRequests<
+	managarm::fs::DrmIoctlVersionRequest,
+	managarm::fs::DrmIoctlGetCapRequest,
+	managarm::fs::DrmIoctlGetResourcesRequest,
+	managarm::fs::DrmIoctlGetConnectorRequest,
+	managarm::fs::DrmIoctlGetEncoderRequest,
+	managarm::fs::DrmIoctlGetPlaneRequest,
+	managarm::fs::DrmIoctlCreateDumbRequest,
+	managarm::fs::DrmIoctlGetFb2Request,
+	managarm::fs::DrmIoctlAddFbRequest,
+	managarm::fs::DrmIoctlRmFbRequest,
+	managarm::fs::DrmIoctlMapDumbRequest,
+	managarm::fs::DrmIoctlGetCrtcRequest,
+	managarm::fs::DrmIoctlSetCrtcRequest,
+	managarm::fs::DrmIoctlPageFlipRequest,
+	managarm::fs::DrmIoctlDirtyFbRequest,
+	managarm::fs::DrmIoctlCursorRequest,
+	managarm::fs::DrmIoctlCursor2Request,
+	managarm::fs::DrmIoctlDestroyDumbRequest,
+	managarm::fs::DrmIoctlSetClientCapRequest,
+	managarm::fs::DrmIoctlObjGetPropertiesRequest,
+	managarm::fs::DrmIoctlGetPropertyRequest,
+	managarm::fs::DrmIoctlSetPropertyRequest,
+	managarm::fs::DrmIoctlGetPlaneResourcesRequest,
+	managarm::fs::DrmIoctlGetPropBlobRequest,
+	managarm::fs::DrmIoctlCreatePropBlobRequest,
+	managarm::fs::DrmIoctlDestroyPropBlobRequest,
+	managarm::fs::DrmIoctlAtomicRequest,
+	managarm::fs::DrmIoctlPrimeHandleToFdRequest,
+	managarm::fs::DrmIoctlPrimeFdToHandleRequest,
+	managarm::fs::DrmIoctlGemCloseRequest
+>;
+
+} // namespace
+
 async::result<void>
 drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 		helix::UniqueLane conversation) {
@@ -1748,38 +1796,7 @@ drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 
 	HandleIoctl visitor{id};
 
-	auto res = co_await dispatchRequest<
-		managarm::fs::DrmIoctlVersionRequest,
-		managarm::fs::DrmIoctlGetCapRequest,
-		managarm::fs::DrmIoctlGetResourcesRequest,
-		managarm::fs::DrmIoctlGetConnectorRequest,
-		managarm::fs::DrmIoctlGetEncoderRequest,
-		managarm::fs::DrmIoctlGetPlaneRequest,
-		managarm::fs::DrmIoctlCreateDumbRequest,
-		managarm::fs::DrmIoctlGetFb2Request,
-		managarm::fs::DrmIoctlAddFbRequest,
-		managarm::fs::DrmIoctlRmFbRequest,
-		managarm::fs::DrmIoctlMapDumbRequest,
-		managarm::fs::DrmIoctlGetCrtcRequest,
-		managarm::fs::DrmIoctlSetCrtcRequest,
-		managarm::fs::DrmIoctlPageFlipRequest,
-		managarm::fs::DrmIoctlDirtyFbRequest,
-		managarm::fs::DrmIoctlCursorRequest,
-		managarm::fs::DrmIoctlCursor2Request,
-		managarm::fs::DrmIoctlDestroyDumbRequest,
-		managarm::fs::DrmIoctlSetClientCapRequest,
-		managarm::fs::DrmIoctlObjGetPropertiesRequest,
-		managarm::fs::DrmIoctlGetPropertyRequest,
-		managarm::fs::DrmIoctlSetPropertyRequest,
-		managarm::fs::DrmIoctlGetPlaneResourcesRequest,
-		managarm::fs::DrmIoctlGetPropBlobRequest,
-		managarm::fs::DrmIoctlCreatePropBlobRequest,
-		managarm::fs::DrmIoctlDestroyPropBlobRequest,
-		managarm::fs::DrmIoctlAtomicRequest,
-		managarm::fs::DrmIoctlPrimeHandleToFdRequest,
-		managarm::fs::DrmIoctlPrimeFdToHandleRequest,
-		managarm::fs::DrmIoctlGemCloseRequest
-	>(conversation, std::move(msg), visitor, self);
+	auto res = co_await CoreIoctlRequests::dispatch(conversation, std::move(msg), visitor, self);
 
 	if (!res) {
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
