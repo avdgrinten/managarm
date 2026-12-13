@@ -1,0 +1,8 @@
+ACTION!="add", GOTO="managarm_sound_end"
+SUBSYSTEM!="pci", GOTO="managarm_sound_end"
+
+# HDA controllers, and the devices in uHDA's UHDA_MATCHING_DEVICES.
+ATTR{class}=="0x0403??", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/snd-hda.bin", GOTO="managarm_sound_end"
+ATTR{vendor}=="0x8086", ATTR{device}=="0xa0c8", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/snd-hda.bin", GOTO="managarm_sound_end"
+
+LABEL="managarm_sound_end"

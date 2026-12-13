@@ -1,20 +1,20 @@
+#include <charconv>
+#include <unordered_set>
+
 #include <helix/memory.hpp>
 #include <protocols/hw/client.hpp>
 #include <protocols/mbus/client.hpp>
+#include <protocols/svrctl/server.hpp>
 #include <uhda/uhda.h>
 
 #include "controller.hpp"
 
 namespace {
 
-struct PciDeviceId {
-	uint16_t vendor;
-	uint16_t device;
-};
-
-constexpr auto uhdaDevices = std::to_array<PciDeviceId>({UHDA_MATCHING_DEVICES});
-
 std::vector<std::unique_ptr<Controller>> globalControllers;
+
+// mbus IDs of the controllers that we are bound to.
+std::unordered_set<int64_t> boundControllers;
 
 } // namespace
 
@@ -141,46 +141,50 @@ async::detached bindController(mbus_ng::Entity entity) {
 	globalControllers.push_back(std::move(controller));
 }
 
-async::detached observeControllers() {
-	auto classFilter = mbus_ng::Conjunction{{
-		mbus_ng::EqualsFilter{"pci-class", std::format("{:02x}", UHDA_MATCHING_CLASS)},
-		mbus_ng::EqualsFilter{"pci-subclass", std::format("{:02x}", UHDA_MATCHING_SUBCLASS)}
-	}};
+async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
+	// Devices can be bound more than once (e.g., by init and again by udev).
+	if(!boundControllers.insert(base_id).second)
+		co_return protocols::svrctl::Error::success;
 
-	std::vector<mbus_ng::AnyFilter> filters;
-	filters.push_back(std::move(classFilter));
-
-	for (auto [vendor, device] : uhdaDevices) {
-		auto filter = mbus_ng::Conjunction{{
-			mbus_ng::EqualsFilter{"pci-vendor", std::format("{:04x}", vendor)},
-			mbus_ng::EqualsFilter{"pci-device", std::format("{:04x}", device)}
-		}};
-
-		filters.push_back(std::move(filter));
+	auto entity = co_await mbus_ng::Instance::global().getEntity(base_id);
+	auto properties = (co_await entity.getProperties()).unwrap();
+	// Returns the value of a hexadecimal PCI property, or -1 if it is missing or malformed.
+	auto hexProperty = [&] (const char *name) -> int {
+		auto item = std::get_if<mbus_ng::StringItem>(&properties[name]);
+		if(!item)
+			return -1;
+		int value;
+		auto [end, ec] = std::from_chars(item->value.data(),
+				item->value.data() + item->value.size(), value, 16);
+		if(ec != std::errc{} || end != item->value.data() + item->value.size())
+			return -1;
+		return value;
+	};
+	auto vendor = hexProperty("pci-vendor");
+	auto device = hexProperty("pci-device");
+	auto clazz = hexProperty("pci-class");
+	auto subclass = hexProperty("pci-subclass");
+	bool supported = (vendor >= 0 && device >= 0 && uhda_device_matches(vendor, device))
+			|| (clazz >= 0 && subclass >= 0 && uhda_class_matches(clazz, subclass));
+	if(!supported) {
+		boundControllers.erase(base_id);
+		co_return protocols::svrctl::Error::deviceNotSupported;
 	}
 
-	auto filter = mbus_ng::Disjunction{std::move(filters)};
-
-	auto enumerator = mbus_ng::Instance::global().enumerate(filter);
-	while (true) {
-		auto [_, events] = (co_await enumerator.nextEvents()).unwrap();
-
-		for (auto &event : events) {
-			if (event.type != mbus_ng::EnumerationEvent::Type::created)
-				continue;
-
-			auto entity = co_await mbus_ng::Instance::global().getEntity(event.id);
-			std::cout << "sound/hda: Detected controller" << std::endl;
-			bindController(std::move(entity));
-		}
-	}
+	std::cout << "sound/hda: Binding to controller " << base_id << std::endl;
+	bindController(std::move(entity));
+	co_return protocols::svrctl::Error::success;
 }
+
+constexpr protocols::svrctl::ControlOperations controlOps = {
+	.bind = bindDevice,
+};
 
 int main() {
 	std::cout << "sound/hda: Starting driver" << std::endl;
 
 	// Create this thread's run queue before starting coroutines on it.
 	helix::Dispatcher::global();
-	observeControllers();
+	async::detach(protocols::svrctl::serveControl(&controlOps));
 	async::run_forever(helix::currentDispatcher);
 }
