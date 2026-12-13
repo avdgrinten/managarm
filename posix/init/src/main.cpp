@@ -139,8 +139,6 @@ int main() {
 	if(auto e = runServer("block-ata"); !e)
 		std::println("init: Failed to run block-ata: {}", strerror(e.error()));
 #endif
-	if(auto e = runServer("snd-hda"); !e)
-		std::println("init: Failed to run snd-hda: {}", strerror(e.error()));
 
 	Cmdline cmdlineHelper{};
 	auto config = parseConfig(async::run(cmdlineHelper.get(), helix::currentDispatcher));
