@@ -169,7 +169,7 @@ async::result<bool> PciExpressController::reset() {
 	const auto doorbellsOffset = 0x1000;
 
 	queueDepth_ = std::min((cap & flags::cap::mqes) + 1, IO_QUEUE_DEPTH);
-	dbStride_ = 1 << (cap & flags::cap::dstrd);
+	dbStride_ = 4 << (cap & flags::cap::dstrd);
 
 	version_ = regs_.load(regs::vs);
 
@@ -192,7 +192,7 @@ async::result<bool> PciExpressController::reset() {
 		handleIrqs(std::move(*irq));
 	}
 
-	auto adminQ = std::make_unique<PciExpressQueue>(this, 0, 32, regs_.subspace(doorbellsOffset));
+	auto adminQ = std::make_unique<PciExpressQueue>(this, 0, 32, regs_.subspace(doorbellsOffset), dbStride_);
 	co_await adminQ->init();
 
 	uint32_t aqa = (31 << 16) | 31;
@@ -210,7 +210,7 @@ async::result<bool> PciExpressController::reset() {
 	co_await requestIoQueues(1, 1);
 
 	co_await setupIOQueueInterrupts(1, 1);
-	auto ioQ = std::make_unique<PciExpressQueue>(this, 1, queueDepth_, regs_.subspace(doorbellsOffset + 1 * 8 * dbStride_), 1);
+	auto ioQ = std::make_unique<PciExpressQueue>(this, 1, queueDepth_, regs_.subspace(doorbellsOffset + 2 * 1 * dbStride_), dbStride_, 1);
 	co_await ioQ->init();
 
 	if (co_await setupIoQueue(ioQ.get())) {

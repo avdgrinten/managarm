@@ -12,10 +12,12 @@ PciExpressQueue::PciExpressQueue(
     unsigned int qid,
     unsigned int depth,
     arch::mem_space doorbells,
+    uint32_t doorbellStride,
     size_t interruptVector
 )
 : Queue(controller, qid, depth),
   doorbells_(doorbells),
+  doorbellStride_{doorbellStride},
   sqTail_(0),
   cqHead_(0),
   cqPhase_(1),
@@ -72,7 +74,7 @@ int PciExpressQueue::handleIrq() {
 
 	if (found) {
 		freeSlotDoorbell_.raise();
-		doorbells_.store(arch::scalar_register<uint32_t>{0x4}, cqHead_);
+		doorbells_.store(arch::scalar_register<uint32_t>{doorbellStride_}, cqHead_);
 	}
 
 	return found;
