@@ -1,5 +1,8 @@
 #include <fcntl.h>
+#include <filesystem>
+#include <fnmatch.h>
 #include <format>
+#include <set>
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -190,6 +193,74 @@ async::result<int> bindServer(helix::UniqueLane &lane, int mbusId) {
 }
 
 // ----------------------------------------------------------------
+// Glob expansion for server description files.
+// ----------------------------------------------------------------
+
+// Supports *, ? and [...] within a path component, and ** to match zero or more directories.
+static bool isGlob(std::string_view pattern) {
+	return pattern.find_first_of("*?[") != std::string_view::npos;
+}
+
+static void expandGlobComponents(const std::filesystem::path &dir,
+		const std::vector<std::string> &components, size_t i, std::set<std::string> &out) {
+	namespace fs = std::filesystem;
+	std::error_code ec;
+
+	if(i == components.size()) {
+		if(fs::is_regular_file(dir, ec))
+			out.insert(dir.string());
+		return;
+	}
+
+	// Only descend into directories (e.g., * also matches regular files).
+	if(!fs::is_directory(dir, ec))
+		return;
+
+	auto &component = components[i];
+	if(component == "**") {
+		expandGlobComponents(dir, components, i + 1, out);
+		for(fs::directory_iterator it{dir, ec}; !ec && it != fs::directory_iterator{}; it.increment(ec)) {
+			if(it->is_directory(ec) && !it->is_symlink(ec))
+				expandGlobComponents(it->path(), components, i, out);
+		}
+	}else if(!isGlob(component)) {
+		expandGlobComponents(dir / component, components, i + 1, out);
+	}else{
+		for(fs::directory_iterator it{dir, ec}; !ec && it != fs::directory_iterator{}; it.increment(ec)) {
+			auto name = it->path().filename().string();
+			if(!fnmatch(component.c_str(), name.c_str(), FNM_PERIOD))
+				expandGlobComponents(it->path(), components, i + 1, out);
+		}
+	}
+}
+
+static std::set<std::string> expandGlob(const std::string &pattern) {
+	std::filesystem::path path{pattern};
+	std::vector<std::string> components;
+	for(auto &component : path.relative_path())
+		components.push_back(component.string());
+
+	std::set<std::string> out;
+	expandGlobComponents(path.root_path(), components, 0, out);
+	return out;
+}
+
+async::result<void> uploadDescriptionFiles(managarm::svrctl::Description &desc) {
+	for(auto &file : desc.files()) {
+		if(!isGlob(file.path())) {
+			co_await uploadFile(file.path().c_str());
+			continue;
+		}
+
+		auto matches = expandGlob(file.path());
+		if(matches.empty())
+			log("runsvr: Warning: %s does not match any files\n", file.path().c_str());
+		for(auto &match : matches)
+			co_await uploadFile(match.c_str());
+	}
+}
+
+// ----------------------------------------------------------------
 // Freestanding mbus functions.
 // ----------------------------------------------------------------
 
@@ -211,8 +282,7 @@ async::result<int> asyncMain(action act, std::string path) {
 
 			log("runsvr: Running %s\n", desc.name().c_str());
 
-			for(auto &file : desc.files())
-				co_await uploadFile(file.path().c_str());
+			co_await uploadDescriptionFiles(desc);
 
 			co_await runServer(desc);
 
@@ -230,8 +300,7 @@ async::result<int> asyncMain(action act, std::string path) {
 			auto id_str = getenv("MBUS_ID");
 			log("runsvr: Binding driver %s to mbus ID %s\n", desc.name().c_str(), id_str);
 
-			for(auto &file : desc.files())
-				co_await uploadFile(file.path().c_str());
+			co_await uploadDescriptionFiles(desc);
 
 			auto lane = co_await runServer(desc);
 			co_await bindServer(lane, std::stoi(id_str));
