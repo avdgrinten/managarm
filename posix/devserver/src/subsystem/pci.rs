@@ -166,6 +166,7 @@ async fn install_entity(
                 format!("0000:{bus_num:02x}:{slot_num:02x}.{function_num:x}"),
             )
             .uevent_extra("PCI_CLASS", format!("{class:X}{subclass:02X}{progif:02X}"))
+            .uevent_extra("PCI_ID", format!("{vendor:04X}:{device_id:04X}"))
             .attr("vendor", StaticAttribute::new(format!("0x{vendor:04x}\n")))
             .attr(
                 "device",

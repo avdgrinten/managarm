@@ -1,5 +1,5 @@
 executable('virtio-block', [ 'src/main.cpp', 'src/block.cpp' ],
-	dependencies : [ libblockfs_dep, virtio_core_dep ],
+	dependencies : [ libblockfs_dep, virtio_core_dep, svrctl_proto_dep ],
 	install : true
 )
 

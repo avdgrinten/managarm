@@ -1,5 +1,6 @@
 executable('posix-init',
 	'src/config.cpp',
+	'src/drivers.cpp',
 	'src/main.cpp',
 	'src/netserver.cpp',
 	'src/nvme.cpp',

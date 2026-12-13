@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <deque>
 #include <optional>
+#include <unordered_set>
 #include <iostream>
 
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <frg/cmdline.hpp>
 #include <helix/dispatcher-pool.hpp>
 #include <protocols/mbus/client.hpp>
+#include <protocols/svrctl/server.hpp>
 #include <protocols/usb/usb.hpp>
 #include <protocols/usb/api.hpp>
 #include <protocols/usb/client.hpp>
@@ -23,6 +25,9 @@ namespace {
 	// Set by block-usb.debug and block-usb.trace on the kernel command line.
 	bool logDebug = false;
 	bool logTrace = false;
+
+	// mbus IDs of the devices that we are bound to.
+	std::unordered_set<int64_t> boundDevices;
 }
 
 namespace proto = protocols::usb;
@@ -186,7 +191,8 @@ async::result<frg::expected<scsi::Error, size_t>> StorageDevice::runCommand_(con
 			info.data.size() - std::min<size_t>(csw.dataResidue, info.data.size()));
 }
 
-async::detached bindDevice(mbus_ng::Entity entity) {
+// Returns false if the device is not a supported mass storage device or cannot be probed.
+async::result<bool> setupDevice(mbus_ng::Entity entity) {
 	auto lane = (co_await entity.getRemoteLane()).unwrap();
 	auto device = proto::connect(std::move(lane));
 
@@ -203,7 +209,7 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 	if(!descriptorOrError) {
 		std::cout << "block-usb: mbus ID " << entity.id()
 				<< ": Failed to get configuration descriptor" << std::endl;
-		co_return;
+		co_return false;
 	}
 
 	auto cfg = proto::configurationRange(descriptorOrError.value());
@@ -211,7 +217,7 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 	auto configDesc = proto::configDescriptorFrom(cfg);
 	if(!configDesc) {
 		std::cout << "block-usb: Missing configuration descriptor" << std::endl;
-		co_return;
+		co_return false;
 	}
 	config_number = configDesc->configValue;
 
@@ -230,6 +236,9 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 		intf_protocol = intf.interfaceProtocol;
 	}
 
+	if(!intf_number)
+		co_return false;
+
 	if(logDebug)
 		std::cout << "block-usb: mbus ID " << entity.id()
 				<< ": interface class: 0x" << std::hex << intf_class.value()
@@ -239,7 +248,7 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 	if(intf_class.value() != protocols::usb::usb_class::mass_storage
 			|| intf_subclass.value() != 0x06
 			|| intf_protocol.value() != 0x50)
-		co_return;
+		co_return false;
 
 	if(logDebug)
 		std::cout << "block-usb: Detected USB device" << std::endl;
@@ -252,13 +261,48 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 		std::cout << "block-usb: mbus ID " << entity.id()
 				<< ": Failed to probe device" << std::endl;
 		delete storage_device;
-		co_return;
+		co_return false;
 	}
 
 	blockfs::runDevice(storage_device);
+	co_return true;
 }
 
-async::detached observeDevices() {
+// Probing can take long (or hang on a broken device), and binds are handled one at a time.
+// Hence, the device is set up in the background such that it does not block other binds.
+async::detached startDevice(mbus_ng::Entity entity) {
+	auto id = entity.id();
+	if(!(co_await setupDevice(std::move(entity))))
+		boundDevices.erase(id);
+}
+
+async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
+	// Devices can be bound more than once (e.g., by init and again by udev).
+	if(!boundDevices.insert(base_id).second)
+		co_return protocols::svrctl::Error::success;
+
+	auto entity = co_await mbus_ng::Instance::global().getEntity(base_id);
+	auto properties = (co_await entity.getProperties()).unwrap();
+	auto matches = [&] (const char *name, std::string_view value) {
+		auto item = std::get_if<mbus_ng::StringItem>(&properties[name]);
+		return item && item->value == value;
+	};
+	// Mass storage devices declare their class per interface.
+	if(!matches("usb.type", "device") || !matches("usb.class", "00")) {
+		boundDevices.erase(base_id);
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
+
+	startDevice(std::move(entity));
+	co_return protocols::svrctl::Error::success;
+}
+
+constexpr protocols::svrctl::ControlOperations controlOps = {
+	.bind = bindDevice,
+};
+
+// The command line options apply to all devices, so they are parsed before binding any.
+async::result<void> serve() {
 	Cmdline cmdlineHelper{};
 	auto cmdline = co_await cmdlineHelper.get();
 	frg::array args = {
@@ -267,23 +311,7 @@ async::detached observeDevices() {
 	};
 	frg::parse_arguments({cmdline.data(), cmdline.size()}, args);
 
-	auto filter = mbus_ng::Conjunction{{
-		mbus_ng::EqualsFilter{"usb.type", "device"},
-		mbus_ng::EqualsFilter{"usb.class", "00"}
-	}};
-
-	auto enumerator = mbus_ng::Instance::global().enumerate(filter);
-	while (true) {
-		auto [_, events] = (co_await enumerator.nextEvents()).unwrap();
-
-		for (auto &event : events) {
-			if (event.type != mbus_ng::EnumerationEvent::Type::created)
-				continue;
-
-			auto entity = co_await mbus_ng::Instance::global().getEntity(event.id);
-			bindDevice(std::move(entity));
-		}
-	}
+	co_await protocols::svrctl::serveControl(&controlOps);
 }
 
 // --------------------------------------------------------
@@ -295,7 +323,7 @@ int main() {
 
 	// Create this thread's run queue before starting coroutines on it.
 	helix::Dispatcher::global();
-	observeDevices();
+	async::detach(serve());
 	// This driver is not thread-safe yet; run the pool single threaded.
 	helix::DispatcherPool::global().setThreadCount(1);
 	helix::DispatcherPool::global().blockOn(

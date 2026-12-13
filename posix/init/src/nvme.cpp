@@ -69,25 +69,6 @@ async::result<void> waitForLink(Reactor &reactor, in_addr server) {
 
 } // namespace
 
-bool NvmeBinder::handle(const Uevent &uevent) {
-	if(lookup(uevent, "SUBSYSTEM") != "pci" || lookup(uevent, "PCI_CLASS") != "10802")
-		return true;
-
-	auto mbusId = lookup(uevent, "MBUS_ID");
-	if(mbusId.empty()) {
-		std::println("init: NVMe controller {} has no MBUS_ID", lookup(uevent, "DEVPATH"));
-		return true;
-	}
-
-	// Only launch one block-nvme per device, even if the device is reported more than once.
-	if(!nvmeDevices_.insert(std::string{mbusId}).second)
-		return true;
-
-	if(auto e = bindServer("block-nvme", mbusId); !e)
-		std::println("init: Failed to bind block-nvme: {}", strerror(e.error()));
-	return true;
-}
-
 async::result<void> startNvmeOf(Reactor &reactor, std::string netserver, std::string server) {
 	// netserver's TCP does not retransmit, so a SYN sent before a link is up would be lost.
 	in_addr addr{};

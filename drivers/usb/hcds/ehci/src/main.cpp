@@ -6,6 +6,7 @@
 #include <iostream>
 #include <memory>
 #include <print>
+#include <unordered_set>
 
 #include <arch/dma_pool.hpp>
 #include <async/result.hpp>
@@ -15,6 +16,7 @@
 #include <protocols/hw/client.hpp>
 #include <protocols/kernlet/compiler.hpp>
 #include <protocols/mbus/client.hpp>
+#include <protocols/svrctl/server.hpp>
 #include <protocols/usb/usb.hpp>
 #include <protocols/usb/api.hpp>
 #include <protocols/usb/server.hpp>
@@ -33,6 +35,9 @@ static const bool debugLinking = false;
 namespace proto = protocols::usb;
 
 std::vector<std::shared_ptr<Controller>> globalControllers;
+
+// mbus IDs of the controllers that we are bound to.
+std::unordered_set<int64_t> boundControllers;
 
 // ----------------------------------------------------------------
 // DeviceState
@@ -1162,27 +1167,32 @@ async::detached bindController(mbus_ng::Entity entity) {
 	globalControllers.push_back(std::move(controller));
 }
 
-async::detached observeControllers() {
-	auto filter = mbus_ng::Conjunction{{
-		mbus_ng::EqualsFilter{"pci-class", "0c"},
-		mbus_ng::EqualsFilter{"pci-subclass", "03"},
-		mbus_ng::EqualsFilter{"pci-interface", "20"}
-	}};
+async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
+	// Devices can be bound more than once (e.g., by init and again by udev).
+	if(!boundControllers.insert(base_id).second)
+		co_return protocols::svrctl::Error::success;
 
-	auto enumerator = mbus_ng::Instance::global().enumerate(filter);
-	while (true) {
-		auto [_, events] = (co_await enumerator.nextEvents()).unwrap();
-
-		for (auto &event : events) {
-			if (event.type != mbus_ng::EnumerationEvent::Type::created)
-				continue;
-
-			auto entity = co_await mbus_ng::Instance::global().getEntity(event.id);
-			std::cout << "ehci: Detected controller" << std::endl;
-			bindController(std::move(entity));
-		}
+	auto entity = co_await mbus_ng::Instance::global().getEntity(base_id);
+	auto properties = (co_await entity.getProperties()).unwrap();
+	auto matches = [&] (const char *name, std::string_view value) {
+		auto item = std::get_if<mbus_ng::StringItem>(&properties[name]);
+		return item && item->value == value;
+	};
+	if(!matches("pci-class", "0c")
+			|| !matches("pci-subclass", "03")
+			|| !matches("pci-interface", "20")) {
+		boundControllers.erase(base_id);
+		co_return protocols::svrctl::Error::deviceNotSupported;
 	}
+
+	std::cout << "ehci: Binding to controller " << base_id << std::endl;
+	bindController(std::move(entity));
+	co_return protocols::svrctl::Error::success;
 }
+
+constexpr protocols::svrctl::ControlOperations controlOps = {
+	.bind = bindDevice,
+};
 
 // --------------------------------------------------------
 // main() function
@@ -1195,7 +1205,7 @@ int main() {
 
 	// Create this thread's run queue before starting coroutines on it.
 	helix::Dispatcher::global();
-	observeControllers();
+	async::detach(protocols::svrctl::serveControl(&controlOps));
 	async::run_forever(helix::currentDispatcher);
 }
 

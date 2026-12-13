@@ -273,6 +273,7 @@ if build_drivers
 		'drivers/nic/90-managarm-nic.rules',
 		'drivers/usb/90-managarm-usb.rules',
 		'drivers/block/90-managarm-block.rules',
+		'drivers/sound/90-managarm-sound.rules',
 		'servers/vsockserver/90-managarm-vsock.rules'
 	]
 
