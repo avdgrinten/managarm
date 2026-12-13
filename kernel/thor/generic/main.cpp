@@ -618,12 +618,12 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallCreateUniverse: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateUniverse(&handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallTransferDescriptor: {
-		HelHandle out_handle;
+		HelHandle out_handle = kHelNullHandle;
 		*image.error() = helTransferDescriptor(
 			(HelHandle)arg0,
 			(HelHandle)arg1,
@@ -643,13 +643,13 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helCloseDescriptor((HelHandle)arg0, (HelHandle)arg1);
 	} break;
 	case kHelCallObtainHandle: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helObtainHandle((int)arg0, &handle);
 		*image.out0() = handle;
 	} break;
 
 	case kHelCallCreateQueue: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateQueue((const HelQueueParameters *)arg0, &handle);
 		*image.out0() = handle;
 	} break;
@@ -661,13 +661,13 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallAllocateMemory: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAllocateMemory((HelHandle)arg0, (size_t)arg1, (uint32_t)arg2,
 				(const HelAllocRestrictions *)arg3, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateKcovBuffer: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateKcovBuffer((size_t)arg0, &handle);
 		*image.out0() = handle;
 	} break;
@@ -678,38 +678,40 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helDisableCoverage((HelHandle)arg0);
 	} break;
 	case kHelCallCreateManagedMemory: {
-		HelHandle backing_handle, frontal_handle;
+		HelHandle backing_handle = kHelNullHandle;
+		HelHandle frontal_handle = kHelNullHandle;
 		*image.error() = helCreateManagedMemory((HelHandle)arg0, (size_t)arg1, (uint32_t)arg2,
 				&backing_handle, &frontal_handle);
 		*image.out0() = backing_handle;
 		*image.out1() = frontal_handle;
 	} break;
 	case kHelCallCreateSwapSpace: {
-		HelHandle backing_handle, swap_handle;
+		HelHandle backing_handle = kHelNullHandle;
+		HelHandle swap_handle = kHelNullHandle;
 		*image.error() = helCreateSwapSpace((HelHandle)arg0, (uint32_t)arg1,
 				&backing_handle, &swap_handle);
 		*image.out0() = backing_handle;
 		*image.out1() = swap_handle;
 	} break;
 	case kHelCallAllocateSwappableMemory: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAllocateSwappableMemory((HelHandle)arg0, (HelHandle)arg1,
 				(size_t)arg2, (uint32_t)arg3, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCopyOnWrite: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCopyOnWrite((HelHandle)arg0, (HelHandle)arg1, (HelHandle)arg2,
 				(uintptr_t)arg3, (size_t)arg4, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallAccessPhysical: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAccessPhysical((HelHandle)arg0, (uintptr_t)arg1, (size_t)arg2, (uint32_t)arg3, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateIndirectMemory: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateIndirectMemory((size_t)arg0, &handle);
 		*image.out0() = handle;
 	} break;
@@ -718,18 +720,18 @@ void handleSyscall(SyscallImageAccessor image) {
 				(HelHandle)arg2, (uintptr_t)arg3, (size_t)arg4);
 	} break;
 	case kHelCallCreateSliceView: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateSliceView((HelHandle)arg0, (uintptr_t)arg1, (size_t)arg2,
 				(uint32_t)arg3, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateSpace: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateSpace(&handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallExtendHierarchy: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helExtendHierarchy(
 			(HelHandle)arg0,
 			(const HelHierarchyParameters *)arg1,
@@ -741,13 +743,13 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helQueryHierarchy((HelHandle)arg0, (HelHierarchyStats *)arg1);
 	} break;
 	case kHelCallCreateDmaSpace: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateDmaSpace((HelHandle)arg0,
 				(const HelDmaReservedRegion *)arg1, (size_t)arg2, (uint32_t)arg3, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallAccessIommu: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAccessIommu((HelHandle)arg0, (uint32_t)arg1, (uint64_t)arg2, &handle);
 		*image.out0() = handle;
 	} break;
@@ -755,7 +757,7 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helConfigureIrq((HelHandle)arg0, (uint32_t)arg1, (uint32_t)arg2);
 	} break;
 	case kHelCallMapMemory: {
-		void *actual_pointer;
+		void *actual_pointer = nullptr;
 		*image.error() = helMapMemory((HelHandle)arg0, (HelHandle)arg1,
 				(void *)arg2, (uintptr_t)arg3, (size_t)arg4, (uint32_t)arg5, &actual_pointer);
 		*image.out0() = (Word)actual_pointer;
@@ -764,12 +766,12 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helUnmapMemory((HelHandle)arg0, (void *)arg1, (size_t)arg2);
 	} break;
 	case kHelCallPointerPhysical: {
-		uintptr_t physical;
+		uintptr_t physical = 0;
 		*image.error() = helPointerPhysical((HelHandle)arg0, (void *)arg1, &physical);
 		*image.out0() = physical;
 	} break;
 	case kHelCallMemoryInfo: {
-		size_t size;
+		size_t size = 0;
 		*image.error() = helMemoryInfo((HelHandle)arg0, &size);
 		*image.out0() = size;
 	} break;
@@ -781,12 +783,12 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helLoadahead((HelHandle)arg0, (uintptr_t)arg1, (size_t)arg2);
 	} break;
 	case kHelCallCreateVirtualizedSpace: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateVirtualizedSpace(&handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateVirtualizedCpu: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateVirtualizedCpu((HelHandle)arg0, &handle);
 		*image.out0() = handle;
 		break;
@@ -805,12 +807,12 @@ void handleSyscall(SyscallImageAccessor image) {
 		break;
 	}
 	case kHelCallGetRandomBytes: {
-		size_t actualSize;
+		size_t actualSize = 0;
 		*image.error() = helGetRandomBytes((void *)arg0, (size_t)arg1, &actualSize);
 		*image.out0() = actualSize;
 	} break;
 	case kHelCallCreateThread: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateThread((HelHandle)arg0, (HelHandle)arg1,
 				(HelHandle)arg2, (void *)arg3, (void *)arg4, (uint32_t)arg5, &handle);
 		*image.out0() = handle;
@@ -843,7 +845,7 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helWriteFsBase((void *)arg0);
 	} break;
 	case kHelCallReadFsBase: {
-		void *pointer;
+		void *pointer = nullptr;
 		*image.error() = helReadFsBase(&pointer);
 		*image.out0() = (Word)pointer;
 	} break;
@@ -851,18 +853,18 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helWriteGsBase((void *)arg0);
 	} break;
 	case kHelCallReadGsBase: {
-		void *pointer;
+		void *pointer = nullptr;
 		*image.error() = helReadGsBase(&pointer);
 		*image.out0() = (Word)pointer;
 	} break;
 	case kHelCallGetClock: {
-		uint64_t counter;
+		uint64_t counter = 0;
 		*image.error() = helGetClock(&counter);
 		*image.out0() = counter;
 	} break;
 	case kHelCallCreateStream: {
-		HelHandle lane1;
-		HelHandle lane2;
+		HelHandle lane1 = kHelNullHandle;
+		HelHandle lane2 = kHelNullHandle;
 		*image.error() = helCreateStream(&lane1, &lane2, (uint32_t) arg0);
 		*image.out0() = lane1;
 		*image.out1() = lane2;
@@ -879,18 +881,18 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallCreateOneshotEvent: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateOneshotEvent(&handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateBitsetEvent: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateBitsetEvent(&handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallCreateSequencedEvent: {
-		HelHandle waitHandle;
-		HelHandle raiseHandle;
+		HelHandle waitHandle = kHelNullHandle;
+		HelHandle raiseHandle = kHelNullHandle;
 		*image.error() = helCreateSequencedEvent(&waitHandle, &raiseHandle);
 		*image.out0() = waitHandle;
 		*image.out1() = raiseHandle;
@@ -899,13 +901,13 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helRaiseEvent((HelHandle)arg0);
 	} break;
 	case kHelCallAccessIrq: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAccessIrq((HelHandle)arg0, (uint32_t)arg1, (uint64_t)arg2, (uint64_t)arg3,
 				(const char *)arg4, &handle);
 		*image.out0() = handle;
 	} break;
 	case kHelCallHandleIrq: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helHandleIrq((HelHandle)arg0, &handle);
 		*image.out0() = handle;
 	} break;
@@ -920,7 +922,7 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallAccessIo: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helAccessIo((HelHandle)arg0, (uintptr_t *)arg1, (size_t)arg2, &handle);
 		*image.out0() = handle;
 	} break;
@@ -929,7 +931,7 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallBindKernlet: {
-		HelHandle bound_handle;
+		HelHandle bound_handle = kHelNullHandle;
 		*image.error() = helBindKernlet((HelHandle)arg0, (const HelKernletData *)arg1,
 				(size_t)arg2, &bound_handle);
 		*image.out0() = bound_handle;
@@ -942,7 +944,7 @@ void handleSyscall(SyscallImageAccessor image) {
 		*image.error() = helSetAffinity((HelHandle)arg0, (uint8_t *)arg1, (size_t)arg2);
 	} break;
 	case kHelCallGetCurrentCpu: {
-		int cpu;
+		int cpu = 0;
 		*image.error() = helGetCurrentCpu(&cpu);
 		*image.out0() = (Word)cpu;
 	} break;
@@ -952,7 +954,7 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 
 	case kHelCallCreateToken: {
-		HelHandle handle;
+		HelHandle handle = kHelNullHandle;
 		*image.error() = helCreateToken(&handle);
 		*image.out0() = handle;
 	} break;
