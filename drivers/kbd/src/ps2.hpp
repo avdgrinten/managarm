@@ -72,6 +72,15 @@ struct DeviceType {
 
 	bool hasScrollWheel = false;
 	bool has5Buttons = false;
+
+	// The keyboard ID was translated by the controller.
+	bool translated = false;
+};
+
+struct ScancodeSetInfo {
+	int set;
+	// The reply was translated by the controller.
+	bool translated;
 };
 
 struct Controller {
@@ -107,6 +116,10 @@ struct Controller {
 
 		mbus_ng::EntityId mbusParent() const {
 			return _controller->mbusParent_;
+		}
+
+		Controller *controller() const {
+			return _controller;
 		}
 
 		void pushByte(uint8_t byte);
@@ -148,7 +161,7 @@ struct Controller {
 		async::result<frg::expected<Ps2Error>>
 		submitCommand(device_cmd::SetScancodeSet tag, int set);
 
-		async::result<frg::expected<Ps2Error, int>>
+		async::result<frg::expected<Ps2Error, ScancodeSetInfo>>
 		submitCommand(device_cmd::GetScancodeSet tag);
 
 		async::detached processReports();
@@ -190,6 +203,9 @@ struct Controller {
 	void submitCommand(controller_cmd::SendBytePort2 tag);
 	bool submitCommand(controller_cmd::SelfTest);
 
+	// Enables translation for broken ECs that translate even when it is disabled.
+	void enableTranslation();
+
 private:
 	bool processData(int port);
 
@@ -200,6 +216,7 @@ private:
 	std::array<Port *, 2> _ports{};
 	bool _hasSecondPort = true;
 	bool _portsOwnData = false;
+	uint8_t _configuration = 0;
 
 	std::shared_ptr<protocols::hw::Device> _hwDevice;
 	mbus_ng::EntityId mbusParent_;
