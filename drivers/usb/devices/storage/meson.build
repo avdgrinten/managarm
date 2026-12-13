@@ -3,10 +3,4 @@ executable('storage', 'src/main.cpp',
 	install : true
 )
 
-custom_target('usb-storage-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'usb-storage.bin',
-	input : 'usb-storage.yml',
-	install : true,
-	install_dir : server
-)
+install_data('usb-storage.yml', install_dir : server)

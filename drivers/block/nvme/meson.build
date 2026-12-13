@@ -13,10 +13,4 @@ executable('block-nvme', src,
 	install : true
 )
 
-custom_target('block-nvme-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'block-nvme.bin',
-	input : 'block-nvme.yml',
-	install : true,
-	install_dir : server
-)
+install_data('block-nvme.yml', install_dir : server)

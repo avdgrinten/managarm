@@ -7,10 +7,4 @@ executable('block-ata', 'src/main.cpp',
 	install : true
 )
 
-custom_target('block-ata-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'block-ata.bin',
-	input : 'block-ata.yml',
-	install : true,
-	install_dir : server
-)
+install_data('block-ata.yml', install_dir : server)

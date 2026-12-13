@@ -15,10 +15,4 @@ executable('gfx_intel_lil', src,
 	install : true
 )
 
-custom_target('gfx-intel-lil-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'gfx-intel-lil.bin',
-	input : 'gfx-intel-lil.yml',
-	install : true,
-	install_dir : server
-)
+install_data('gfx-intel-lil.yml', install_dir : server)

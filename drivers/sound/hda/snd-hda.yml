@@ -1,0 +1,2 @@
+name: snd-hda
+exec: /usr/bin/snd-hda

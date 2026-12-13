@@ -3,10 +3,4 @@ executable('vsockserver', [ 'src/main.cpp', 'src/device.cpp', 'src/socket.cpp', 
 	install : true
 )
 
-custom_target('vsockserver-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'vsockserver.bin',
-	input : 'vsockserver.yml',
-	install : true,
-	install_dir : server
-)
+install_data('vsockserver.yml', install_dir : server)

@@ -3,10 +3,4 @@ executable('gfx_plainfb', 'src/main.cpp',
 	install : true
 )
 
-custom_target('gfx-plainfb-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'gfx-plainfb.bin',
-	input : 'gfx-plainfb.yml',
-	install : true,
-	install_dir : server
-)
+install_data('gfx-plainfb.yml', install_dir : server)

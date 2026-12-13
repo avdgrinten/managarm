@@ -3,10 +3,4 @@ executable('ehci', 'src/main.cpp',
 	install : true
 )
 
-custom_target('ehci-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'ehci.bin',
-	input : 'ehci.yml',
-	install : true,
-	install_dir : server
-)
+install_data('ehci.yml', install_dir : server)

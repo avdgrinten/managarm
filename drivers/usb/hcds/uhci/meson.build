@@ -7,10 +7,4 @@ executable('uhci', 'src/main.cpp',
 	install : true
 )
 
-custom_target('uhci-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'uhci.bin',
-	input : 'uhci.yml',
-	install : true,
-	install_dir : server
-)
+install_data('uhci.yml', install_dir : server)

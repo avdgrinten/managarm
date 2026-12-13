@@ -8,10 +8,4 @@ executable('gfx_virtio', src,
 	install : true
 )
 
-custom_target('gfx-virtio-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'gfx-virtio.bin',
-	input : 'gfx-virtio.yml',
-	install : true,
-	install_dir : server
-)
+install_data('gfx-virtio.yml', install_dir : server)

@@ -9,10 +9,4 @@ executable('snd-hda', src,
 	install : true
 )
 
-custom_target('snd-hda-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'snd-hda.bin',
-	input : 'sound-hda.yml',
-	install : true,
-	install_dir : server
-)
+install_data('snd-hda.yml', install_dir : server)

@@ -3,10 +3,4 @@ executable('mbus', 'src/main.cpp',
 	install : true
 )
 
-custom_target('mbus-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'mbus.bin',
-	input : 'mbus.yml',
-	install : true,
-	install_dir : server
-)
+install_data('mbus.yml', install_dir : server)
