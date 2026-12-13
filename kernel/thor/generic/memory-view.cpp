@@ -4055,14 +4055,34 @@ std::expected<smarter::shared_ptr<IndirectMemory>, Error> IndirectMemory::create
 	return ptr;
 }
 
-// The eviction queue is used to unmap removed indirections.
+// The eviction queue is used to unmap removed indirections and evictions of their memory.
 IndirectMemory::IndirectMemory(CtorToken, size_t length)
 : MemoryView{frg::allocate_intrusive_shared<EvictionQueue>(Allocator{})},
 	length_{length}, slots_{*kernelAlloc} { }
 
 IndirectMemory::~IndirectMemory() {
+	// All cleanup has already been done by dispose().
+}
+
+// Keeps the IndirectMemory alive while slots forward evictions to its eviction queue.
+coroutine<void> IndirectMemory::dispose() {
 	while(slots_.begin() != slots_.end())
-		releaseSlot_(slots_.erase(slots_.begin()));
+		co_await detachSlot_(slots_.erase(slots_.begin()));
+}
+
+coroutine<void> IndirectMemory::IndirectionSlot::evict(EvictMode mode,
+		uintptr_t evictOffset, size_t evictSize) {
+	auto begin = frg::max(evictOffset, offset);
+	auto end = frg::min(evictOffset + evictSize, offset + size);
+	if(begin >= end)
+		co_return;
+
+	if(mode == EvictMode::cleanRange) {
+		co_await owner->evictionQueue()->cleanRange(base + (begin - offset), end - begin);
+	} else {
+		assert(mode == EvictMode::breakRange);
+		co_await owner->evictionQueue()->breakRange(base + (begin - offset), end - begin);
+	}
 }
 
 smarter::shared_ptr<IndirectMemory::IndirectionSlot> IndirectMemory::resolve_(uintptr_t offset) {
@@ -4079,7 +4099,8 @@ smarter::shared_ptr<IndirectMemory::IndirectionSlot> IndirectMemory::resolve_(ui
 	return indirection->selfPtr.lock();
 }
 
-void IndirectMemory::releaseSlot_(IndirectionSlot *indirection) {
+coroutine<void> IndirectMemory::detachSlot_(IndirectionSlot *indirection) {
+	co_await indirection->memory->removeObserver(indirection);
 	indirection->selfPtr.policy().decrement();
 }
 
@@ -4173,10 +4194,10 @@ std::expected<void, Error> IndirectMemory::installIndirection(uintptr_t offset,
 	if(it != slots_.end() && (*it).second->first() <= indirection->last())
 		return std::unexpected{Error::alreadyExists};
 
+	// Observe before faults can resolve the slot, such that no eviction of their pages is missed.
+	indirection->memory->addObserver(indirection.get());
 	indirection.policy().increment();
 	slots_.insert(indirection->last(), indirection.get());
-	// TODO: Forward evictions of the memory to mappings of this view.
-	//       Until then, we must not observe it: an unserviced observer stalls all of its evictions.
 	return {};
 }
 
@@ -4198,7 +4219,7 @@ coroutine<frg::expected<Error>> IndirectMemory::removeIndirection(uintptr_t offs
 
 	// Mappings acknowledge only after in-flight faults that still resolved the slot have completed.
 	co_await evictionQueue()->breakRange(offset, size);
-	releaseSlot_(indirection);
+	co_await detachSlot_(indirection);
 	co_return {};
 }
 

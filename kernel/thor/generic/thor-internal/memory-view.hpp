@@ -1466,6 +1466,9 @@ public:
 	IndirectMemory(const IndirectMemory &) = delete;
 	~IndirectMemory();
 
+	// dispose() hook for allocate_rcu_shared().
+	coroutine<void> dispose();
+
 	IndirectMemory &operator= (const IndirectMemory &) = delete;
 
 	size_t getLength() override;
@@ -1485,12 +1488,15 @@ public:
 	bool canBeIndirectionTarget() override;
 
 private:
-	struct IndirectionSlot {
+	// Observes the target memory to forward its evictions to the mappings of the IndirectMemory.
+	struct IndirectionSlot final : MemoryObserver {
 		IndirectionSlot(IndirectMemory *owner, uintptr_t base,
 				smarter::shared_ptr<MemoryView> memory,
 				uintptr_t offset, size_t size, CachingFlags flags)
-		: owner{owner}, base{base}, memory{std::move(memory)}, offset{offset},
-			size{size}, flags{flags} { }
+		: MemoryObserver{offset, size}, owner{owner}, base{base}, memory{std::move(memory)},
+			offset{offset}, size{size}, flags{flags} { }
+
+		coroutine<void> evict(EvictMode mode, uintptr_t evictOffset, size_t evictSize) override;
 
 		// Offsets of the first and last byte of this slot within the IndirectMemory.
 		uintptr_t first() const { return base; }
@@ -1508,9 +1514,9 @@ private:
 	// Lock-free lookup of the slot that contains the given offset.
 	smarter::shared_ptr<IndirectionSlot> resolve_(uintptr_t offset);
 
-	// Drops the reference of slots_ after the slot was erased from slots_.
-	// Must not be called with mutex_ held.
-	void releaseSlot_(IndirectionSlot *indirection);
+	// Stops forwarding evictions and drops the reference of slots_
+	// after the slot was erased from slots_.
+	static coroutine<void> detachSlot_(IndirectionSlot *indirection);
 
 	size_t length_;
 	// Only protects writers to slots_; readers use RCU.
