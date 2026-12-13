@@ -1,5 +1,4 @@
 name: gfx-nvidia-open
 exec: /usr/bin/gfx_nvidia_open
 files:
-  - /usr/lib/firmware/nvidia/575.51.02/gsp_ga10x.bin
-  - /usr/lib/firmware/nvidia/575.51.02/gsp_tu10x.bin
+  - /usr/lib/firmware/nvidia/*/gsp_*.bin
