@@ -1696,11 +1696,12 @@ void Process::dumpRegisters() {
 				// If we are at the origin of a mount point, traverse that mount point.
 				ViewPath traversed;
 				if(vp.second.get() == vp.first->getOrigin().get()) {
-					if(!vp.first->getParent())
+					auto parent = vp.first->getParent();
+					if(!parent || vp.first->isDetached())
 						break;
 					auto anchor = vp.first->getAnchor();
 					assert(anchor); // Non-root mounts must have anchors in their parents.
-					traversed = ViewPath{vp.first->getParent(), vp.second};
+					traversed = ViewPath{std::move(parent), vp.second};
 				}else{
 					traversed = vp;
 				}

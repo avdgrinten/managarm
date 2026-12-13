@@ -406,7 +406,7 @@ async::result<frg::expected<protocols::fs::Error, void>> PathResolver::resolve(R
 			if(_currentPath == _rootPath) {
 				// We are at the root -- do not modify _currentPath at all.
 			}else if(_currentPath.second.get() == _currentPath.first->getOrigin().get()) {
-				if(auto parent = _currentPath.first->getParent(); parent) {
+				if(auto parent = _currentPath.first->getParent(); parent && !_currentPath.first->isDetached()) {
 					auto anchor = _currentPath.first->getAnchor();
 					assert(anchor); // Non-root mounts must have anchors in their parents.
 					auto anchorParent = anchor->getParent();
@@ -625,11 +625,12 @@ std::string ViewPath::getPath(ViewPath root) const {
 		// If we are at the origin of a mount point, traverse that mount point.
 		ViewPath traversed;
 		if(dir.second.get() == dir.first->getOrigin().get()) {
-			if(!dir.first->getParent())
+			auto parent = dir.first->getParent();
+			if(!parent || dir.first->isDetached())
 				break;
 			auto anchor = dir.first->getAnchor();
 			assert(anchor); // Non-root mounts must have anchors in their parents.
-			traversed = ViewPath{dir.first->getParent(), anchor};
+			traversed = ViewPath{std::move(parent), anchor};
 		}else{
 			traversed = dir;
 		}
