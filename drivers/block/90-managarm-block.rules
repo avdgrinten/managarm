@@ -3,5 +3,6 @@ SUBSYSTEM!="pci", GOTO="managarm_block_end"
 
 ATTR{class}=="0x010601", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/block-ahci.bin", GOTO="managarm_block_end"
 ATTR{class}=="0x010802", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/block-nvme.bin", GOTO="managarm_block_end"
+ATTR{vendor}=="0x1af4", ATTR{device}=="0x1001|0x1042", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/virtio-block.bin", GOTO="managarm_block_end"
 
 LABEL="managarm_block_end"
