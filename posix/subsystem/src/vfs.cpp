@@ -79,6 +79,37 @@ std::shared_ptr<MountView> MountView::getMount(smarter::shared_ptr<FsLink, LinkR
 	return *it;
 }
 
+MountWriteHold::MountWriteHold(std::shared_ptr<MountView> view) {
+	acquire(std::move(view));
+}
+
+MountWriteHold &MountWriteHold::operator=(MountWriteHold &&other) {
+	if (this != &other) {
+		if (view_)
+			view_->removeWrite();
+
+		view_ = std::move(other.view_);
+	}
+
+	return *this;
+}
+
+MountWriteHold::~MountWriteHold() {
+	if (view_)
+		view_->removeWrite();
+}
+
+bool MountWriteHold::acquire(std::shared_ptr<MountView> view) {
+	assert(!view_);
+
+	auto result = view->addWrite();
+	if (!result)
+		return false;
+
+	view_ = std::move(view);
+	return true;
+}
+
 namespace {
 
 std::shared_ptr<MountView> rootView;

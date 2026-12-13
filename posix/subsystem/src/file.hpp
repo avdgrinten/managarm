@@ -21,6 +21,7 @@
 
 #include "common.hpp"
 #include "link-rc.hpp"
+#include "mount-write-hold.hpp"
 
 struct File;
 struct MountView;
@@ -615,6 +616,10 @@ public:
 		return _mount;
 	}
 
+	void setWriteHold(MountWriteHold writeHold) {
+		writeHold_ = std::move(writeHold);
+	}
+
 	// This is the link that was used to open the file.
 	// Note that this might not be the only link that can be used
 	// to reach the file's inode.
@@ -737,6 +742,7 @@ private:
 	FileKind kind_;
 	StructName _structName;
 	const std::shared_ptr<MountView> _mount;
+	MountWriteHold writeHold_;
 
 	DefaultOps _defaultOps;
 

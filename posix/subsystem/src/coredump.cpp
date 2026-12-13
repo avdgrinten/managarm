@@ -17,7 +17,8 @@ async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>> creat
 	if (!resolveResult)
 		co_return resolveResult.error() | toPosixError;
 
-	if (resolver.currentView()->isReadOnly())
+	MountWriteHold writeHold{resolver.currentView()};
+	if (!writeHold)
 		co_return Error::readOnlyFilesystem;
 
 	auto directory = resolver.currentLink();
@@ -27,6 +28,9 @@ async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>> creat
 
 	auto link = linkResult.value();
 	auto fileResult = co_await link->getTarget()->open(proc, resolver.currentView(), std::move(link), semanticRead | semanticWrite);
+	if (fileResult)
+		fileResult.value()->setWriteHold(std::move(writeHold));
+
 	co_return fileResult;
 }
 

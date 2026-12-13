@@ -16,6 +16,7 @@
 
 #include "file.hpp"
 #include "fs.hpp"
+#include "mount-write-hold.hpp"
 
 using ResolveFlags = uint32_t;
 
@@ -77,11 +78,36 @@ struct MountView : std::enable_shared_from_this<MountView> {
 	}
 
 	uint64_t flags() const {
-		return flags_;
+		return flags_.load(std::memory_order_relaxed);
 	}
 
 	bool isReadOnly() const {
 		return flags() & MS_RDONLY;
+	}
+
+	std::expected<void, Error> setFlags(uint64_t flags) {
+		std::unique_lock lock{stateMutex_};
+		if (!isReadOnly() && (flags & MS_RDONLY)) {
+			if (writeCount_.load(std::memory_order_relaxed))
+				return std::unexpected{Error::busy};
+		}
+
+		flags_.store(flags, std::memory_order_relaxed);
+		return {};
+	}
+
+	std::expected<void, Error> addWrite() {
+		std::shared_lock lock{stateMutex_};
+		if (isReadOnly())
+			return std::unexpected{Error::readOnlyFilesystem};
+
+		writeCount_.fetch_add(1, std::memory_order_relaxed);
+		return {};
+	}
+
+	void removeWrite() {
+		std::shared_lock lock{stateMutex_};
+		writeCount_.fetch_sub(1, std::memory_order_relaxed);
 	}
 
 	std::shared_ptr<MountView> getParent() const;
@@ -120,7 +146,11 @@ struct MountView : std::enable_shared_from_this<MountView> {
 private:
 
 	uint64_t mountId_;
+	std::shared_mutex stateMutex_;
+	// Protected by stateMutex_
 	std::atomic<uint64_t> flags_;
+	// Protected by stateMutex_
+	std::atomic<uint64_t> writeCount_ = 0;
 	std::shared_ptr<MountView> _parent;
 	smarter::shared_ptr<FsLink, LinkRc> _anchor;
 	smarter::shared_ptr<FsLink, LinkRc> _origin;

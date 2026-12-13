@@ -251,7 +251,8 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 		co_return {};
 	}
 
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -331,7 +332,8 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 		co_return {};
 	}
 
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -431,7 +433,8 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 		co_return {};
 	}
 
-	if(new_resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{new_resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -511,7 +514,8 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 		resolver.nextComponent(),
 		req.target_path());
 
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -697,7 +701,9 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		.getPath(self->fsContext()->getRoot()),
 		new_resolver.nextComponent());
 
-	if(resolver.currentView()->isReadOnly() || new_resolver.currentView()->isReadOnly()) {
+	MountWriteHold newWriteHold{new_resolver.currentView()};
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold || !newWriteHold) {
 		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -776,7 +782,8 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
 		co_return {};
 	}
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -834,7 +841,8 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
 		co_return {};
 	}
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -1200,7 +1208,8 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		targetMount = resolver.currentView();
 	}
 
-	if(targetMount && targetMount->isReadOnly()) {
+	MountWriteHold writeHold;
+	if(targetMount && !writeHold.acquire(targetMount)) {
 		co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -1271,7 +1280,8 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 		targetMount = resolver.currentView();
 	}
 
-	if(targetMount && targetMount->isReadOnly()) {
+	MountWriteHold writeHold;
+	if(targetMount && !writeHold.acquire(targetMount)) {
 		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -1350,7 +1360,8 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 		targetMount = resolver.currentView();
 	}
 
-	if(targetMount && targetMount->isReadOnly()) {
+	MountWriteHold writeHold;
+	if(targetMount && !writeHold.acquire(targetMount)) {
 		co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}
@@ -1485,8 +1496,9 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto directoryLink = resolver.currentLink();
 		auto directory = directoryLink->getTarget();
 
+		MountWriteHold writeHold{resolver.currentView()};
 		std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error> linkResult;
-		if(resolver.currentView()->isReadOnly()) {
+		if(!writeHold) {
 			auto existing = co_await directory->getLink(directoryLink.get(), resolver.nextComponent());
 			if(!existing)
 				linkResult = std::unexpected{existing.error() == Error::noSuchFile ? Error::readOnlyFilesystem : existing.error()};
@@ -1510,7 +1522,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 			co_return {};
 		}
 
-		if(resolver.currentView()->isReadOnly() && writesToMount(node->getType())) {
+		if(writesToMount(node->getType()) && !writeHold) {
 			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 			co_return {};
 		}
@@ -1524,6 +1536,9 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		}
 		file = fileResult.value();
 		assert(file);
+
+		if(writesToMount(node->getType()))
+			file->setWriteHold(std::move(writeHold));
 	}else{
 		ResolveFlags resolveFlags = 0;
 
@@ -1566,7 +1581,8 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 				co_return {};
 			}
 
-			if(resolver.currentView()->isReadOnly() && writesToMount(target->getType())) {
+			MountWriteHold fileWriteHold;
+			if(writesToMount(target->getType()) && !fileWriteHold.acquire(resolver.currentView())) {
 				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 				co_return {};
 			}
@@ -1578,6 +1594,9 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 				co_return {};
 			}
 			file = fileResult.value();
+
+			if(writesToMount(target->getType()))
+				file->setWriteHold(std::move(fileWriteHold));
 		}
 	}
 
@@ -1696,7 +1715,8 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 		co_return {};
 	}
 
-	if(resolver.currentView()->isReadOnly()) {
+	MountWriteHold writeHold{resolver.currentView()};
+	if(!writeHold) {
 		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
 		co_return {};
 	}

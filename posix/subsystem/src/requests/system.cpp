@@ -80,13 +80,11 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 
 	constexpr uint64_t attrFlags = MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME | MS_RELATIME |
 			MS_STRICTATIME;
-	constexpr uint64_t acceptedFlags = attrFlags | MS_SILENT;
+	constexpr uint64_t acceptedFlags = attrFlags | MS_SILENT | MS_REMOUNT;
 	if(flags & ~acceptedFlags) {
 		co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
 		co_return {};
 	}
-	flags &= attrFlags;
-
 	auto resolveResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.target_path(), self.get());
 	if(!resolveResult) {
@@ -95,50 +93,74 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 	}
 	auto target = resolveResult.value();
 
-	if(req.fs_type() == "procfs" || req.fs_type() == "proc") {
-		co_await target.first->mount(target.second, getProcfs(), flags);
-	}else if(req.fs_type() == "sysfs") {
-		co_await target.first->mount(target.second, co_await devserver::getSysfsRoot(), flags);
-	}else if(req.fs_type() == "devtmpfs") {
-		co_await target.first->mount(target.second, getDevtmpfs(), flags);
-	}else if(req.fs_type() == "tmpfs") {
-		auto res = tmp_fs::createRoot(self.get(), req.mount_data());
-		if (!res) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError);
-			co_return {};
-		}
-		co_await target.first->mount(target.second, *res, flags);
-	}else if(req.fs_type() == "devpts") {
-		co_await target.first->mount(target.second, pts::getFsRoot(), flags);
-	}else if(req.fs_type() == "cgroup2") {
-		co_await target.first->mount(target.second, getCgroupfs(), flags);
-	}else{
-		if(req.fs_type() != "ext2" && req.fs_type() != "btrfs") {
-			std::cout << "posix: Trying to mount unsupported FS of type: " << req.fs_type() << std::endl;
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
+	if (flags & MS_REMOUNT) {
+		if (target.second.get() != target.first->getOrigin().get()) {
+			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
 			co_return {};
 		}
 
-		auto sourceResult = co_await resolve(self->fsContext()->getRoot(),
-				self->fsContext()->getWorkingDirectory(), req.path(), self.get());
-		if(!sourceResult) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, sourceResult.error() | toPosixError | toPosixProtoError);
+		auto wasReadOnly = target.first->isReadOnly();
+		auto setFlagsResult = target.first->setFlags(flags & attrFlags);
+		if (!setFlagsResult) {
+			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, setFlagsResult.error() | toPosixProtoError);
 			co_return {};
 		}
-		auto source = sourceResult.value();
-		assert(source.second);
-		assert(source.second->getTarget()->getType() == VfsType::blockDevice);
-		auto device = blockRegistry.get(source.second->getTarget()->readDevice());
-		if(!device) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
-			co_return {};
+
+		if (!wasReadOnly && (flags & MS_RDONLY)) {
+			auto e = co_await target.second->getTarget()->superblock()->synchronize(protocols::fs::SynchronizeFlags::none);
+			if (e != Error::success) {
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, e | toPosixProtoError);
+				co_return {};
+			}
 		}
-		auto link = co_await device->mount(req.fs_type());
-		if(!link) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError);
-			co_return {};
+	} else {
+		flags &= attrFlags;
+
+		if(req.fs_type() == "procfs" || req.fs_type() == "proc") {
+			co_await target.first->mount(target.second, getProcfs(), flags);
+		}else if(req.fs_type() == "sysfs") {
+			co_await target.first->mount(target.second, co_await devserver::getSysfsRoot(), flags);
+		}else if(req.fs_type() == "devtmpfs") {
+			co_await target.first->mount(target.second, getDevtmpfs(), flags);
+		}else if(req.fs_type() == "tmpfs") {
+			auto res = tmp_fs::createRoot(self.get(), req.mount_data());
+			if (!res) {
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError);
+				co_return {};
+			}
+			co_await target.first->mount(target.second, *res, flags);
+		}else if(req.fs_type() == "devpts") {
+			co_await target.first->mount(target.second, pts::getFsRoot(), flags);
+		}else if(req.fs_type() == "cgroup2") {
+			co_await target.first->mount(target.second, getCgroupfs(), flags);
+		}else{
+			if(req.fs_type() != "ext2" && req.fs_type() != "btrfs") {
+				std::cout << "posix: Trying to mount unsupported FS of type: " << req.fs_type() << std::endl;
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
+				co_return {};
+			}
+
+			auto sourceResult = co_await resolve(self->fsContext()->getRoot(),
+					self->fsContext()->getWorkingDirectory(), req.path(), self.get());
+			if(!sourceResult) {
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, sourceResult.error() | toPosixError | toPosixProtoError);
+				co_return {};
+			}
+			auto source = sourceResult.value();
+			assert(source.second);
+			assert(source.second->getTarget()->getType() == VfsType::blockDevice);
+			auto device = blockRegistry.get(source.second->getTarget()->readDevice());
+			if(!device) {
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
+				co_return {};
+			}
+			auto link = co_await device->mount(req.fs_type());
+			if(!link) {
+				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError);
+				co_return {};
+			}
+			co_await target.first->mount(target.second, std::move(link.value()), flags, source);
 		}
-		co_await target.first->mount(target.second, std::move(link.value()), flags, source);
 	}
 
 	logRequest(logRequests, self, "MOUNT", "succeeded");

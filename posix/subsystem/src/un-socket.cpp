@@ -827,7 +827,9 @@ public:
 				co_return protocols::fs::Error::fileNotFound;
 			if(!resolver.hasComponent())
 				co_return protocols::fs::Error::addressInUse;
-			if(resolver.currentView()->isReadOnly())
+
+			MountWriteHold writeHold{resolver.currentView()};
+			if(!writeHold)
 				co_return protocols::fs::Error::readOnlyFilesystem;
 
 			auto parentLink = resolver.currentLink();
