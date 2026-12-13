@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "config.hpp"
+#include "drivers.hpp"
 #include "log.hpp"
 #include "netserver.hpp"
 #include "nvme.hpp"
@@ -30,23 +31,6 @@
 bool logDiscovery = false;
 
 namespace {
-
-// The debugging UART, essential bus and storage drivers, and the HDA sound driver.
-constexpr std::string_view earlyServers[] = {
-#if defined (__x86_64__)
-	"uart",
-	"ehci",
-#endif
-	"xhci",
-	"virtio-block",
-#if defined (__x86_64__)
-	"block-ata",
-#endif
-	"block-ahci",
-	"block-nvme",
-	"usb-storage",
-	"snd-hda",
-};
 
 // Brings up the drivers that are needed to access the root partition.
 // Returns the device node of the root partition.
@@ -93,7 +77,7 @@ std::string runDiscovery(const Config &config) {
 	Reactor reactor{*socket};
 
 	// The rules exist before the coldplug, so they handle the uevents of all devices.
-	NvmeBinder nvmeBinder{reactor};
+	DriverBinder driverBinder{reactor};
 	RootSearch rootSearch{reactor, config.root};
 	std::optional<NetserverBinder> netserverBinder;
 	if(!config.netserverDevice.empty()) {
@@ -148,10 +132,15 @@ int main() {
 
 	std::println("init: Entering first stage");
 
-	for(auto name : earlyServers) {
-		if(auto e = runServer(name); !e)
-			std::println("init: Failed to run {}: {}", name, strerror(e.error()));
-	}
+#if defined (__x86_64__)
+	// The devices of these servers do not generate uevents, so the DriverBinder cannot bind them.
+	if(auto e = runServer("uart"); !e)
+		std::println("init: Failed to run uart: {}", strerror(e.error()));
+	if(auto e = runServer("block-ata"); !e)
+		std::println("init: Failed to run block-ata: {}", strerror(e.error()));
+#endif
+	if(auto e = runServer("snd-hda"); !e)
+		std::println("init: Failed to run snd-hda: {}", strerror(e.error()));
 
 	Cmdline cmdlineHelper{};
 	auto config = parseConfig(async::run(cmdlineHelper.get(), helix::currentDispatcher));
