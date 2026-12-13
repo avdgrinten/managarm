@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <smarter.hpp>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -39,6 +40,26 @@ public:
 	virtual std::tuple<int, int, int> driverVersion() = 0;
 	//returns name, desc, date
 	virtual std::tuple<std::string, std::string, std::string> driverInfo() = 0;
+
+	/**
+	 * Creates the File of a newly opened fd; @p self is this Device.
+	 * Drivers that need per-File state (e.g. a GPU context) return a subclass of File.
+	 */
+	virtual smarter::shared_ptr<File> createFile(std::shared_ptr<Device> self);
+
+	/**
+	 * Returns the posix::FdPersonality that is announced to POSIX on DEV_OPEN.
+	 * Drivers with a driver-specific uAPI return their own personality so that clients know
+	 * which driver ioctl messages to send.
+	 */
+	virtual uint64_t fdPersonality();
+
+	/**
+	 * Handles an ioctl request message that core/drm does not know (i.e., a driver-specific one).
+	 * The default implementation dismisses the conversation.
+	 */
+	virtual async::result<void> driverIoctl(File &file, uint32_t id,
+			helix_ng::RecvInlineResult msg, helix::UniqueLane conversation);
 
 	void setupCrtc(Crtc *crtc);
 	void setupEncoder(Encoder *encoder);

@@ -1742,6 +1742,10 @@ namespace {
 
 template<typename ...Messages>
 struct IoctlRequests {
+	static bool contains(uint32_t id) {
+		return ((id == bragi::message_id<Messages>) || ...);
+	}
+
 	template<typename Visitor>
 	static async::result<std::expected<void, DispatchError>>
 	dispatch(helix::BorrowedLane conversation, helix_ng::RecvInlineResult msg,
@@ -1793,6 +1797,11 @@ drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 		co_await ostContext.create();
 
 	auto self = static_cast<drm_core::File *>(object);
+
+	if (!CoreIoctlRequests::contains(id)) {
+		co_await self->_device->driverIoctl(*self, id, std::move(msg), std::move(conversation));
+		co_return;
+	}
 
 	HandleIoctl visitor{id};
 

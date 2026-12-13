@@ -41,7 +41,7 @@ struct Event {
  */
 struct File {
 	File(std::shared_ptr<Device> device);
-	~File();
+	virtual ~File();
 
 	struct HandleIoctl;
 

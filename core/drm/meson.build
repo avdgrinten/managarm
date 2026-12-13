@@ -16,7 +16,7 @@ elif arch == 'aarch64'
 	src += 'aarch64-src/copy-fp.S'
 endif
 
-deps = [ libarch, fs_proto_dep, hw_proto_dep, mbus_proto_dep, frigg, core_dep ]
+deps = [ libarch, fs_proto_dep, hw_proto_dep, mbus_proto_dep, posix_extra_dep, frigg, core_dep ]
 inc = [ 'include' ]
 
 headers = [
