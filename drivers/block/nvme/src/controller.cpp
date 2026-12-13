@@ -92,8 +92,11 @@ async::detached PciExpressController::handleIrqs(helix::UniqueDescriptor irq) {
 		irqSequence = awaitResult.sequence();
 
 		int found = 0;
-		for (auto &q : activeQueues_) {
-			found |= static_cast<PciExpressQueue *>(q.get())->handleIrq();
+
+		// Completions resume their waiters inline, which may append to activeQueues_ (see reset()).
+		// Index instead of holding iterators across handleIrq().
+		for (size_t i = 0; i < activeQueues_.size(); i++) {
+			found |= static_cast<PciExpressQueue *>(activeQueues_[i].get())->handleIrq();
 		}
 
 		regs_.store(regs::intmc, 1);
