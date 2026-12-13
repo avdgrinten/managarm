@@ -8,7 +8,8 @@
 namespace thor {
 
 static inline constexpr uint64_t tlbiValue(uint16_t asid, uint64_t va = 0) {
-	return (uint64_t(asid) << 48) | (va >> 12);
+	// Only VA[55:12] is part of the operand: the bits above it are the TTL hint and the ASID.
+	return (uint64_t(asid) << 48) | ((va >> 12) & ((uint64_t(1) << 44) - 1));
 }
 
 void invalidateAsid(int asid) {
