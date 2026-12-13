@@ -1375,3 +1375,127 @@ head(128):
 	Errors error;
 	uint32 prime_handle;
 }
+
+// Driver ioctls of virtio-gpu (DRM_IOCTL_VIRTGPU_*). These are only sent on fds
+// with posix::fdPersonalityDrmVirtgpu.
+
+message DrmVirtgpuGetParamRequest 149 {
+head(128):
+	uint64 param;
+}
+
+message DrmVirtgpuGetParamReply 150 {
+head(128):
+	Errors error;
+	int64 value;
+}
+
+// The reply is followed by a buffer of `size` bytes containing the capset.
+message DrmVirtgpuGetCapsRequest 151 {
+head(128):
+	uint32 cap_set_id;
+	uint32 cap_set_ver;
+	uint32 size;
+}
+
+message DrmVirtgpuGetCapsReply 152 {
+head(128):
+	Errors error;
+	uint32 size;
+}
+
+message DrmVirtgpuResourceCreateRequest 153 {
+head(128):
+	uint32 target;
+	uint32 format;
+	uint32 bind;
+	uint32 width;
+	uint32 height;
+	uint32 depth;
+	uint32 array_size;
+	uint32 last_level;
+	uint32 nr_samples;
+	uint32 flags;
+	uint32 size;
+}
+
+message DrmVirtgpuResourceCreateReply 154 {
+head(128):
+	Errors error;
+	uint32 bo_handle;
+	uint32 res_handle;
+}
+
+message DrmVirtgpuResourceInfoRequest 155 {
+head(128):
+	uint32 bo_handle;
+}
+
+message DrmVirtgpuResourceInfoReply 156 {
+head(128):
+	Errors error;
+	uint32 res_handle;
+	uint32 size;
+	uint32 blob_mem;
+}
+
+message DrmVirtgpuMapRequest 157 {
+head(128):
+	uint32 handle;
+}
+
+message DrmVirtgpuMapReply 158 {
+head(128):
+	Errors error;
+	uint64 offset;
+}
+
+// The request is followed by a buffer of `size` bytes containing the command stream
+// and a buffer of `num_bo_handles` uint32 BO handles.
+message DrmVirtgpuExecbufferRequest 159 {
+head(128):
+	uint32 flags;
+	uint32 size;
+	uint32 num_bo_handles;
+	uint32 ring_idx;
+	uint32 num_in_syncobjs;
+	uint32 num_out_syncobjs;
+}
+
+message DrmVirtgpuExecbufferReply 160 {
+head(128):
+	Errors error;
+}
+
+// Implements both DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST and DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST.
+message DrmVirtgpuTransferRequest 161 {
+head(128):
+	uint8 to_host;
+	uint32 bo_handle;
+	uint32 box_x;
+	uint32 box_y;
+	uint32 box_z;
+	uint32 box_w;
+	uint32 box_h;
+	uint32 box_d;
+	uint32 level;
+	uint32 offset;
+	uint32 stride;
+	uint32 layer_stride;
+}
+
+message DrmVirtgpuTransferReply 162 {
+head(128):
+	Errors error;
+}
+
+message DrmVirtgpuWaitRequest 163 {
+head(128):
+	uint32 handle;
+	uint32 flags;
+}
+
+message DrmVirtgpuWaitReply 164 {
+head(128):
+	Errors error;
+}
