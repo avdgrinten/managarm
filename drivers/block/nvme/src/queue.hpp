@@ -53,7 +53,7 @@ protected:
 struct PciExpressController;
 
 struct PciExpressQueue final : Queue {
-	PciExpressQueue(PciExpressController *controller, unsigned int index, unsigned int depth, arch::mem_space doorbells, size_t interruptVector = 0);
+	PciExpressQueue(PciExpressController *controller, unsigned int index, unsigned int depth, arch::mem_space doorbells, uint32_t doorbellStride, size_t interruptVector = 0);
 
 	async::result<void> init() override;
 	async::detached run() override;
@@ -73,6 +73,7 @@ struct PciExpressQueue final : Queue {
 
 private:
 	arch::mem_space doorbells_;
+	uint32_t doorbellStride_;
 	spec::CompletionEntry *cqes_;
 	void *sqCmds_;
 

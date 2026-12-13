@@ -23,6 +23,12 @@ enum class ControllerType {
 	FabricsTcp,
 };
 
+enum class Error {
+	Timeout,
+	HardwareError,
+	Unsupported,
+};
+
 struct Controller {
 	Controller(int64_t parentId, std::string location, ControllerType type) : parentId_{parentId}, location_{location}, type_{type} {}
 	virtual ~Controller() = default;
@@ -137,15 +143,18 @@ private:
 
 	unsigned int queueDepth_;
 	uint32_t dbStride_;
+	// CC.MPS that matches the host page size.
+	uint8_t mps_;
+	// worst-case time for CSTS.RDY to change after toggling CC.EN (CAP.TO)
+	uint64_t readyTimeoutNs_;
 
-	uint64_t irqSequence_;
 	InterruptMode irqMode_;
 
-	async::result<bool> reset();
+	async::result<std::expected<void, Error>> reset();
 
-	async::result<void> waitStatus(bool enabled);
-	async::result<void> enable();
-	async::result<void> disable();
+	async::result<std::expected<void, Error>> waitStatus(bool enabled);
+	async::result<std::expected<void, Error>> enable();
+	async::result<std::expected<void, Error>> disable();
 
 	async::result<Command::Result> requestIoQueues(uint16_t sqs, uint16_t cqs);
 	async::result<bool> setupIoQueue(PciExpressQueue *q);
