@@ -80,15 +80,19 @@ struct ARMCursorPolicy {
 			if (!(pte & kPageUser))
 				return false;
 
-			if (flags & page_access::execute && (pte & kPagePXN))
-				return false;
-		} else {
 			if (flags & page_access::execute && (pte & kPageXN))
 				return false;
-		}
 
-		if (flags & page_access::write && !(pte & kPageShouldBeWritable))
-			return false;
+			if (flags & page_access::write && !(pte & kPageShouldBeWritable))
+				return false;
+		} else {
+			if (flags & page_access::execute && (pte & kPagePXN))
+				return false;
+
+			// Kernel pages are not dirty-tracked, so kPageShouldBeWritable is never set for them.
+			if (flags & page_access::write && (pte & kPageRO))
+				return false;
+		}
 
 		return true;
 	}
