@@ -436,6 +436,18 @@ head(128):
 	Errors error;
 }
 
+message UnmountRequest 253 {
+head(128):
+	int32 flags;
+tail:
+	string path;
+}
+
+message UnmountResponse 254 {
+head(128):
+	Errors error;
+}
+
 message SwaponRequest 249 {
 head(128):
 	int32 flags;
