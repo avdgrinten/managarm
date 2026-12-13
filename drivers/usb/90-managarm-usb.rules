@@ -1,4 +1,5 @@
 ACTION!="add", GOTO="managarm_usb_end"
+SUBSYSTEM=="pci", GOTO="managarm_usb_hcd"
 SUBSYSTEM!="usb", GOTO="managarm_usb_end"
 
 ATTR{idVendor}=="1a86", ATTR{idProduct}=="5523", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/usb-serial.bin", GOTO="managarm_usb_end"
@@ -8,5 +9,11 @@ ATTR{idVendor}=="0403", ATTR{idProduct}=="6001", RUN+="/usr/bin/runsvr --fork bi
 # match CDC devices
 ATTR{bDeviceClass}=="02", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/netserver.bin", GOTO="managarm_usb_end"
 ATTR{bDeviceClass}=="00", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/netserver.bin", GOTO="managarm_usb_end"
+
+GOTO="managarm_usb_end"
+
+# Host controllers. EHCI is only bound by init, which does so on x86_64 only.
+LABEL="managarm_usb_hcd"
+ATTR{class}=="0x0c0330", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/xhci.bin", GOTO="managarm_usb_end"
 
 LABEL="managarm_usb_end"
