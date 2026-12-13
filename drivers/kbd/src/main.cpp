@@ -20,6 +20,7 @@
 
 #include "spec.hpp"
 #include "ps2.hpp"
+#include "mouse/alps.hpp"
 #include "mouse/elantech.hpp"
 
 namespace {
@@ -380,6 +381,10 @@ async::result<void> Controller::Port::init() {
 	} else if (_deviceType.mouse) {
 		if (auto probe = co_await ElantechTouchpadDevice::probe(this); probe) {
 			_device = std::make_unique<ElantechTouchpadDevice>(this, probe.value());
+		} else if (auto probe = co_await AlpsTouchpadDevice::probe(this); probe) {
+			// TODO: Support ALPS absolute mode. Until then, MouseDevice resets the touchpad
+			// into PS/2 compatible relative mode.
+			_device = std::make_unique<MouseDevice>(this);
 		} else {
 			_device = std::make_unique<MouseDevice>(this);
 		}

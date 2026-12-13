@@ -4,6 +4,7 @@ endif
 
 kbd_sources = files(
 	'src/main.cpp',
+	'src/mouse/alps.cpp',
 	'src/mouse/elantech.cpp',
 )
 
