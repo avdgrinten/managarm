@@ -2,6 +2,7 @@
 #include <bit>
 #include <expected>
 #include <format>
+#include <print>
 #include <helix/timer.hpp>
 #include <protocols/mbus/client.hpp>
 #include <unistd.h>
@@ -14,7 +15,7 @@ namespace regs {
 	constexpr arch::scalar_register<uint32_t> intms{0xc};
 	constexpr arch::scalar_register<uint32_t> intmc{0x10};
 	constexpr arch::bit_register<uint32_t> cc{0x14};
-	constexpr arch::scalar_register<uint32_t> csts{0x1c};
+	constexpr arch::bit_register<uint32_t> csts{0x1c};
 	constexpr arch::scalar_register<uint32_t> aqa{0x24};
 	constexpr arch::scalar_register<uint64_t> asq{0x28};
 	constexpr arch::scalar_register<uint64_t> acq{0x30};
@@ -39,11 +40,13 @@ namespace flags {
 	namespace cc {
 		constexpr arch::field<uint32_t, uint8_t> iocqes{20, 4};
 		constexpr arch::field<uint32_t, uint8_t> iosqes{16, 4};
+		constexpr arch::field<uint32_t, uint8_t> shn{14, 2};
 		constexpr arch::field<uint32_t, bool> enable{0, 1};
 	} // namespace cc
 
 	namespace csts {
-		constexpr int ready = 1 << 0;
+		constexpr arch::field<uint32_t, bool> cfs{1, 1};
+		constexpr arch::field<uint32_t, bool> ready{0, 1};
 	} // namespace csts
 } // namespace flags
 
@@ -145,10 +148,8 @@ async::detached PciExpressController::handleMsis(helix::UniqueDescriptor irq, si
 }
 
 async::result<std::expected<void, Error>> PciExpressController::waitStatus(bool enabled) {
-	auto readyBit = enabled ? flags::csts::ready : 0;
-
 	if (!co_await helix::kindaBusyWait(readyTimeoutNs_, [&] {
-		    return (regs_.load(regs::csts) & flags::csts::ready) == readyBit;
+		    return (regs_.load(regs::csts) & flags::csts::ready) == enabled;
 	    }))
 		co_return std::unexpected{Error::Timeout};
 	co_return {};
@@ -164,8 +165,22 @@ async::result<std::expected<void, Error>> PciExpressController::enable() {
 
 async::result<std::expected<void, Error>> PciExpressController::disable() {
 	auto cc = regs_.load(regs::cc);
-	auto new_val = cc / flags::cc::enable(false);
-	regs_.store(regs::cc, new_val);
+	auto csts = regs_.load(regs::csts);
+
+	// Resetting the controller is how the host recovers from a fatal status.
+	bool fatal = csts & flags::csts::cfs;
+	if(fatal)
+		std::println("block/nvme: Controller reports a fatal status, resetting it");
+
+	// Clearing CC.EN while the controller is still becoming ready is undefined, so let it finish
+	// first. This happens if the firmware has enabled the controller right before handing over. A
+	// controller with a fatal status may never become ready.
+	if((cc & flags::cc::enable) && !(csts & flags::csts::ready) && !fatal) {
+		if(auto e = co_await waitStatus(true); !e)
+			co_return e;
+	}
+
+	regs_.store(regs::cc, cc / flags::cc::enable(false) / flags::cc::shn(0));
 
 	co_return co_await waitStatus(false);
 }
