@@ -1,8 +1,11 @@
 #!/usr/bin/python3
 
+import argparse
+import glob
+import json
 import os
 import stat
-import argparse
+import struct
 
 parser = argparse.ArgumentParser(description = 'Generate a managarm initrd')
 parser.add_argument('-t', '--triple', dest = 'arch',
@@ -13,95 +16,142 @@ parser.add_argument('-o', '--out', type=str, default='initrd.cpio')
 
 args = parser.parse_args()
 
-class Entry:
-	__slots__ = ('is_dir', 'source')
-
-	def __init__(self, is_dir=False, source=None):
-		self.is_dir = is_dir
-		self.source = source
-
-file_dict = dict()
-
-def add_dir(rel_path):
-	file_dict[rel_path] = Entry(is_dir=True)
-
-def add_file(src_prefix, tree_prefix, filename):
-	src_path = os.path.join(src_prefix, filename)
-	rel_path = os.path.join(tree_prefix, filename)
-	file_dict[rel_path] = Entry(source=src_path)
-
-# Add all the files.
-
-add_dir('lib')
-add_dir('usr')
-add_dir('usr/bin')
-add_dir('usr/lib')
-if args.arch != 'riscv64-managarm':
-	add_dir('usr/lib64')
-add_dir('usr/lib/managarm')
-add_dir('usr/lib/managarm/server')
-
-# The kernel
-add_file('usr/managarm/bin', '', 'thor')
-
-# Runtime libraries.
-add_file('lib', 'lib', args.arch + '-mlibc-ld.so')
-add_file('usr/lib', 'usr/lib', 'libhelix.so')
-add_file('usr/lib', 'usr/lib', 'libc.so')
-add_file('usr/lib', 'usr/lib', 'libm.so')
-add_file('usr/lib', 'usr/lib', 'liblewis.so')
-add_file('usr/lib', 'usr/lib', 'libz.so.1')
-add_file('usr/lib', 'usr/lib', 'libvirtio_core.so')
-add_file('usr/lib', 'usr/lib', 'libarch.so')
-add_file('usr/lib', 'usr/lib', 'libfs_protocol.so')
-add_file('usr/lib', 'usr/lib', 'libhw_protocol.so')
-add_file('usr/lib', 'usr/lib', 'libkernlet_protocol.so')
-add_file('usr/lib', 'usr/lib', 'libmbus.so')
-add_file('usr/lib', 'usr/lib', 'libostrace_protocol.so')
-add_file('usr/lib', 'usr/lib', 'libsvrctl_protocol.so')
-add_file('usr/lib', 'usr/lib', 'libusb_protocol.so')
-if args.arch == 'riscv64-managarm':
-	add_file('usr/lib', 'usr/lib', 'libgcc_s.so.1')
-	add_file('usr/lib', 'usr/lib', 'libstdc++.so.6')
-else:
-	add_file('usr/lib64', 'usr/lib64', 'libgcc_s.so.1')
-	add_file('usr/lib64', 'usr/lib64', 'libstdc++.so.6')
-
-# User-space core components.
-add_file('usr/bin', 'usr/bin', 'sif')
-add_file('usr/bin', 'usr/bin', 'swapserver')
-add_file('usr/bin', 'usr/bin', 'mbus')
-add_file('usr/bin', 'usr/bin', 'kernletcc')
-add_file('usr/bin', 'usr/bin', 'posix-devserver')
-add_file('usr/bin', 'usr/bin', 'clocktracker')
-add_file('usr/bin', 'usr/bin', 'posix-subsystem')
-add_file('usr/bin', 'usr/bin', 'posix-init')
-
-# Essential drivers.
-add_file('usr/lib', 'usr/lib', 'libblockfs.so')
-add_file('usr/bin', 'usr/bin', 'ehci')
-add_file('usr/bin', 'usr/bin', 'xhci')
-add_file('usr/bin', 'usr/bin', 'netserver')
-add_file('usr/bin', 'usr/bin', 'block-ahci')
-add_file('usr/bin', 'usr/bin', 'block-nvme')
-add_file('usr/bin', 'usr/bin', 'storage')
-add_file('usr/bin', 'usr/bin', 'virtio-block')
-add_file('usr/bin', 'usr/bin', 'virtio-console')
-add_file('usr/bin', 'usr/bin', 'dmalog')
-
+# Servers that are started by thor or by posix-init before the root file system is mounted.
+servers = [
+	'sif', 'swapserver', 'dmalog', 'kernletcc', 'posix-devserver', 'clocktracker', 'mbus',
+	'netserver', 'posix-subsystem', 'tty-virtio-console',
+	'xhci', 'virtio-block', 'block-ahci', 'block-nvme', 'usb-storage',
+]
 if args.arch == 'x86_64-managarm':
-	add_file('usr/bin', 'usr/bin', 'uhci')
-	add_file('usr/bin', 'usr/bin', 'block-ata')
-	add_file('usr/bin', 'usr/bin', 'uart')
+	servers += ['ehci', 'uhci', 'block-ata', 'uart']
 
-# Essential utilities.
-add_file('usr/bin', 'usr/bin', 'runsvr')
+# Programs that are not started from a server description.
+programs = ['/usr/bin/posix-init', '/usr/bin/runsvr']
 
-# Server descriptions.
-for fname in os.listdir(os.path.join(args.sysroot, 'usr/lib/managarm/server')):
-	if not fname.endswith('.bin'):
-		continue
-	add_file('usr/lib/managarm/server', 'usr/lib/managarm/server', fname)
+# Maps paths in the initrd to paths in the sysroot.
+file_dict = {'thor': 'usr/managarm/bin/thor'}
+
+def add_file(path):
+	path = path.lstrip('/')
+	file_dict[path] = path
+
+PT_LOAD = 1
+PT_DYNAMIC = 2
+PT_INTERP = 3
+
+DT_NULL = 0
+DT_NEEDED = 1
+DT_STRTAB = 5
+
+# Returns the interpreter (PT_INTERP) and the needed libraries (DT_NEEDED) of an ELF file.
+# Only 64-bit little-endian files are supported, which covers all architectures of Managarm.
+def elf_deps(path):
+	with open(os.path.join(args.sysroot, path.lstrip('/')), 'rb') as f:
+		data = f.read()
+	if data[:6] != b'\x7fELF\x02\x01':
+		raise RuntimeError(f'{path} is not a 64-bit little-endian ELF file')
+
+	def read_string(offset):
+		return data[offset:data.index(b'\0', offset)].decode()
+
+	# Walk the program headers (Elf64_Phdr).
+	(e_phoff,) = struct.unpack_from('<Q', data, 0x20)
+	e_phentsize, e_phnum = struct.unpack_from('<HH', data, 0x36)
+	interp = None
+	dynamic = None
+	loads = []
+	for i in range(e_phnum):
+		p_type, _p_flags, p_offset, p_vaddr, _p_paddr, p_filesz = struct.unpack_from(
+				'<IIQQQQ', data, e_phoff + i * e_phentsize)
+		if p_type == PT_LOAD:
+			loads.append((p_offset, p_vaddr, p_filesz))
+		elif p_type == PT_INTERP:
+			interp = read_string(p_offset)
+		elif p_type == PT_DYNAMIC:
+			dynamic = (p_offset, p_filesz)
+
+	if dynamic is None:
+		return interp, []
+
+	# Walk the dynamic section (Elf64_Dyn).
+	strtab_vaddr = None
+	needed_offsets = []
+	dynamic_offset, dynamic_size = dynamic
+	for offset in range(dynamic_offset, dynamic_offset + dynamic_size, 16):
+		d_tag, d_val = struct.unpack_from('<qQ', data, offset)
+		if d_tag == DT_NULL:
+			break
+		elif d_tag == DT_NEEDED:
+			needed_offsets.append(d_val)
+		elif d_tag == DT_STRTAB:
+			strtab_vaddr = d_val
+
+	if not needed_offsets:
+		return interp, []
+
+	# DT_STRTAB is a virtual address, translate it to a file offset.
+	for p_offset, p_vaddr, p_filesz in loads:
+		if p_vaddr <= strtab_vaddr < p_vaddr + p_filesz:
+			strtab = p_offset + (strtab_vaddr - p_vaddr)
+			break
+	else:
+		raise RuntimeError(f'{path}: DT_STRTAB is not backed by the file')
+
+	return interp, [read_string(strtab + offset) for offset in needed_offsets]
+
+# Returns the path of a library, following mlibc's default search paths.
+# Symlinks in the directory (e.g., /lib -> usr/lib) are resolved such that each library
+# is only added once, but the file name is kept since the dynamic linker opens it by name.
+def find_library(name, needed_by):
+	for directory in ['/lib', '/lib64', '/usr/lib', '/usr/lib64']:
+		host_directory = os.path.join(args.sysroot, directory.lstrip('/'))
+		if not os.path.isfile(os.path.join(host_directory, name)):
+			continue
+		real_directory = os.path.relpath(os.path.realpath(host_directory),
+				os.path.realpath(args.sysroot))
+		return os.path.join(real_directory, name)
+	raise RuntimeError(f'Could not find {name} (needed by {needed_by})')
+
+# The dynamic linker is already loaded when libraries request it by name.
+interp_names = set()
+
+# Adds a program and the libraries that it needs.
+def add_program(path):
+	if path.lstrip('/') in file_dict:
+		return
+	interp, needed = elf_deps(path)
+	add_file(path)
+	if interp:
+		add_file(interp)
+		interp_names.add(os.path.basename(interp))
+	for name in needed:
+		if name not in interp_names:
+			add_program(find_library(name, path))
+
+for name in servers:
+	desc_path = f'usr/lib/managarm/server/{name}'
+	add_file(desc_path + '.bin')
+	with open(os.path.join(args.sysroot, desc_path + '.json')) as f:
+		desc = json.load(f)
+	for pattern in desc['files']:
+		if not any(c in pattern for c in '*?['):
+			add_file(pattern)
+			continue
+		matches = glob.glob(os.path.join(args.sysroot, pattern.lstrip('/')), recursive=True)
+		if not matches:
+			print(f'gen-initrd: Warning: {pattern} does not match any files')
+		for match in matches:
+			if os.path.isfile(match):
+				add_file(os.path.relpath(match, args.sysroot))
+
+for path in programs:
+	add_program(path)
+
+# Add the directories that contain the files.
+dirs = set()
+for path in file_dict:
+	while (path := os.path.dirname(path)):
+		dirs.add(path)
 
 # Write the archive in the newc format using fixed metadata for reproducibility.
 
@@ -124,13 +174,11 @@ def write_entry(f, inode, name, mode, num_links, data=b''):
 temp_out = args.out + '.tmp'
 
 with open(temp_out, 'wb') as f:
-	for inode, rel_path in enumerate(sorted(file_dict.keys()), start=1):
-		entry = file_dict[rel_path]
-
-		if entry.is_dir:
+	for inode, rel_path in enumerate(sorted(dirs | file_dict.keys()), start=1):
+		if rel_path in dirs:
 			write_entry(f, inode, rel_path, stat.S_IFDIR | 0o755, 2)
 		else:
-			source_path = os.path.join(args.sysroot, entry.source)
+			source_path = os.path.join(args.sysroot, file_dict[rel_path])
 			with open(source_path, 'rb') as source:
 				write_entry(f, inode, rel_path, stat.S_IFREG | 0o755, 1, source.read())
 
