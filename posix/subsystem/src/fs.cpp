@@ -94,6 +94,10 @@ async::result<frg::expected<Error>> FsLink::obstruct() {
 	co_return Error::illegalOperationTarget;
 }
 
+async::result<frg::expected<Error>> FsLink::unobstruct() {
+	co_return Error::illegalOperationTarget;
+}
+
 std::optional<std::string> FsLink::getProcFsDescription() {
 	return std::nullopt;
 }
