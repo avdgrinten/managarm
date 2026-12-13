@@ -207,13 +207,17 @@ private:
 		return _file.getLane();
 	}
 
+	uint64_t getFdPersonality() override {
+		return _fdPersonality;
+	}
+
 public:
 	DeviceFile(helix::UniqueLane control, helix::UniqueLane lane,
 			std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link,
-			helix::Mapping status_mapping)
+			helix::Mapping status_mapping, uint64_t fd_personality)
 	: FileWithDefaults{FileKind::unknown,  StructName::get("devicefile"), std::move(mount), std::move(link)},
 			_control{std::move(control)}, _file{std::move(lane)},
-			_statusMapping{std::move(status_mapping)} { }
+			_statusMapping{std::move(status_mapping)}, _fdPersonality{fd_personality} { }
 
 	~DeviceFile() override {
 		// It's not necessary to do any cleanup here.
@@ -228,6 +232,7 @@ private:
 	helix::UniqueLane _control;
 	protocols::fs::File _file;
 	helix::Mapping _statusMapping;
+	uint64_t _fdPersonality;
 };
 
 } // anonymous namespace
@@ -293,8 +298,13 @@ openExternalDevice(helix::BorrowedLane lane,
 		helix::DispatcherPool::global().detach(serveServerLane(std::move(local_lane)));
 	}
 
+	uint64_t fd_personality = resp.fd_personality();
+	if(!fd_personality)
+		fd_personality = posix::fdPersonalityDefault;
+
 	auto file = smarter::make_shared<DeviceFile>(helix::UniqueLane{},
-			pull_pt.descriptor(), std::move(mount), std::move(link), std::move(status_mapping));
+			pull_pt.descriptor(), std::move(mount), std::move(link), std::move(status_mapping),
+			fd_personality);
 	file->setupWeakFile(file);
 	co_return File::constructHandle(std::move(file));
 }

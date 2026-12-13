@@ -735,7 +735,7 @@ async::result<std::shared_ptr<ClientFileTable>> FileContext::createClientTable(
 	std::lock_guard lock{context->_mutex};
 	for(auto &[fd, descriptor] : context->_fileTable)
 		clientTable->writeEntry_(fd, transferPassthroughLane(descriptor.file.get(),
-				vmContext->getUniverse()));
+				vmContext->getUniverse()), descriptor.file->getFdPersonality());
 	context->clientTables_.push_back(clientTable.get());
 	co_return clientTable;
 }
@@ -745,7 +745,7 @@ FileContext::~FileContext() {
 		std::cout << "\e[33mposix: FileContext is destructed\e[39m" << std::endl;
 }
 
-HelHandle ClientFileTable::writeEntry_(int fd, HelHandle handle) {
+HelHandle ClientFileTable::writeEntry_(int fd, HelHandle handle, uint64_t fdPersonality) {
 	auto slot = &table_()[fd];
 	auto replaced = slot->handle;
 	// Clients read the slot without locking; the seqlock (odd while updating) keeps handle and
@@ -754,8 +754,7 @@ HelHandle ClientFileTable::writeEntry_(int fd, HelHandle handle) {
 	__atomic_store_n(&slot->sequence, seq + 1, __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	__atomic_store_n(&slot->handle, handle, __ATOMIC_RELAXED);
-	__atomic_store_n(&slot->fdPersonality,
-			handle ? uint64_t{posix::fdPersonalityDefault} : uint64_t{0}, __ATOMIC_RELAXED);
+	__atomic_store_n(&slot->fdPersonality, fdPersonality, __ATOMIC_RELAXED);
 	__atomic_store_n(&slot->reserved, uint64_t{0}, __ATOMIC_RELAXED);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	__atomic_store_n(&slot->sequence, seq + 2, __ATOMIC_RELAXED);
@@ -766,10 +765,13 @@ void FileContext::updateClientTables_(int fd, File *file) {
 	for(auto clientTable : clientTables_) {
 		auto universe = clientTable->vmContext_->getUniverse();
 		HelHandle handle = kHelNullHandle;
-		if(file)
+		uint64_t fdPersonality = 0;
+		if(file) {
 			handle = transferPassthroughLane(file, universe);
+			fdPersonality = file->getFdPersonality();
+		}
 		// The process never sees an empty entry when a file is replaced.
-		auto replaced = clientTable->writeEntry_(fd, handle);
+		auto replaced = clientTable->writeEntry_(fd, handle, fdPersonality);
 		if(replaced)
 			closeClientDescriptor(universe, replaced);
 	}
