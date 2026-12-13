@@ -116,23 +116,24 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 	} else {
 		flags &= attrFlags;
 
+		std::expected<void, Error> mountResult;
 		if(req.fs_type() == "procfs" || req.fs_type() == "proc") {
-			co_await target.first->mount(target.second, getProcfs(), flags);
+			mountResult = co_await target.first->mount(target.second, getProcfs(), flags);
 		}else if(req.fs_type() == "sysfs") {
-			co_await target.first->mount(target.second, co_await devserver::getSysfsRoot(), flags);
+			mountResult = co_await target.first->mount(target.second, co_await devserver::getSysfsRoot(), flags);
 		}else if(req.fs_type() == "devtmpfs") {
-			co_await target.first->mount(target.second, getDevtmpfs(), flags);
+			mountResult = co_await target.first->mount(target.second, getDevtmpfs(), flags);
 		}else if(req.fs_type() == "tmpfs") {
 			auto res = tmp_fs::createRoot(self.get(), req.mount_data());
 			if (!res) {
 				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError);
 				co_return {};
 			}
-			co_await target.first->mount(target.second, *res, flags);
+			mountResult = co_await target.first->mount(target.second, *res, flags);
 		}else if(req.fs_type() == "devpts") {
-			co_await target.first->mount(target.second, pts::getFsRoot(), flags);
+			mountResult = co_await target.first->mount(target.second, pts::getFsRoot(), flags);
 		}else if(req.fs_type() == "cgroup2") {
-			co_await target.first->mount(target.second, getCgroupfs(), flags);
+			mountResult = co_await target.first->mount(target.second, getCgroupfs(), flags);
 		}else{
 			if(req.fs_type() != "ext2" && req.fs_type() != "btrfs") {
 				std::cout << "posix: Trying to mount unsupported FS of type: " << req.fs_type() << std::endl;
@@ -159,13 +160,87 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError);
 				co_return {};
 			}
-			co_await target.first->mount(target.second, std::move(link.value()), flags, source);
+			mountResult = co_await target.first->mount(target.second, std::move(link.value()), flags, source);
+		}
+
+		if(!mountResult) {
+			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, mountResult.error() | toPosixProtoError);
+			co_return {};
 		}
 	}
 
 	logRequest(logRequests, self, "MOUNT", "succeeded");
 
 	managarm::posix::MountResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+
+	auto [send_resp] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+			);
+
+	HEL_CHECK(send_resp.error());
+	logBragiReply(resp);
+	co_return {};
+}
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+
+	auto tailRes = co_await dispatchTail(req, conversation, preamble);
+	if(!tailRes)
+		co_return std::unexpected(tailRes.error());
+	logBragiRequest(req);
+
+	auto flags = req.flags();
+	logRequest(logRequests, self, "UNMOUNT", "path={} flags={:#x}", req.path(), flags);
+
+	constexpr int acceptedFlags = MNT_DETACH | UMOUNT_NOFOLLOW | MNT_FORCE;
+	if(flags & ~acceptedFlags) {
+		co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		co_return {};
+	}
+
+	ResolveFlags resolveFlags = 0;
+	if(flags & UMOUNT_NOFOLLOW)
+		resolveFlags |= resolveDontFollow;
+
+	std::shared_ptr<MountView> view;
+	{
+		auto resolveResult = co_await resolve(self->fsContext()->getRoot(),
+				self->fsContext()->getWorkingDirectory(), req.path(), self.get(), resolveFlags);
+		if(!resolveResult) {
+			co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			co_return {};
+		}
+
+		auto target = std::move(resolveResult.value());
+		if(target.second.get() != target.first->getOrigin().get()) {
+			co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			co_return {};
+		}
+
+		view = std::move(target.first);
+	}
+
+	auto unmountResult = co_await view->unmount(flags);
+	if(!unmountResult) {
+		co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, unmountResult.error() | toPosixProtoError);
+		co_return {};
+	}
+
+	if(!(flags & MNT_DETACH)) {
+		auto e = co_await view->getOrigin()->getTarget()->superblock()->synchronize(protocols::fs::SynchronizeFlags::none);
+		if(e != Error::success)
+			std::cout << "posix: Failed to synchronize superblock on unmount" << std::endl;
+	}
+
+	logRequest(logRequests, self, "UNMOUNT", "succeeded");
+
+	managarm::posix::UnmountResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);
 
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(

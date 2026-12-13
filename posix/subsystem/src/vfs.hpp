@@ -8,6 +8,7 @@
 #include <deque>
 #include <atomic>
 
+#include <async/mutex.hpp>
 #include <async/result.hpp>
 #include <hel.h>
 #include <sys/mount.h>
@@ -81,6 +82,10 @@ struct MountView : std::enable_shared_from_this<MountView> {
 		return flags_.load(std::memory_order_relaxed);
 	}
 
+	bool isDetached() const {
+		return detached_.load(std::memory_order_relaxed);
+	}
+
 	bool isReadOnly() const {
 		return flags() & MS_RDONLY;
 	}
@@ -117,8 +122,10 @@ struct MountView : std::enable_shared_from_this<MountView> {
 		return deviceLink_;
 	}
 
-	async::result<void> mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin,
+	async::result<std::expected<void, Error>> mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin,
 			uint64_t flags, ViewPath deviceLink = {});
+
+	async::result<std::expected<void, Error>> unmount(uint64_t flags);
 
 	std::shared_ptr<MountView> getMount(smarter::shared_ptr<FsLink, LinkRc> link) const;
 
@@ -144,6 +151,7 @@ struct MountView : std::enable_shared_from_this<MountView> {
 	std::vector<std::shared_ptr<MountView>> mounts() const;
 
 private:
+	async::result<void> detachTree();
 
 	uint64_t mountId_;
 	std::shared_mutex stateMutex_;
@@ -151,13 +159,17 @@ private:
 	std::atomic<uint64_t> flags_;
 	// Protected by stateMutex_
 	std::atomic<uint64_t> writeCount_ = 0;
-	std::shared_ptr<MountView> _parent;
+	std::weak_ptr<MountView> _parent;
 	smarter::shared_ptr<FsLink, LinkRc> _anchor;
 	smarter::shared_ptr<FsLink, LinkRc> _origin;
 	ViewPath deviceLink_;
 	mutable std::shared_mutex _mutex;
 	// Protected by _mutex.
 	std::set<std::shared_ptr<MountView>, Compare> _mounts;
+	// Serializes mounting and unmounting
+	async::mutex opMutex_;
+	// Written under opMutex_.
+	std::atomic<bool> detached_ = false;
 };
 
 struct PathResolver {

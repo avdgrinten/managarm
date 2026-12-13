@@ -40,7 +40,7 @@ std::shared_ptr<MountView> MountView::createRoot(smarter::shared_ptr<FsLink, Lin
 }
 
 std::shared_ptr<MountView> MountView::getParent() const {
-	return _parent;
+	return _parent.lock();
 }
 
 smarter::shared_ptr<FsLink, LinkRc> MountView::getAnchor() const {
@@ -51,7 +51,17 @@ smarter::shared_ptr<FsLink, LinkRc> MountView::getOrigin() const {
 	return _origin;
 }
 
-async::result<void> MountView::mount(smarter::shared_ptr<FsLink, LinkRc> anchor, smarter::shared_ptr<FsLink, LinkRc> origin, uint64_t flags, ViewPath deviceLink) {
+async::result<std::expected<void, Error>> MountView::mount(
+		smarter::shared_ptr<FsLink, LinkRc> anchor,
+		smarter::shared_ptr<FsLink, LinkRc> origin,
+		uint64_t flags,
+		ViewPath deviceLink) {
+	co_await opMutex_.async_lock();
+	frg::unique_lock opLock{frg::adopt_lock, opMutex_};
+
+	if(isDetached())
+		co_return std::unexpected{Error::noSuchFile};
+
 	if (anchor) {
 		auto result = co_await anchor->obstruct();
 		(void)result;
@@ -64,6 +74,58 @@ async::result<void> MountView::mount(smarter::shared_ptr<FsLink, LinkRc> anchor,
 	std::unique_lock lock{_mutex};
 	_mounts.insert(std::move(view));
 	// TODO: check insert return value
+	co_return {};
+}
+
+async::result<std::expected<void, Error>> MountView::unmount(uint64_t flags) {
+	if(!_anchor)
+		co_return std::unexpected{Error::busy};
+
+	auto parent = getParent();
+	if(!parent)
+		co_return std::unexpected{Error::illegalArguments};
+
+	co_await parent->opMutex_.async_lock();
+	frg::unique_lock parentOpLock{frg::adopt_lock, parent->opMutex_};
+	co_await opMutex_.async_lock();
+	frg::unique_lock opLock{frg::adopt_lock, opMutex_};
+
+	if(isDetached())
+		co_return std::unexpected{Error::illegalArguments};
+
+	{
+		std::unique_lock parentLock{parent->_mutex};
+
+		// For this case, parent->_mounts and the caller must be the only references
+		if(!(flags & MNT_DETACH) && (weak_from_this().use_count() > 2 || !_mounts.empty()))
+			co_return std::unexpected{Error::busy};
+
+		auto it = parent->_mounts.find(_anchor);
+		assert(it != parent->_mounts.end() && it->get() == this);
+		parent->_mounts.erase(it);
+		detached_.store(true, std::memory_order_relaxed);
+	}
+
+	co_await detachTree();
+	co_return {};
+}
+
+// Expects opMutex_ held
+async::result<void> MountView::detachTree() {
+	(void)co_await _anchor->unobstruct();
+
+	for(auto &child : mounts()) {
+		co_await child->opMutex_.async_lock();
+		frg::unique_lock childOpLock{frg::adopt_lock, child->opMutex_};
+
+		{
+			std::unique_lock lock{_mutex};
+			_mounts.erase(child);
+		}
+		child->detached_.store(true, std::memory_order_relaxed);
+
+		co_await child->detachTree();
+	}
 }
 
 std::vector<std::shared_ptr<MountView>> MountView::mounts() const {
@@ -125,10 +187,12 @@ async::result<void> populateRootView() {
 
 	// TODO: Check for errors from mkdir().
 	auto dev = std::get<smarter::shared_ptr<FsLink, LinkRc>>(co_await tree->getTarget()->mkdir(tree.get(), nullptr, "dev", 0755));
-	co_await rootView->mount(std::move(dev), getDevtmpfs(), 0);
+	auto devMountResult = co_await rootView->mount(std::move(dev), getDevtmpfs(), 0);
+	assert(devMountResult);
 
 	auto sys = std::get<smarter::shared_ptr<FsLink, LinkRc>>(co_await tree->getTarget()->mkdir(tree.get(), nullptr, "sys", 0755));
-	co_await rootView->mount(std::move(sys), co_await devserver::getSysfsRoot(), 0);
+	auto sysMountResult = co_await rootView->mount(std::move(sys), co_await devserver::getSysfsRoot(), 0);
+	assert(sysMountResult);
 
 	// Populate the tmpfs from the fs we are running on.
 	std::vector<
