@@ -66,33 +66,4 @@ doCopyToUser:
 	mov x0, #1
 	ret
 
-.global doAtomicUserLoad
-
-.data
-.balign 8
-1:
-	.quad 2f
-	.quad 3f
-	.quad 4f
-	.int .L_uarRead | .L_uarWrite
-
-.text
-doAtomicUserLoad:
-	ldr x3, =1b
-	mrs x4, tpidr_el1
-	ldr x4, [x4, THOR_TP_EXECUTOR_CONTEXT]
-	str x3, [x4, THOR_EXECUTOR_CONTEXT_UAR]
-2:
-	ldar x2, [x1]
-3:
-	stlr x2, [x0]
-	mov x0, xzr
-	str x0, [x4, THOR_EXECUTOR_CONTEXT_UAR]
-	ret
-4:
-	mov x0, xzr
-	str x0, [x4, THOR_EXECUTOR_CONTEXT_UAR]
-	mov x0, #1
-	ret
-
 	.section .note.GNU-stack,"",%progbits
