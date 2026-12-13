@@ -26,6 +26,7 @@ enum class ControllerType {
 enum class Error {
 	Timeout,
 	HardwareError,
+	Unsupported,
 };
 
 struct Controller {

@@ -1,8 +1,10 @@
 #include <arch/bit.hpp>
+#include <bit>
 #include <expected>
 #include <format>
 #include <helix/timer.hpp>
 #include <protocols/mbus/client.hpp>
+#include <unistd.h>
 
 #include "controller.hpp"
 
@@ -23,6 +25,9 @@ namespace flags {
 		constexpr arch::field<uint64_t, uint16_t> mqes{0, 16};
 		constexpr arch::field<uint64_t, uint8_t> to{24, 8};
 		constexpr arch::field<uint64_t, uint8_t> dstrd{32, 4};
+		constexpr arch::field<uint64_t, uint8_t> css{37, 8};
+		constexpr arch::field<uint64_t, uint8_t> mpsmin{48, 4};
+		constexpr arch::field<uint64_t, uint8_t> mpsmax{52, 4};
 	} // namespace cap
 
 	namespace vs {
@@ -182,6 +187,23 @@ async::result<std::expected<void, Error>> PciExpressController::reset() {
 	readyTimeoutNs_ = std::max<uint64_t>(cap & flags::cap::to, 1) * 500'000'000;
 
 	version_ = regs_.load(regs::vs);
+
+	auto mps = std::countr_zero(static_cast<size_t>(getpagesize())) - 12;
+	auto mpsMin = cap & flags::cap::mpsmin;
+	auto mpsMax = cap & flags::cap::mpsmax;
+	if(mps < mpsMin || mps > mpsMax) {
+		std::cout << std::format("block/nvme: Controller does not support {} KiB pages (MPSMIN {}, MPSMAX {})",
+				getpagesize() / 1024, mpsMin, mpsMax) << std::endl;
+		co_return std::unexpected{Error::Unsupported};
+	}
+
+	if (!((cap & flags::cap::css) & 1)) {
+		std::cout << std::format(
+		    "block/nvme: Controller does not support the NVM command set (CAP.CSS {:#x})",
+		    cap & flags::cap::css
+		) << std::endl;
+		co_return std::unexpected{Error::Unsupported};
+	}
 
 	if(!co_await disable()) {
 		std::cout << "block/nvme: Timed out waiting for the controller to reset" << std::endl;
