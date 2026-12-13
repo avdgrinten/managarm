@@ -338,6 +338,19 @@ async::result<void> doObstructLink(std::shared_ptr<void> object, std::string nam
 	co_return;
 }
 
+template <FileSystem T>
+async::result<void> doUnobstructLink(std::shared_ptr<void> object, std::string name) {
+	using Inode = typename T::Inode;
+
+	auto self = std::static_pointer_cast<Inode>(object);
+	{
+		std::lock_guard obstructedLinksLock{self->obstructedLinksMutex};
+		self->obstructedLinks.erase(name);
+	}
+
+	co_return;
+}
+
 template <typename Inode>
 concept SwappableInode = requires(Inode &inode, uint64_t offset, arch::dma_buffer_view view) {
 	{ inode.getSwapPool() } -> std::same_as<arch::contiguous_pool *>;
