@@ -138,7 +138,6 @@ private:
 	unsigned int queueDepth_;
 	uint32_t dbStride_;
 
-	uint64_t irqSequence_;
 	InterruptMode irqMode_;
 
 	async::result<bool> reset();

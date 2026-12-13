@@ -79,15 +79,15 @@ async::detached PciExpressController::run(mbus_ng::EntityId subsystem) {
 }
 
 async::detached PciExpressController::handleIrqs(helix::UniqueDescriptor irq) {
-	irqSequence_ = 0;
+	uint64_t irqSequence = 0;
 
 	while (true) {
-		auto awaitResult = co_await helix_ng::awaitEvent(irq, irqSequence_);
+		auto awaitResult = co_await helix_ng::awaitEvent(irq, irqSequence);
 
 		regs_.store(regs::intms, 1);
 
 		HEL_CHECK(awaitResult.error());
-		irqSequence_ = awaitResult.sequence();
+		irqSequence = awaitResult.sequence();
 
 		int found = 0;
 		for (auto &q : activeQueues_) {
@@ -97,18 +97,18 @@ async::detached PciExpressController::handleIrqs(helix::UniqueDescriptor irq) {
 		regs_.store(regs::intmc, 1);
 
 		if (found) {
-			HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckAcknowledge, irqSequence_));
+			HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckAcknowledge, irqSequence));
 		} else {
-			HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckNack, irqSequence_));
+			HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckNack, irqSequence));
 		}
 	}
 }
 
 async::detached PciExpressController::handleMsis(helix::UniqueDescriptor irq, size_t queueId, bool isMsiX) {
-	irqSequence_ = 0;
+	uint64_t irqSequence = 0;
 
 	while (true) {
-		auto awaitResult = co_await helix_ng::awaitEvent(irq, irqSequence_);
+		auto awaitResult = co_await helix_ng::awaitEvent(irq, irqSequence);
 
 		auto q = std::ranges::find_if(activeQueues_, [queueId](auto &q) {
 			return q->getQueueId() == queueId;
@@ -123,14 +123,14 @@ async::detached PciExpressController::handleMsis(helix::UniqueDescriptor irq, si
 			regs_.store(regs::intms, 1 << queueId);
 
 		HEL_CHECK(awaitResult.error());
-		irqSequence_ = awaitResult.sequence();
+		irqSequence = awaitResult.sequence();
 
 		static_cast<PciExpressQueue *>(q->get())->handleIrq();
 
 		if(!isMsiX)
 			regs_.store(regs::intmc, 1 << queueId);
 
-		HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckAcknowledge, irqSequence_));
+		HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckAcknowledge, irqSequence));
 	}
 }
 
