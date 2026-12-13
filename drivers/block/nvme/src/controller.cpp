@@ -1,4 +1,5 @@
 #include <arch/bit.hpp>
+#include <expected>
 #include <format>
 #include <helix/timer.hpp>
 #include <protocols/mbus/client.hpp>
@@ -20,6 +21,7 @@ namespace regs {
 namespace flags {
 	namespace cap {
 		constexpr arch::field<uint64_t, uint16_t> mqes{0, 16};
+		constexpr arch::field<uint64_t, uint8_t> to{24, 8};
 		constexpr arch::field<uint64_t, uint8_t> dstrd{32, 4};
 	} // namespace cap
 
@@ -134,27 +136,30 @@ async::detached PciExpressController::handleMsis(helix::UniqueDescriptor irq, si
 	}
 }
 
-async::result<void> PciExpressController::waitStatus(bool enabled) {
+async::result<std::expected<void, Error>> PciExpressController::waitStatus(bool enabled) {
 	auto readyBit = enabled ? flags::csts::ready : 0;
 
-	co_await helix::kindaBusyWait(50'000'000,
-								  [&] { return (regs_.load(regs::csts) & flags::csts::ready) == readyBit; });
+	if (!co_await helix::kindaBusyWait(readyTimeoutNs_, [&] {
+		    return (regs_.load(regs::csts) & flags::csts::ready) == readyBit;
+	    }))
+		co_return std::unexpected{Error::Timeout};
+	co_return {};
 }
 
-async::result<void> PciExpressController::enable() {
+async::result<std::expected<void, Error>> PciExpressController::enable() {
 	auto cc = regs_.load(regs::cc);
 	auto new_val = cc / flags::cc::iosqes(6) / flags::cc::iocqes(4) / flags::cc::enable(true);
 	regs_.store(regs::cc, new_val);
 
-	co_await waitStatus(true);
+	co_return co_await waitStatus(true);
 }
 
-async::result<void> PciExpressController::disable() {
+async::result<std::expected<void, Error>> PciExpressController::disable() {
 	auto cc = regs_.load(regs::cc);
 	auto new_val = cc / flags::cc::enable(false);
 	regs_.store(regs::cc, new_val);
 
-	co_await waitStatus(false);
+	co_return co_await waitStatus(false);
 }
 
 async::result<void> PciExpressController::setupIOQueueInterrupts(size_t queueId, size_t vector) {
@@ -164,16 +169,21 @@ async::result<void> PciExpressController::setupIOQueueInterrupts(size_t queueId,
 	}
 }
 
-async::result<bool> PciExpressController::reset() {
+async::result<std::expected<void, Error>> PciExpressController::reset() {
 	auto cap = regs_.load(regs::cap);
 	const auto doorbellsOffset = 0x1000;
 
 	queueDepth_ = std::min((cap & flags::cap::mqes) + 1, IO_QUEUE_DEPTH);
 	dbStride_ = 4 << (cap & flags::cap::dstrd);
+	// CAP.TO is in units of 500ms.
+	readyTimeoutNs_ = std::max<uint64_t>(cap & flags::cap::to, 1) * 500'000'000;
 
 	version_ = regs_.load(regs::vs);
 
-	co_await disable();
+	if(!co_await disable()) {
+		std::cout << "block/nvme: Timed out waiting for the controller to reset" << std::endl;
+		co_return std::unexpected{Error::Timeout};
+	}
 
 	auto info = co_await hwDevice_.getPciInfo();
 
@@ -186,7 +196,7 @@ async::result<bool> PciExpressController::reset() {
 		auto irq = co_await hwDevice_.accessIrq();
 		if(!irq) {
 			std::cout << "block/nvme: Failed to access the IRQ" << std::endl;
-			co_return false;
+			co_return std::unexpected{Error::HardwareError};
 		}
 		co_await hwDevice_.enableBusIrq();
 		handleIrqs(std::move(*irq));
@@ -205,7 +215,10 @@ async::result<bool> PciExpressController::reset() {
 	adminQ->run();
 	activeQueues_.push_back(std::move(adminQ));
 
-	co_await enable();
+	if(!co_await enable()) {
+		std::cout << "block/nvme: Timed out waiting for the controller to become ready" << std::endl;
+		co_return std::unexpected{Error::Timeout};
+	}
 
 	co_await requestIoQueues(1, 1);
 
@@ -219,7 +232,7 @@ async::result<bool> PciExpressController::reset() {
 	}
 
 	assert(activeQueues_.size() >= 2 && "At least need one IO queue");
-	co_return true;
+	co_return {};
 }
 
 async::result<Command::Result> PciExpressController::requestIoQueues(uint16_t sqs, uint16_t cqs) {
