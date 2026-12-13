@@ -235,6 +235,9 @@ head(128):
 
 		tag(64) uint32 caps;
 
+		// returned by DEV_OPEN: the posix::FdPersonality of the file (absent means the default)
+		tag(99) uint64 fd_personality;
+
 		// returned by FSTAT
 		tag(14) uint64 inode_num;
 
