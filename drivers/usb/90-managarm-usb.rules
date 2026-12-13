@@ -2,6 +2,8 @@ ACTION!="add", GOTO="managarm_usb_end"
 SUBSYSTEM=="pci", GOTO="managarm_usb_hcd"
 SUBSYSTEM!="usb", GOTO="managarm_usb_end"
 
+ENV{DEVTYPE}=="usb_interface", ENV{INTERFACE}=="8/6/80", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/usb-storage.bin", GOTO="managarm_usb_end"
+
 ATTR{idVendor}=="1a86", ATTR{idProduct}=="5523", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/usb-serial.bin", GOTO="managarm_usb_end"
 ATTR{idVendor}=="10c4", ATTR{idProduct}=="ea60", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/usb-serial.bin", GOTO="managarm_usb_end"
 ATTR{idVendor}=="0403", ATTR{idProduct}=="6001", RUN+="/usr/bin/runsvr --fork bind /usr/lib/managarm/server/usb-serial.bin", GOTO="managarm_usb_end"
