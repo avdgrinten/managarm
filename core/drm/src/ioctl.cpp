@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <libdrm/drm_fourcc.h>
 
 #include <bragi/helpers-std.hpp>
@@ -1639,12 +1640,16 @@ struct drm_core::File::HandleIoctl {
 				std::move(local_lane), file, &drm_core::primeFileOperations));
 
 		auto fd = co_await self->_device->serveFd(helix::BorrowedDescriptor(remote_lane),
-				proc_creds.credentials());
+				proc_creds.credentials(), req.flags() & DRM_CLOEXEC);
+		if (!fd) {
+			co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, fd.error());
+			co_return {};
+		}
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);
-		resp.set_prime_fd(fd);
+		resp.set_prime_fd(*fd);
 		if (logDrmRequests)
-			std::println("\t-> {{}}", fd);
+			std::println("\t-> {{}}", *fd);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})

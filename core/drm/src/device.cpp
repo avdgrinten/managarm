@@ -100,11 +100,13 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	return it->second;
 }
 
-async::result<int> drm_core::Device::serveFd(helix::BorrowedDescriptor lane,
-		helix_ng::Credentials passthroughCredentials) {
+async::result<std::expected<int, managarm::fs::Errors>> drm_core::Device::serveFd(
+		helix::BorrowedDescriptor lane, helix_ng::Credentials passthroughCredentials,
+		bool closeOnExec) {
 	// Request POSIX to register our file as a passthrough file, while giving out a fd we can pass back to our client
 	managarm::posix::ServeFdRequest fd_req;
 	fd_req.set_passthrough_credentials(passthroughCredentials);
+	fd_req.set_close_on_exec(closeOnExec);
 
 	auto fd_ser = fd_req.SerializeAsString();
 	auto [offer, send_req, send_handle, recv_resp] = co_await helix_ng::exchangeMsgs(
@@ -122,6 +124,14 @@ async::result<int> drm_core::Device::serveFd(helix::BorrowedDescriptor lane,
 	managarm::posix::ServeFdResponse posix_resp;
 	posix_resp.ParseFromArray(recv_resp.data(), recv_resp.length());
 	recv_resp.reset();
+
+	if(posix_resp.error() == managarm::posix::Errors::NO_FILE_DESCRIPTORS_AVAILABLE)
+		co_return std::unexpected{managarm::fs::Errors::NO_FILE_DESCRIPTORS_AVAILABLE};
+	if(posix_resp.error() != managarm::posix::Errors::SUCCESS) {
+		std::println("\e[31mcore/drm: POSIX failed to install a fd with error {}\e[39m",
+				static_cast<int>(posix_resp.error()));
+		co_return std::unexpected{managarm::fs::Errors::INTERNAL_ERROR};
+	}
 	co_return posix_resp.fd();
 }
 

@@ -3,6 +3,7 @@
 #include <async/mutex.hpp>
 #include <async/result.hpp>
 #include <core/id-allocator.hpp>
+#include <expected>
 #include <helix/ipc.hpp>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "fs.bragi.hpp"
 #include "fwd-decls.hpp"
 
 #include "mode-object.hpp"
@@ -169,7 +171,8 @@ public:
 	void unregisterBufferObject(helix_ng::Credentials creds);
 	std::shared_ptr<drm_core::BufferObject> findBufferObject(helix_ng::Credentials creds);
 
-	async::result<int> serveFd(helix::BorrowedDescriptor lane, helix_ng::Credentials passthroughCredentials);
+	async::result<std::expected<int, managarm::fs::Errors>> serveFd(helix::BorrowedDescriptor lane,
+			helix_ng::Credentials passthroughCredentials, bool closeOnExec);
 
 	void registerSyncFile(SyncFile *file, helix_ng::Credentials creds);
 	void unregisterSyncFile(helix_ng::Credentials creds);
