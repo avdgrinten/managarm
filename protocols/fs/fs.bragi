@@ -1465,6 +1465,8 @@ head(128):
 message DrmVirtgpuExecbufferReply 160 {
 head(128):
 	Errors error;
+	// With VIRTGPU_EXECBUF_FENCE_FD_OUT: the sync_file fd of the submission.
+	int32 fence_fd;
 }
 
 // Implements both DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST and DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST.
@@ -1496,6 +1498,70 @@ head(128):
 }
 
 message DrmVirtgpuWaitReply 164 {
+head(128):
+	Errors error;
+}
+
+// ioctls of sync_file fds (SYNC_IOC_*).
+
+// Followed by the credentials of the calling thread (to install the new fd)
+// and the credentials of the sync_file fd to merge with.
+message SyncFileMergeRequest 165 {
+head(128):
+}
+
+message SyncFileMergeReply 166 {
+head(128):
+	Errors error;
+	int32 fd;
+}
+
+message SyncFileSetDeadlineRequest 167 {
+head(128):
+	uint64 deadline_ns;
+}
+
+message SyncFileSetDeadlineReply 168 {
+head(128):
+	Errors error;
+}
+
+// num_fences is the number of struct sync_fence_info that the client accepts (0 to only query the
+// number of fences). The reply is followed by a buffer of struct sync_fence_info for all fences
+// (or an empty buffer if num_fences is 0 or the request fails).
+message SyncFileInfoRequest 173 {
+head(128):
+	uint32 num_fences;
+}
+
+message SyncFileInfoReply 174 {
+head(128):
+	Errors error;
+	int32 status;
+	uint32 num_fences;
+}
+
+// ioctls of dma-buf fds (DMA_BUF_IOCTL_*).
+
+// Followed by the credentials of the calling thread (to install the new fd).
+message DmaBufExportSyncFileRequest 169 {
+head(128):
+	uint32 flags;
+}
+
+message DmaBufExportSyncFileReply 170 {
+head(128):
+	Errors error;
+	int32 fd;
+}
+
+// Followed by the credentials of the sync_file fd to import.
+message DmaBufImportSyncFileRequest 171 {
+head(128):
+	uint32 flags;
+}
+
+message DmaBufImportSyncFileReply 172 {
 head(128):
 	Errors error;
 }
