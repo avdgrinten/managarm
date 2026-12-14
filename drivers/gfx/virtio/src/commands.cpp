@@ -222,3 +222,26 @@ async::result<void> Cmd::attachBacking(uint32_t resourceId, arch::dma_buffer_vie
 
 	assert(attach_result->type == spec::resp::noData);
 }
+
+async::result<void> Cmd::resourceUnref(uint32_t resourceId, GfxDevice *device) {
+	arch::dma_object<spec::ResourceUnref> unref{
+	    &device->dmaPool(),
+	    spec::ResourceUnref{
+	        .header{.type = spec::cmd::resourceUnref},
+	        .resourceId = resourceId,
+	    }
+	};
+
+	arch::dma_object<spec::Header> unref_result{
+	    &device->dmaPool(),
+	    spec::Header{}
+	};
+	virtio_core::Chain unref_chain;
+	co_await virtio_core::scatterGather(virtio_core::hostToDevice, unref_chain, device->_controlQ,
+			unref.view_buffer());
+	co_await virtio_core::scatterGather(virtio_core::deviceToHost, unref_chain, device->_controlQ,
+			unref_result.view_buffer());
+	co_await AwaitableRequest{device->_controlQ, unref_chain.front()};
+
+	assert(unref_result->type == spec::resp::noData);
+}

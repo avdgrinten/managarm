@@ -409,7 +409,9 @@ int GfxDevice::Plane::scanoutId() {
 // GfxDevice: BufferObject.
 // ----------------------------------------------------------------
 
-GfxDevice::BufferObject::~BufferObject() {}
+GfxDevice::BufferObject::~BufferObject() {
+	_releaseHw(_device, _resourceId, std::move(dmaObject_));
+}
 
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {
 	return this->shared_from_this();
@@ -435,10 +437,19 @@ std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemor
 }
 
 async::detached GfxDevice::BufferObject::_initHw() {
+	// The destructor must not release the resource before it is created.
+	auto self = shared_from_this();
 	co_await Cmd::create2d(getWidth(), getHeight(), _resourceId, _device);
 	co_await Cmd::attachBacking(_resourceId, dmaObject_, _device);
 
 	_jump.raise();
+}
+
+// The host may access the backing until RESOURCE_UNREF completes.
+async::detached GfxDevice::BufferObject::_releaseHw(GfxDevice *device, uint32_t resourceId,
+		[[maybe_unused]] arch::dma_buffer backing) {
+	co_await Cmd::resourceUnref(resourceId, device);
+	device->_resourceIdAllocator.free(resourceId);
 }
 
 // ----------------------------------------------------------------
