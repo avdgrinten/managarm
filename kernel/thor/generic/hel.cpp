@@ -1044,7 +1044,9 @@ HelError doSubmitAlterMemoryIndirection(HelHandle indirectHandle, HelHandle memo
 
 HelError helCreateSliceView(HelHandle memoryHandle,
 		uintptr_t offset, size_t size, uint32_t flags, HelHandle *handle) {
-	if (flags & ~kHelSliceCacheWriteCombine)
+	if (flags & ~(kHelSliceCacheWriteCombine | kHelSliceCacheWriteBack))
+		return kHelErrIllegalArgs;
+	if ((flags & kHelSliceCacheWriteCombine) && (flags & kHelSliceCacheWriteBack))
 		return kHelErrIllegalArgs;
 
 	auto this_thread = getCurrentThread();
@@ -1058,6 +1060,8 @@ HelError helCreateSliceView(HelHandle memoryHandle,
 	CachingFlags cachingFlags = 0;
 	if(flags & kHelSliceCacheWriteCombine)
 		cachingFlags = cacheWriteCombine;
+	if(flags & kHelSliceCacheWriteBack)
+		cachingFlags = cacheWriteBack;
 
 	auto sliceOutcome = MemorySlice::create(std::move(view), offset, size, cachingFlags);
 	if(!sliceOutcome)

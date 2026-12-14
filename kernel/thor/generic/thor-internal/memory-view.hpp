@@ -269,11 +269,14 @@ awaitMemoryPressure(size_t maxFloor, uint64_t sequence, async::cancellation_toke
 
 using CachingFlags = uint32_t;
 inline constexpr CachingFlags cacheWriteCombine = 1;
+inline constexpr CachingFlags cacheWriteBack = 2;
 
 // The caching mode that slices and indirections with the given flags request for their mappings.
 inline CachingMode cachingOverride(CachingFlags flags) {
 	if(flags & cacheWriteCombine)
 		return CachingMode::writeCombine;
+	if(flags & cacheWriteBack)
+		return CachingMode::writeBack;
 	return CachingMode::null;
 }
 

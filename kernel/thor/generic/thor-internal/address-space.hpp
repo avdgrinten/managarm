@@ -149,8 +149,8 @@ inline CachingMode determineCachingMode(CachingMode physicalRangeCaching,
 		CachingMode requested) {
 	// check if an override caching mode was requested
 	if(requested != CachingMode::null) {
-		// allow overriding UC with WC
-		if (requested == CachingMode::writeCombine
+		// allow overriding UC with WC or WB
+		if ((requested == CachingMode::writeCombine || requested == CachingMode::writeBack)
 		    && (physicalRangeCaching == CachingMode::uncached
 		        || physicalRangeCaching == CachingMode::mmio
 		        || physicalRangeCaching == CachingMode::mmioNonPosted)) {
