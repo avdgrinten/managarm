@@ -54,9 +54,6 @@ public:
 	virtual size_t getSize() = 0;
 	virtual std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() = 0;
 
-	void setupMapping(uint64_t mapping);
-	uint64_t getMapping();
-
 	uint32_t getWidth();
 	uint32_t getHeight();
 
@@ -73,7 +70,6 @@ private:
 		uint64_t offset;
 	};
 
-	uint64_t _mapping = -1;
 	// Device-wide mmap() offset, allocated by the first MAP_DUMB (like drm_gem_create_mmap_offset()).
 	std::optional<uint64_t> _mmapOffset;
 	std::vector<Installation> _installations;

@@ -183,15 +183,6 @@ async::detached drm_core::Device::finishRelease(BufferObject *bo) {
 	delete bo;
 }
 
-uint64_t drm_core::Device::installMapping(drm_core::BufferObject *bo) {
-	assert(bo->getSize() < (UINT64_C(1) << 32));
-	return static_cast<uint64_t>(_memorySlotAllocator.allocate()) << 32;
-}
-
-void drm_core::Device::uninstallMapping(drm_core::BufferObject *bo) {
-	_memorySlotAllocator.free(bo->getMapping() >> 32);
-}
-
 void drm_core::Device::setupMinDimensions(uint32_t width, uint32_t height) {
 	_minWidth = width;
 	_minHeight = height;

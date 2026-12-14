@@ -85,14 +85,6 @@ size_t drm_core::BufferObject::mappingSize() {
 	return (getSize() + kHelPageSize - 1) & ~(kHelPageSize - 1);
 }
 
-void drm_core::BufferObject::setupMapping(uint64_t mapping) {
-	_mapping = mapping;
-}
-
-uint64_t drm_core::BufferObject::getMapping() {
-	return _mapping;
-}
-
 uint32_t drm_core::BufferObject::getWidth() {
 	return _width;
 }

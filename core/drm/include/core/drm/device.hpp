@@ -80,9 +80,6 @@ public:
 	// Removes all BufferObjects from @p space when its owner (a File or PrimeFile) is destroyed.
 	async::detached retireMappingSpace(std::shared_ptr<MappingSpace> space);
 
-	uint64_t installMapping(drm_core::BufferObject *bo);
-	void uninstallMapping(drm_core::BufferObject *bo);
-
 	void setupMinDimensions(uint32_t width, uint32_t height);
 	void setupMaxDimensions(uint32_t width, uint32_t height);
 	void setupCursorDimensions(uint32_t width, uint32_t height);
@@ -114,9 +111,6 @@ private:
 	 * a value. This is only a property, not a property instance!
 	 */
 	std::unordered_map<uint32_t, std::shared_ptr<drm_core::Property>> _properties;
-
-	id_allocator<uint32_t> _memorySlotAllocator;
-	std::map<uint64_t, BufferObject *> _mappings;
 
 	async::mutex _mmapMutex;
 	id_allocator<uint32_t> _mmapSlotAllocator{1, numMmapSlots - 1};
