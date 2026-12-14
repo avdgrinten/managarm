@@ -150,6 +150,8 @@ struct PrimeFile {
 	// Like a dma-buf, the PRIME fd keeps its BufferObject alive.
 	std::shared_ptr<BufferObject> _bo;
 	helix_ng::Credentials _creds;
+	// Maps the BufferObject at offset 0, honoring the offset of its memory within the memory object.
+	std::shared_ptr<MappingSpace> _mappingSpace;
 
 	size_t offset = 0;
 	size_t size;

@@ -202,18 +202,20 @@ void drm_core::File::_retirePageFlip(uint64_t cookie, uint32_t crtc_id) {
 
 drm_core::PrimeFile::PrimeFile(std::shared_ptr<Device> device, std::shared_ptr<BufferObject> bo,
 		helix_ng::Credentials creds)
-: _device{std::move(device)}, _bo{std::move(bo)}, _creds{creds}, size{_bo->getSize()} {
+: _device{std::move(device)}, _bo{std::move(bo)}, _creds{creds},
+	_mappingSpace{std::make_shared<MappingSpace>(_bo->mappingSize())}, size{_bo->getSize()} {
 	_device->registerBufferObject(_bo, _creds);
 }
 
 drm_core::PrimeFile::~PrimeFile() {
 	_device->unregisterBufferObject(_creds);
+	_device->retireMappingSpace(std::move(_mappingSpace));
 }
 
 async::result<helix::BorrowedDescriptor>
 drm_core::PrimeFile::accessMemory(void *object) {
 	auto self = static_cast<drm_core::PrimeFile *>(object);
-	co_return self->_bo->getMemory().first;
+	co_return self->_mappingSpace->memory();
 }
 
 async::result<protocols::fs::SeekResult>

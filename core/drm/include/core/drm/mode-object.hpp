@@ -64,14 +64,14 @@ public:
 	// reference to the BufferObject. The indirection is removed when the BufferObject is released.
 	async::result<void> installInto(std::shared_ptr<MappingSpace> space, uint64_t offset);
 
+	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
+	size_t mappingSize();
+
 private:
 	struct Installation {
 		std::shared_ptr<MappingSpace> space;
 		uint64_t offset;
 	};
-
-	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
-	size_t mappingSize();
 
 	uint64_t _mapping = -1;
 	// Device-wide mmap() offset, allocated by the first MAP_DUMB (like drm_gem_create_mmap_offset()).

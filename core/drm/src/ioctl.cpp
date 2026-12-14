@@ -1628,8 +1628,10 @@ struct drm_core::File::HandleIoctl {
 		// 'export' the object so that we can locate it from other threads, too
 		char creds_data[16];
 		HEL_CHECK(helGetCredentials(remote_lane.getHandle(), 0, creds_data));
+		auto buffer = bo->sharedBufferObject();
 		auto file = smarter::make_shared<drm_core::PrimeFile>(self->_device,
-				bo->sharedBufferObject(), helix_ng::Credentials{{creds_data}});
+				buffer, helix_ng::Credentials{{creds_data}});
+		co_await buffer->installInto(file->_mappingSpace, 0);
 
 		// Start serving the file
 		async::detach(protocols::fs::servePassthrough(
