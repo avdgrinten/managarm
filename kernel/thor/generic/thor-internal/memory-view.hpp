@@ -12,6 +12,7 @@
 #include <async/wait-group.hpp>
 #include <frg/list.hpp>
 #include <frg/rbtree.hpp>
+#include <frg/rcu_btree.hpp>
 #include <frg/rcu_radixtree.hpp>
 #include <frg/shared_ptr.hpp>
 #include <frg/vector.hpp>
@@ -517,8 +518,13 @@ public:
 	virtual coroutine<frg::expected<Error>> invalidateRange(uintptr_t offset, size_t size,
 			DiscardMode mode);
 
-	virtual Error setIndirection(size_t slot, smarter::shared_ptr<MemoryView> view,
-			uintptr_t offset, size_t size, CachingFlags flags);
+	// Delegates a range at offset to a range of view at viewOffset.
+	virtual std::expected<void, Error> installIndirection(uintptr_t offset,
+			smarter::shared_ptr<MemoryView> view,
+			uintptr_t viewOffset, size_t size, CachingFlags flags);
+
+	// Removes the indirection that exactly covers the range and unmaps it from all mappings.
+	virtual coroutine<frg::expected<Error>> removeIndirection(uintptr_t offset, size_t size);
 
 	// Whether this view may be the target of an IndirectMemory slot.
 	virtual bool canBeIndirectionTarget();
@@ -1454,11 +1460,14 @@ private:
 	struct CtorToken {};
 
 public:
-	static std::expected<smarter::shared_ptr<IndirectMemory>, Error> create(size_t numSlots);
+	static std::expected<smarter::shared_ptr<IndirectMemory>, Error> create(size_t length);
 
-	IndirectMemory(CtorToken, size_t numSlots);
+	IndirectMemory(CtorToken, size_t length);
 	IndirectMemory(const IndirectMemory &) = delete;
 	~IndirectMemory();
+
+	// dispose() hook for allocate_rcu_shared().
+	coroutine<void> dispose();
 
 	IndirectMemory &operator= (const IndirectMemory &) = delete;
 
@@ -1472,28 +1481,49 @@ public:
 	std::expected<size_t, Error> accessRange(uintptr_t offset, size_t size,
 			FetchFlags flags, PageAccessFn fn) override;
 
-	Error setIndirection(size_t slot, smarter::shared_ptr<MemoryView> memory,
-			uintptr_t offset, size_t size, CachingFlags flags) override;
+	std::expected<void, Error> installIndirection(uintptr_t offset,
+			smarter::shared_ptr<MemoryView> memory,
+			uintptr_t memoryOffset, size_t size, CachingFlags flags) override;
+	coroutine<frg::expected<Error>> removeIndirection(uintptr_t offset, size_t size) override;
 	bool canBeIndirectionTarget() override;
 
 private:
-	struct IndirectionSlot {
-		IndirectionSlot(IndirectMemory *owner, size_t slot,
+	// Observes the target memory to forward its evictions to the mappings of the IndirectMemory.
+	struct IndirectionSlot final : MemoryObserver {
+		IndirectionSlot(IndirectMemory *owner, uintptr_t base,
 				smarter::shared_ptr<MemoryView> memory,
 				uintptr_t offset, size_t size, CachingFlags flags)
-		: owner{owner}, slot{slot}, memory{std::move(memory)}, offset{offset},
-			size{size}, flags{flags} { }
+		: MemoryObserver{offset, size}, owner{owner}, base{base}, memory{std::move(memory)},
+			offset{offset}, size{size}, flags{flags} { }
+
+		coroutine<void> evict(EvictMode mode, uintptr_t evictOffset, size_t evictSize) override;
+
+		// Offsets of the first and last byte of this slot within the IndirectMemory.
+		uintptr_t first() const { return base; }
+		uintptr_t last() const { return base + size - 1; }
 
 		IndirectMemory *owner;
-		size_t slot;
+		uintptr_t base;
 		smarter::shared_ptr<MemoryView> memory;
 		uintptr_t offset;
 		size_t size;
 		CachingFlags flags;
+		smarter::weak_ptr<IndirectionSlot> selfPtr;
 	};
 
+	// Lock-free lookup of the slot that contains the given offset.
+	smarter::shared_ptr<IndirectionSlot> resolve_(uintptr_t offset);
+
+	// Stops forwarding evictions and drops the reference of slots_
+	// after the slot was erased from slots_.
+	static coroutine<void> detachSlot_(IndirectionSlot *indirection);
+
+	size_t length_;
+	// Only protects writers to slots_; readers use RCU.
 	frg::ticket_spinlock mutex_;
-	frg::vector<smarter::shared_ptr<IndirectionSlot>, KernelAlloc> indirections_;
+	// Slots are keyed by last(), such that lower_bound() finds the slot containing an offset.
+	// Each slot in this tree holds a reference; slots are freed via RCU (allocate_rcu_shared()).
+	frg::rcu_btree<uintptr_t, IndirectionSlot *, KernelAlloc, RcuPolicy> slots_;
 };
 
 enum class CowState {

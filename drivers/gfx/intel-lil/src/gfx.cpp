@@ -636,8 +636,8 @@ GfxDevice::BufferObject::~BufferObject() {
 		gpu->vmem_map(gpu, _device->gttScratchPhys_, _gpuAddr + page);
 
 	_device->_vramAllocator.free(_gpuAddr, _size);
-	if (getMapping() != static_cast<uint64_t>(-1))
-		_device->uninstallMapping(this);
+	// The mapping is not uninstalled: Files keep the indirection of the BO installed at its offset,
+	// so a new BO at the same offset would be mapped to this BO's GTT range.
 }
 
 GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr; }
