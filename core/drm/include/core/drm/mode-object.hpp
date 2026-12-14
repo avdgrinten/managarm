@@ -19,6 +19,8 @@ enum struct ObjectType {
 };
 
 struct BufferObject {
+	friend struct Device;
+
 protected:
 	BufferObject(uint32_t w, uint32_t h) : _width{w}, _height{h} { }
 

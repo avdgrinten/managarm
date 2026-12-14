@@ -90,6 +90,10 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	return it->second;
 }
 
+void drm_core::Device::releaseBufferObject(BufferObject *bo) {
+	delete bo;
+}
+
 uint64_t drm_core::Device::installMapping(drm_core::BufferObject *bo) {
 	assert(bo->getSize() < (UINT64_C(1) << 32));
 	return static_cast<uint64_t>(_memorySlotAllocator.allocate()) << 32;

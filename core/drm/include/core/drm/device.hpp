@@ -53,6 +53,14 @@ public:
 
 	std::unique_ptr<AtomicState> atomicState();
 
+	// Drivers create BufferObjects through this function so that the Device controls their release.
+	template<typename T, typename... Args>
+	std::shared_ptr<T> createBufferObject(Args &&...args) {
+		return std::shared_ptr<T>{new T(std::forward<Args>(args)...), [this] (T *bo) {
+			releaseBufferObject(bo);
+		}};
+	}
+
 	uint64_t installMapping(drm_core::BufferObject *bo);
 	void uninstallMapping(drm_core::BufferObject *bo);
 
@@ -69,6 +77,8 @@ public:
 
 	helix::UniqueDescriptor _posixLane;
 private:
+	void releaseBufferObject(BufferObject *bo);
+
 	std::vector<Crtc *> _crtcs;
 	std::vector<Encoder *> _encoders;
 	std::vector<Connector *> _connectors;
