@@ -75,6 +75,9 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		uint32_t resourceId();
 
 	private:
+		static async::detached _releaseHw(GfxDevice *device, uint32_t resourceId,
+				arch::dma_buffer backing);
+
 		GfxDevice *_device;
 		uint32_t _resourceId;
 		arch::dma_buffer dmaObject_;

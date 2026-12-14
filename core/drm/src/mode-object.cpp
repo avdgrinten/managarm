@@ -58,15 +58,31 @@ std::shared_ptr<drm_core::ModeObject> drm_core::ModeObject::sharedModeObject() {
 }
 
 // ----------------------------------------------------------------
+// MappingSpace
+// ----------------------------------------------------------------
+
+drm_core::MappingSpace::MappingSpace(size_t size) {
+	HelHandle handle;
+	HEL_CHECK(helCreateIndirectMemory(size, &handle));
+	_memory = helix::UniqueDescriptor{handle};
+}
+
+// ----------------------------------------------------------------
 // BufferObject
 // ----------------------------------------------------------------
 
-void drm_core::BufferObject::setupMapping(uint64_t mapping) {
-	_mapping = mapping;
+async::result<void> drm_core::BufferObject::installInto(std::shared_ptr<MappingSpace> space,
+		uint64_t offset) {
+	auto [memory, memoryOffset] = getMemory();
+	auto result = co_await helix_ng::installMemoryIndirection(space->memory(), offset,
+			memory, memoryOffset, mappingSize());
+	HEL_CHECK(result.error());
+	space->_installed.insert(this);
+	_installations.push_back({std::move(space), offset});
 }
 
-uint64_t drm_core::BufferObject::getMapping() {
-	return _mapping;
+size_t drm_core::BufferObject::mappingSize() {
+	return (getSize() + kHelPageSize - 1) & ~(kHelPageSize - 1);
 }
 
 uint32_t drm_core::BufferObject::getWidth() {

@@ -28,13 +28,15 @@
 // ----------------------------------------------------------------
 
 drm_core::File::File(std::shared_ptr<Device> device)
-: _device(device), _eventSequence{1} {
-	HelHandle handle;
-	HEL_CHECK(helCreateIndirectMemory(size_t{1024} << 32, &handle));
-	_memory = helix::UniqueDescriptor{handle};
-
+: _device(device),
+	_mappingSpace{std::make_shared<MappingSpace>(size_t{Device::numMmapSlots} << 32)},
+	_eventSequence{1} {
 	_statusPage.update(_eventSequence, 0);
 };
+
+drm_core::File::~File() {
+	_device->retireMappingSpace(std::move(_mappingSpace));
+}
 
 void drm_core::File::setBlocking(bool blocking) {
 	_isBlocking = blocking;
@@ -57,20 +59,7 @@ const std::vector<std::shared_ptr<drm_core::FrameBuffer>> &drm_core::File::getFr
 	return _frameBuffers;
 }
 
-async::result<uint32_t> drm_core::File::createHandle(std::shared_ptr<BufferObject> bo) {
-	// Indirections stay installed after the handle is closed since existing mmap()s remain valid.
-	// Hence, re-importing a BufferObject finds its indirection already installed.
-	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
-	auto [boMemory, boOffset] = bo->getMemory();
-	auto result = co_await helix_ng::installMemoryIndirection(_memory,
-			bo->getMapping(), boMemory, boOffset, (bo->getSize() + 0xFFF) & ~size_t{0xFFF});
-	if(result.error() != kHelErrAlreadyExists)
-		HEL_CHECK(result.error());
-
-	// Another request may have imported the BufferObject while we were installing it.
-	if(auto existing = getHandle(bo))
-		co_return *existing;
-
+uint32_t drm_core::File::createHandle(std::shared_ptr<BufferObject> bo) {
 	auto handle = _allocator.allocate();
 	auto ret = _buffers.insert({handle, bo});
 	assert(ret.second);
@@ -78,7 +67,7 @@ async::result<uint32_t> drm_core::File::createHandle(std::shared_ptr<BufferObjec
 	if(logDrmRequests)
 		std::println("core/drm: createHandle for BufferObject {} -> handle {}", static_cast<void *>(bo.get()), handle);
 
-	co_return handle;
+	return handle;
 }
 
 drm_core::BufferObject *drm_core::File::resolveHandle(uint32_t handle) {
@@ -98,37 +87,22 @@ std::optional<uint32_t> drm_core::File::getHandle(std::shared_ptr<drm_core::Buff
 };
 
 /**
- * For the currently opened File, this exports a BufferObject references by the handle with
- * the credentials `creds` to the device. It also creates the mapping between credentials and the
- * DRM handle in this file.
- */
-bool drm_core::File::exportBufferObject(uint32_t handle, helix_ng::Credentials creds) {
-	auto bo = resolveHandle(handle);
-	if(!bo)
-		return false;
-	auto buffer = bo->sharedBufferObject();
-
-	_device->registerBufferObject(buffer, creds);
-	return true;
-}
-
-/**
  * For the currently opened File, this imports the BufferObject from the device if necessary and
  * returns a pair of (BufferObject, DRM handle) for the `File`.
  */
-async::result<std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>>
+std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>
 drm_core::File::importBufferObject(helix_ng::Credentials creds) {
 	auto bo = _device->findBufferObject(creds);
 	if(!bo)
-		co_return {};
+		return {};
 
 	auto handle = getHandle(bo);
 
 	if(!handle) {
-		handle = co_await createHandle(bo);
+		handle = createHandle(bo);
 	}
 
-	co_return {bo, handle.value_or(-1)};
+	return {bo, handle.value_or(-1)};
 }
 
 void drm_core::File::postEvent(drm_core::Event event) {
@@ -179,7 +153,7 @@ drm_core::File::read(void *object, helix_ng::CredentialsView,
 async::result<helix::BorrowedDescriptor>
 drm_core::File::accessMemory(void *object) {
 	auto self = static_cast<drm_core::File *>(object);
-	co_return self->_memory;
+	co_return self->_mappingSpace->memory();
 }
 
 async::result<frg::expected<protocols::fs::Error, protocols::fs::PollWaitResult>>
@@ -226,15 +200,22 @@ void drm_core::File::_retirePageFlip(uint64_t cookie, uint32_t crtc_id) {
 	postEvent(event);
 }
 
-drm_core::PrimeFile::PrimeFile(helix::BorrowedDescriptor handle, size_t size)
-: size(size) {
-	_memory = std::move(handle);
-};
+drm_core::PrimeFile::PrimeFile(std::shared_ptr<Device> device, std::shared_ptr<BufferObject> bo,
+		helix_ng::Credentials creds)
+: _device{std::move(device)}, _bo{std::move(bo)}, _creds{creds},
+	_mappingSpace{std::make_shared<MappingSpace>(_bo->mappingSize())}, size{_bo->getSize()} {
+	_device->registerBufferObject(_bo, _creds);
+}
+
+drm_core::PrimeFile::~PrimeFile() {
+	_device->unregisterBufferObject(_creds);
+	_device->retireMappingSpace(std::move(_mappingSpace));
+}
 
 async::result<helix::BorrowedDescriptor>
 drm_core::PrimeFile::accessMemory(void *object) {
 	auto self = static_cast<drm_core::PrimeFile *>(object);
-	co_return self->_memory;
+	co_return self->_mappingSpace->memory();
 }
 
 async::result<protocols::fs::SeekResult>

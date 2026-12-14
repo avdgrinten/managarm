@@ -196,11 +196,9 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 		std::cout << "gfx-bochs: Allocating buffer of size " << (void *)(size_t)size
 				<< " at " << (void *)offset
 				<< ", displacement is: " << (void *)displacement << std::endl;
-	auto buffer = std::make_shared<BufferObject>(this, alignment, size,
+	auto buffer = createBufferObject<BufferObject>(this, alignment, size,
 			offset, displacement, width, height);
 
-	auto mapping = installMapping(buffer.get());
-	buffer->setupMapping(mapping);
 	return std::make_pair(buffer, pitch);
 }
 

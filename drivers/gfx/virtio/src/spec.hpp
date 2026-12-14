@@ -127,6 +127,12 @@ struct ResourceFlush {
 	uint32_t padding;
 };
 
+struct ResourceUnref {
+	Header header;
+	uint32_t resourceId;
+	uint32_t padding;
+};
+
 namespace cfg {
 	inline constexpr arch::scalar_register<uint32_t> numScanouts(8);
 } //namespace cfg

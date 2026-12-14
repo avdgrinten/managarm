@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <print>
+
 #include "core/drm/core.hpp"
 #include "core/drm/device.hpp"
 #include "core/drm/debug.hpp"
@@ -80,6 +83,10 @@ void drm_core::Device::registerBufferObject(std::shared_ptr<drm_core::BufferObje
 	_exportedBufferObjects.insert({creds, obj});
 }
 
+void drm_core::Device::unregisterBufferObject(helix_ng::Credentials creds) {
+	_exportedBufferObjects.erase(creds);
+}
+
 /**
  * Retrieves a BufferObject from the list of exported BOs for this device, given the credentials for it
  */
@@ -90,13 +97,90 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	return it->second;
 }
 
-uint64_t drm_core::Device::installMapping(drm_core::BufferObject *bo) {
-	assert(bo->getSize() < (UINT64_C(1) << 32));
-	return static_cast<uint64_t>(_memorySlotAllocator.allocate()) << 32;
+async::result<std::optional<uint64_t>> drm_core::Device::mapBufferObject(
+		std::shared_ptr<BufferObject> bo, std::shared_ptr<MappingSpace> space) {
+	// Serializes offset allocation and installation such that MAP_DUMB only returns
+	// after the BufferObject is installed into space.
+	co_await _mmapMutex.async_lock();
+
+	if(!bo->_mmapOffset) {
+		if(bo->mappingSize() > (uint64_t{1} << 32)) {
+			std::println("\e[31mcore/drm: BufferObject of size {:#x} is too large to be mmap()ed\e[39m",
+					bo->getSize());
+			_mmapMutex.unlock();
+			co_return std::nullopt;
+		}
+		if(_numMmapSlotsInUse == numMmapSlots - 1) {
+			std::println("\e[31mcore/drm: Out of mmap() offsets\e[39m");
+			_mmapMutex.unlock();
+			co_return std::nullopt;
+		}
+		bo->_mmapOffset = uint64_t{_mmapSlotAllocator.allocate()} << 32;
+		_numMmapSlotsInUse++;
+	}
+	auto offset = *bo->_mmapOffset;
+
+	auto installed = std::ranges::any_of(bo->_installations, [&] (const auto &installation) {
+		return installation.space == space;
+	});
+	if(!installed)
+		co_await bo->installInto(std::move(space), offset);
+
+	_mmapMutex.unlock();
+	co_return offset;
 }
 
-void drm_core::Device::uninstallMapping(drm_core::BufferObject *bo) {
-	_memorySlotAllocator.free(bo->getMapping() >> 32);
+// posix keeps the owner of a MappingSpace alive while it is mapped, so nothing maps the space anymore.
+// Its indirections would only accumulate in BufferObjects that outlive the owner.
+async::detached drm_core::Device::retireMappingSpace(std::shared_ptr<MappingSpace> space) {
+	// Removing the indirections must complete before the BufferObjects can be released.
+	std::vector<std::shared_ptr<BufferObject>> bos;
+	for(auto bo : space->_installed)
+		bos.push_back(bo->sharedBufferObject());
+	space->_installed.clear();
+
+	for(auto &bo : bos) {
+		auto it = std::ranges::find_if(bo->_installations, [&] (const auto &installation) {
+			return installation.space == space;
+		});
+		assert(it != bo->_installations.end());
+		auto offset = it->offset;
+		bo->_installations.erase(it);
+
+		auto result = co_await helix_ng::removeMemoryIndirection(space->memory(),
+				offset, bo->mappingSize());
+		HEL_CHECK(result.error());
+	}
+}
+
+void drm_core::Device::releaseBufferObject(BufferObject *bo) {
+	// The BufferObject cannot be referenced anymore, so retireMappingSpace() must skip it.
+	for(auto &installation : bo->_installations)
+		installation.space->_installed.erase(bo);
+
+	if(bo->_installations.empty() && !bo->_mmapOffset) {
+		delete bo;
+		return;
+	}
+	finishRelease(bo);
+}
+
+// Drivers reuse the memory of a BufferObject in its destructor (e.g., intel-lil hands its GTT range
+// to the next BufferObject), so no mapping may reach that memory by then.
+// TODO: On Linux, mmap()s keep the BufferObject alive (the VMA holds a reference).
+// Here, accesses through mappings that outlive the BufferObject fault.
+async::detached drm_core::Device::finishRelease(BufferObject *bo) {
+	for(auto &installation : bo->_installations) {
+		auto result = co_await helix_ng::removeMemoryIndirection(installation.space->memory(),
+				installation.offset, bo->mappingSize());
+		HEL_CHECK(result.error());
+	}
+
+	if(bo->_mmapOffset) {
+		_mmapSlotAllocator.free(*bo->_mmapOffset >> 32);
+		_numMmapSlotsInUse--;
+	}
+	delete bo;
 }
 
 void drm_core::Device::setupMinDimensions(uint32_t width, uint32_t height) {

@@ -9,6 +9,7 @@ namespace drm_core {
 	struct CrtcState;
 	struct Encoder;
 	struct FrameBuffer;
+	struct MappingSpace;
 	struct ModeObject;
 	struct Plane;
 	struct PlaneState;

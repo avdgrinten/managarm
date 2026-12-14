@@ -1,6 +1,12 @@
 #pragma once
 
+#include <optional>
+#include <unordered_set>
+#include <vector>
+
+#include <async/result.hpp>
 #include <core/id-allocator.hpp>
+#include <helix/ipc.hpp>
 #include <libdrm/drm_fourcc.h>
 
 #include "fwd-decls.hpp"
@@ -18,7 +24,26 @@ enum struct ObjectType {
 	plane
 };
 
+// An IndirectMemory through which userspace maps BufferObjects.
+struct MappingSpace {
+	friend struct BufferObject;
+	friend struct Device;
+
+	MappingSpace(size_t size);
+
+	helix::BorrowedDescriptor memory() {
+		return _memory;
+	}
+
+private:
+	helix::UniqueDescriptor _memory;
+	// BufferObjects that are installed here and not yet released.
+	std::unordered_set<BufferObject *> _installed;
+};
+
 struct BufferObject {
+	friend struct Device;
+
 protected:
 	BufferObject(uint32_t w, uint32_t h) : _width{w}, _height{h} { }
 
@@ -29,13 +54,25 @@ public:
 	virtual size_t getSize() = 0;
 	virtual std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() = 0;
 
-	void setupMapping(uint64_t mapping);
-	uint64_t getMapping();
-
 	uint32_t getWidth();
 	uint32_t getHeight();
+
+	// Installs the memory of this BufferObject at offset of space; the caller must keep a
+	// reference to the BufferObject. The indirection is removed when the BufferObject is released.
+	async::result<void> installInto(std::shared_ptr<MappingSpace> space, uint64_t offset);
+
+	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
+	size_t mappingSize();
+
 private:
-	uint64_t _mapping = -1;
+	struct Installation {
+		std::shared_ptr<MappingSpace> space;
+		uint64_t offset;
+	};
+
+	// Device-wide mmap() offset, allocated by the first MAP_DUMB (like drm_gem_create_mmap_offset()).
+	std::optional<uint64_t> _mmapOffset;
+	std::vector<Installation> _installations;
 	uint32_t _width;
 	uint32_t _height;
 };

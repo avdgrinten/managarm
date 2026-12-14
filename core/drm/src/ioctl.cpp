@@ -492,7 +492,7 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlCreateDumbReply resp;
 
 		auto pair = self->_device->createDumb(req.width(), req.height(), req.bpp());
-		auto handle = co_await self->createHandle(pair.first);
+		auto handle = self->createHandle(pair.first);
 		resp.set_handle(handle);
 
 		resp.set_pitch(pair.second);
@@ -645,9 +645,14 @@ struct drm_core::File::HandleIoctl {
 			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
 			co_return {};
 		}
-		auto buffer = bo->sharedBufferObject();
+		auto offset = co_await self->_device->mapBufferObject(bo->sharedBufferObject(),
+				self->_mappingSpace);
+		if (!offset) {
+			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY);
+			co_return {};
+		}
 
-		resp.set_offset(buffer->getMapping());
+		resp.set_offset(*offset);
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
@@ -1615,12 +1620,18 @@ struct drm_core::File::HandleIoctl {
 			co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
 			co_return {};
 		}
-		auto buffer = bo->sharedBufferObject();
 
 		// Create the lane used for serving the PRIME fd
 		helix::UniqueLane local_lane, remote_lane;
 		std::tie(local_lane, remote_lane) = helix::createStream(true);
-		auto file = smarter::make_shared<drm_core::PrimeFile>(bo->getMemory().first, bo->getSize());
+
+		// 'export' the object so that we can locate it from other threads, too
+		char creds_data[16];
+		HEL_CHECK(helGetCredentials(remote_lane.getHandle(), 0, creds_data));
+		auto buffer = bo->sharedBufferObject();
+		auto file = smarter::make_shared<drm_core::PrimeFile>(self->_device,
+				buffer, helix_ng::Credentials{{creds_data}});
+		co_await buffer->installInto(file->_mappingSpace, 0);
 
 		// Start serving the file
 		async::detach(protocols::fs::servePassthrough(
@@ -1648,19 +1659,10 @@ struct drm_core::File::HandleIoctl {
 		posix_resp.ParseFromArray(recv_resp.data(), recv_resp.length());
 		recv_resp.reset();
 
-		char creds_data[16];
-		// 'export' the object so that we can locate it from other threads, too
-		HEL_CHECK(helGetCredentials(remote_lane.getHandle(), 0, creds_data));
-		helix_ng::Credentials creds{{creds_data}};
-
-		if(self->exportBufferObject(req.prime_handle(), creds)) {
-			resp.set_error(managarm::fs::Errors::SUCCESS);
-			resp.set_prime_fd(posix_resp.fd());
-			if (logDrmRequests)
-				std::println("\t-> {{}}", posix_resp.fd());
-		} else {
-			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
-		}
+		resp.set_error(managarm::fs::Errors::SUCCESS);
+		resp.set_prime_fd(posix_resp.fd());
+		if (logDrmRequests)
+			std::println("\t-> {{}}", posix_resp.fd());
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
@@ -1688,7 +1690,7 @@ struct drm_core::File::HandleIoctl {
 
 		// 'import' the BufferObject while returning or creating the DRM handle that references it
 		helix_ng::Credentials credentials = creds.credentials();
-		auto [bo, handle] = co_await self->importBufferObject(credentials);
+		auto [bo, handle] = self->importBufferObject(credentials);
 
 		if(bo) {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
