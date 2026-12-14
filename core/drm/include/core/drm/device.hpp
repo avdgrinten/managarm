@@ -1,9 +1,12 @@
 #pragma once
 
+#include <async/mutex.hpp>
+#include <async/result.hpp>
 #include <core/id-allocator.hpp>
 #include <helix/ipc.hpp>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -61,6 +64,22 @@ public:
 		}};
 	}
 
+	// mmap() offsets are slot << 32; this bounds the number of BufferObjects that are mapped at once.
+	static constexpr uint32_t numMmapSlots = 1 << 16;
+
+	/**
+	 * Implements DRM_IOCTL_MODE_MAP_DUMB: installs @p bo into @p space (if it is not
+	 * installed there yet) at the device-wide mmap() offset of @p bo, which is allocated
+	 * on first use.
+	 *
+	 * @return The mmap() offset, or std::nullopt if no offset could be allocated.
+	 */
+	async::result<std::optional<uint64_t>> mapBufferObject(std::shared_ptr<BufferObject> bo,
+			std::shared_ptr<MappingSpace> space);
+
+	// Removes all BufferObjects from @p space when its owner (a File or PrimeFile) is destroyed.
+	async::detached retireMappingSpace(std::shared_ptr<MappingSpace> space);
+
 	uint64_t installMapping(drm_core::BufferObject *bo);
 	void uninstallMapping(drm_core::BufferObject *bo);
 
@@ -78,6 +97,7 @@ public:
 	helix::UniqueDescriptor _posixLane;
 private:
 	void releaseBufferObject(BufferObject *bo);
+	async::detached finishRelease(BufferObject *bo);
 
 	std::vector<Crtc *> _crtcs;
 	std::vector<Encoder *> _encoders;
@@ -97,6 +117,10 @@ private:
 
 	id_allocator<uint32_t> _memorySlotAllocator;
 	std::map<uint64_t, BufferObject *> _mappings;
+
+	async::mutex _mmapMutex;
+	id_allocator<uint32_t> _mmapSlotAllocator{1, numMmapSlots - 1};
+	uint32_t _numMmapSlotsInUse = 0;
 	uint32_t _minWidth = 0;
 	uint32_t _maxWidth = 0;
 	uint32_t _minHeight = 0;

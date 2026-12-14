@@ -492,7 +492,7 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlCreateDumbReply resp;
 
 		auto pair = self->_device->createDumb(req.width(), req.height(), req.bpp());
-		auto handle = co_await self->createHandle(pair.first);
+		auto handle = self->createHandle(pair.first);
 		resp.set_handle(handle);
 
 		resp.set_pitch(pair.second);
@@ -645,9 +645,14 @@ struct drm_core::File::HandleIoctl {
 			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
 			co_return {};
 		}
-		auto buffer = bo->sharedBufferObject();
+		auto offset = co_await self->_device->mapBufferObject(bo->sharedBufferObject(),
+				self->_mappingSpace);
+		if (!offset) {
+			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY);
+			co_return {};
+		}
 
-		resp.set_offset(buffer->getMapping());
+		resp.set_offset(*offset);
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
@@ -1688,7 +1693,7 @@ struct drm_core::File::HandleIoctl {
 
 		// 'import' the BufferObject while returning or creating the DRM handle that references it
 		helix_ng::Credentials credentials = creds.credentials();
-		auto [bo, handle] = co_await self->importBufferObject(credentials);
+		auto [bo, handle] = self->importBufferObject(credentials);
 
 		if(bo) {
 			resp.set_error(managarm::fs::Errors::SUCCESS);

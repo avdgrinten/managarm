@@ -41,6 +41,7 @@ struct Event {
  */
 struct File {
 	File(std::shared_ptr<Device> device);
+	~File();
 
 	struct HandleIoctl;
 
@@ -71,22 +72,18 @@ struct File {
 	const std::vector<std::shared_ptr<FrameBuffer>> &getFrameBuffers();
 
 	/**
-	 * Prepare a BufferObject to be mmap'ed by userspace.
+	 * Create a handle that refers to a BufferObject in this File.
 	 *
-	 * mmap()ing buffers works by providing a (fake) offset that can be used on the
-	 * DRM fd to map the requested BufferObject. The (fake) offset is returned.
-	 * Obviously, this offset is only valid on the DRM fd that is was set up on.
-	 *
-	 * @param bo BufferObject to be set up for mapping
-	 * @return uint32_t The offset to be used to mmap the BufferObject
+	 * @param bo BufferObject to create the handle for
+	 * @return uint32_t The new handle
 	 */
-	async::result<uint32_t> createHandle(std::shared_ptr<BufferObject> bo);
+	uint32_t createHandle(std::shared_ptr<BufferObject> bo);
 	BufferObject *resolveHandle(uint32_t handle);
 	std::optional<uint32_t> getHandle(std::shared_ptr<drm_core::BufferObject> bo);
 
 	bool exportBufferObject(uint32_t handle, helix_ng::Credentials creds);
 
-	async::result<std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>>
+	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>
 	importBufferObject(helix_ng::Credentials creds);
 
 	/**
@@ -109,7 +106,15 @@ private:
 
 	std::shared_ptr<Device> _device;
 
-	helix::UniqueDescriptor _memory;
+	// MAP_DUMB installs BufferObjects here, at their device-wide mmap() offset.
+	// TODO: Linux revokes a File's access to an offset when the File closes its handle
+	// (drm_vma_node_revoke()), such that new mmap()s fail; here, the BufferObject stays installed
+	// until it is released.
+	// TODO: Linux allows a File to mmap() the offset of any BufferObject that it has a handle for;
+	// here, the File must have called MAP_DUMB itself.
+	// TODO: Linux fails mmap()s of offsets that the File may not access; here, the mmap() succeeds
+	// and accesses fault.
+	std::shared_ptr<MappingSpace> _mappingSpace;
 
 	std::vector<std::shared_ptr<FrameBuffer>> _frameBuffers;
 
