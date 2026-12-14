@@ -454,25 +454,6 @@ void GfxDevice::BufferObject::markCreated() {
 	_jump.raise();
 }
 
-void GfxDevice::BufferObject::markBusy() {
-	_busyCount++;
-}
-
-void GfxDevice::BufferObject::markIdle() {
-	assert(_busyCount);
-	if(!--_busyCount)
-		_idleEvent.raise();
-}
-
-bool GfxDevice::BufferObject::isBusy() {
-	return _busyCount;
-}
-
-async::result<void> GfxDevice::BufferObject::waitIdle() {
-	while(_busyCount)
-		co_await _idleEvent.async_wait_if([this] { return _busyCount != 0; });
-}
-
 async::result<void> GfxDevice::BufferObject::wait() {
 	return async::make_result(_jump.wait());
 }

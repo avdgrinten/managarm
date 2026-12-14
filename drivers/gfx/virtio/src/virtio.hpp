@@ -108,13 +108,6 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		bool is3D();
 		arch::dma_buffer_view backing();
 
-		// Busy tracking for DRM_IOCTL_VIRTGPU_WAIT: a BufferObject is busy while
-		// fenced commands that reference it are in flight.
-		void markBusy();
-		void markIdle();
-		bool isBusy();
-		async::result<void> waitIdle();
-
 	private:
 		GfxDevice *_device;
 		uint32_t _resourceId;
@@ -122,8 +115,6 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		size_t _size;
 		arch::dma_buffer dmaObject_;
 		async::oneshot_event _jump;
-		size_t _busyCount = 0;
-		async::recurring_event _idleEvent;
 	};
 
 	// A File together with its host 3D context (created lazily).
@@ -247,6 +238,9 @@ private:
 			const std::vector<std::shared_ptr<BufferObject>> &bos);
 	// Destroys the host resource and frees its backing once the host is done with it.
 	async::detached _releaseResource(uint32_t resourceId, arch::dma_buffer backing);
+	// Posts a fenced command and adds its fence to the BOs. Returns nullptr if posting failed.
+	async::result<std::shared_ptr<drm_core::Fence>> _postFenced(std::shared_ptr<ControlCommand> cmd,
+			std::vector<std::shared_ptr<BufferObject>> bos, const char *what);
 
 	std::shared_ptr<Crtc> _theCrtcs[16];
 	std::shared_ptr<Encoder> _theEncoders[16];
@@ -265,6 +259,8 @@ private:
 	// Nothing suspends while it is held (like Linux' ctrlq.qlock).
 	std::mutex _postMutex;
 	uint64_t _lastFenceId = 0;
+	// Fences of commands on the control queue, which the host processes in order.
+	uint64_t _fenceContext = drm_core::allocateFenceContext();
 
 	bool _virgl3D = false;
 	std::vector<CapsetInfo> _capsets;
