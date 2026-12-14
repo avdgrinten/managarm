@@ -1,8 +1,10 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
 // Only the subset that is used by Mesa's virgl driver is supported: no blob resources and
-// no context initialization (i.e., only the default virgl context type).
+// no rings.
 
+#include <algorithm>
+#include <optional>
 #include <print>
 #include <string.h>
 
@@ -95,7 +97,7 @@ async::result<const std::vector<char> *> GfxDevice::_getCapset(const CapsetInfo 
 }
 
 // Must be called with file.mutex held.
-async::result<bool> GfxDevice::_createContext(File &file) {
+async::result<bool> GfxDevice::_createContext(File &file, uint32_t contextInit) {
 	assert(!file.contextId);
 
 	auto id = _contextIdAllocator.allocate();
@@ -103,7 +105,7 @@ async::result<bool> GfxDevice::_createContext(File &file) {
 	auto cmd = makeCommand<virtio_gpu_ctx_create>(this, VIRTIO_GPU_CMD_CTX_CREATE);
 	auto req = cmd->request<virtio_gpu_ctx_create>();
 	req->hdr.ctx_id = id;
-	// context_init = 0 selects the default context type (virgl).
+	req->context_init = contextInit;
 	constexpr const char *name = "managarm";
 	req->nlen = strlen(name);
 	memcpy(req->debug_name, name, req->nlen);
@@ -116,7 +118,7 @@ async::result<bool> GfxDevice::_createContext(File &file) {
 	}
 
 	if(logVirgl)
-		std::println("gfx/virtio: Created context {}", id);
+		std::println("gfx/virtio: Created context {} (context_init {})", id, contextInit);
 	file.contextId = id;
 	co_return true;
 }
@@ -125,7 +127,8 @@ async::result<bool> GfxDevice::_createContext(File &file) {
 async::result<bool> GfxDevice::_ensureContext(File &file) {
 	if(file.contextId)
 		co_return true;
-	co_return co_await _createContext(file);
+	// context_init = 0 selects the default context type (virgl).
+	co_return co_await _createContext(file, 0);
 }
 
 async::result<bool> GfxDevice::_attachResources(File &file,
@@ -232,10 +235,12 @@ struct GfxDevice::HandleVirtgpuIoctl {
 					if(info.id < 32)
 						value |= int64_t{1} << info.id;
 				break;
+			case VIRTGPU_PARAM_CONTEXT_INIT:
+				value = self->_hasContextInit;
+				break;
 			case VIRTGPU_PARAM_RESOURCE_BLOB:
 			case VIRTGPU_PARAM_HOST_VISIBLE:
 			case VIRTGPU_PARAM_CROSS_DEVICE:
-			case VIRTGPU_PARAM_CONTEXT_INIT:
 			case VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME:
 				value = 0;
 				break;
@@ -383,6 +388,19 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	}
 
 	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmVirtgpuContextInitRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		File *file,
+		GfxDevice *self
+	) {
+		managarm::fs::DrmVirtgpuContextInitReply resp;
+		resp.set_error(co_await self->_ioctlContextInit(*file, req, conversation));
+		co_await sendReply(conversation, resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
 		managarm::fs::DrmVirtgpuWaitRequest &&req,
 		helix::BorrowedDescriptor conversation,
 		bragi::preamble,
@@ -423,7 +441,8 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		managarm::fs::DrmVirtgpuMapRequest,
 		managarm::fs::DrmVirtgpuExecbufferRequest,
 		managarm::fs::DrmVirtgpuTransferRequest,
-		managarm::fs::DrmVirtgpuWaitRequest
+		managarm::fs::DrmVirtgpuWaitRequest,
+		managarm::fs::DrmVirtgpuContextInitRequest
 	>(conversation, std::move(msg), visitor, &static_cast<File &>(file), this);
 
 	if(!res) {
@@ -611,6 +630,62 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlTransfer(File &file,
 
 	if(!co_await _postFenced(std::move(cmd), std::move(bos),
 			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D"))
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	co_return managarm::fs::Errors::SUCCESS;
+}
+
+async::result<managarm::fs::Errors> GfxDevice::_ioctlContextInit(File &file,
+		managarm::fs::DrmVirtgpuContextInitRequest &req, helix::BorrowedDescriptor conversation) {
+	// Like Linux, which accepts each parameter at most once.
+	constexpr uint32_t maxParams = 4;
+
+	// Like in _ioctlExecbuffer(), rejected buffers are received as zero bytes.
+	std::vector<drm_virtgpu_context_set_param> params;
+	if(req.num_params() <= maxParams)
+		params.resize(req.num_params());
+
+	auto [recvParams] = co_await helix_ng::exchangeMsgs(conversation,
+		helix_ng::recvBuffer(params.data(), params.size() * sizeof(drm_virtgpu_context_set_param))
+	);
+
+	if(!_virgl3D || !_hasContextInit)
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	if(req.num_params() > maxParams || recvParams.error()
+			|| recvParams.actualLength() != params.size() * sizeof(drm_virtgpu_context_set_param))
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	co_await file.mutex.async_lock();
+
+	// Mesa tolerates this error (on Linux, compositors create the context via dumb buffers).
+	if(file.contextId) {
+		file.mutex.unlock();
+		co_return managarm::fs::Errors::ALREADY_EXISTS;
+	}
+
+	std::optional<uint32_t> capsetId;
+	for(auto &param : params) {
+		switch(param.param) {
+			case VIRTGPU_CONTEXT_PARAM_CAPSET_ID: {
+				bool supported = std::ranges::any_of(_capsets, [&] (const CapsetInfo &info) {
+					return info.id == param.value;
+				});
+				if(capsetId || !supported) {
+					file.mutex.unlock();
+					co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+				}
+				capsetId = param.value;
+				break;
+			}
+			default:
+				// This includes VIRTGPU_CONTEXT_PARAM_NUM_RINGS: rings are not supported yet.
+				file.mutex.unlock();
+				co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		}
+	}
+
+	bool created = co_await _createContext(file, capsetId.value_or(0));
+	file.mutex.unlock();
+	if(!created)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 	co_return managarm::fs::Errors::SUCCESS;
 }

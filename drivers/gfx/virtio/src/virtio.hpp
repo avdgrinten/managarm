@@ -231,11 +231,13 @@ private:
 			helix::BorrowedDescriptor conversation);
 	async::result<managarm::fs::Errors> _ioctlTransfer(File &file,
 			managarm::fs::DrmVirtgpuTransferRequest &req);
+	async::result<managarm::fs::Errors> _ioctlContextInit(File &file,
+			managarm::fs::DrmVirtgpuContextInitRequest &req, helix::BorrowedDescriptor conversation);
 
 	async::result<void> _queryCapsets();
 	async::result<const std::vector<char> *> _getCapset(const CapsetInfo &info, uint32_t version);
 	// Creates the host context of a File that does not have one yet.
-	async::result<bool> _createContext(File &file);
+	async::result<bool> _createContext(File &file, uint32_t contextInit);
 	async::result<bool> _ensureContext(File &file);
 	async::result<bool> _attachResources(File &file,
 			const std::vector<std::shared_ptr<BufferObject>> &bos);
@@ -266,6 +268,7 @@ private:
 	uint64_t _fenceContext = drm_core::allocateFenceContext();
 
 	bool _virgl3D = false;
+	bool _hasContextInit = false;
 	std::vector<CapsetInfo> _capsets;
 	// Maps (capset ID, version) to the capset data.
 	std::map<std::pair<uint32_t, uint32_t>, std::vector<char>> _capsetCache;

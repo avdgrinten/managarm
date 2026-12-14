@@ -77,6 +77,11 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	if(_transport->checkDeviceFeature(VIRTIO_GPU_F_EDID))
 		_transport->acknowledgeDriverFeature(VIRTIO_GPU_F_EDID);
 
+	if(_transport->checkDeviceFeature(VIRTIO_GPU_F_CONTEXT_INIT)) {
+		_transport->acknowledgeDriverFeature(VIRTIO_GPU_F_CONTEXT_INIT);
+		_hasContextInit = true;
+	}
+
 	_transport->finalizeFeatures();
 	_transport->claimQueues(2);
 
