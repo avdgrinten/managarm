@@ -143,7 +143,11 @@ struct PrimeFile {
 			helix_ng::Credentials creds);
 	~PrimeFile();
 
+	struct HandleIoctl;
+
 	static async::result<helix::BorrowedDescriptor> accessMemory(void *object);
+	static async::result<void> ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
+			helix::UniqueLane conversation);
 
 	static async::result<protocols::fs::SeekResult> seekAbs(void *object, int64_t offset);
 	static async::result<protocols::fs::SeekResult> seekRel(void *object, int64_t offset);

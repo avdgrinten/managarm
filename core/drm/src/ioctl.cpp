@@ -20,6 +20,7 @@ static constexpr auto primeFileOperations = protocols::fs::FileOperations{
 	.seekRel = &drm_core::PrimeFile::seekRel,
 	.seekEof = &drm_core::PrimeFile::seekEof,
 	.accessMemory = &drm_core::PrimeFile::accessMemory,
+	.ioctl = &drm_core::PrimeFile::ioctl,
 	.pollWait = &drm_core::PrimeFile::pollWait,
 	.pollStatus = &drm_core::PrimeFile::pollStatus,
 };
