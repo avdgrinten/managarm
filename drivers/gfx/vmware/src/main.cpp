@@ -208,7 +208,7 @@ std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> GfxDevice::createDu
 	HelHandle handle;
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), size, 0, nullptr, &handle));
 
-	auto bo = std::make_shared<GfxDevice::BufferObject>(this, size, helix::UniqueDescriptor(handle), w, h);
+	auto bo = createBufferObject<GfxDevice::BufferObject>(this, size, helix::UniqueDescriptor(handle), w, h);
 
 	auto mapping = installMapping(bo.get());
 	bo->setupMapping(mapping);

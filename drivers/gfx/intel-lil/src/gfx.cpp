@@ -277,7 +277,7 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	));
 	helix::UniqueDescriptor apertureMemoryView{sliceHandle};
 
-	auto buffer = std::make_shared<GfxDevice::BufferObject>(
+	auto buffer = createBufferObject<GfxDevice::BufferObject>(
 	    this, gpuVa, std::move(dmaBuffer), std::move(apertureMemoryView), width, height, size
 	);
 

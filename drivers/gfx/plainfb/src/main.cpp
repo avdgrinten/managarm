@@ -149,7 +149,7 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	auto size = ((width * height * bpp / 8) + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
 	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), size, 0, nullptr, &handle));
 
-	auto bo = std::make_shared<BufferObject>(this, size,
+	auto bo = createBufferObject<BufferObject>(this, size,
 			helix::UniqueDescriptor(handle), width, height);
 	uint32_t pitch = width * bpp / 8;
 
