@@ -4,7 +4,6 @@
 #include <linux/virtio_gpu.h>
 
 #include "src/commands.hpp"
-#include "src/spec.hpp"
 #include "src/virtio.hpp"
 
 // ----------------------------------------------------------------
@@ -179,7 +178,7 @@ async::result<void> Cmd::create2d(uint32_t width, uint32_t height, uint32_t reso
 	auto cmd = makeCommand<virtio_gpu_resource_create_2d>(device, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
 	auto req = cmd->request<virtio_gpu_resource_create_2d>();
 	req->resource_id = resourceId;
-	req->format = spec::format::bgrx;
+	req->format = VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM;
 	req->width = width;
 	req->height = height;
 
