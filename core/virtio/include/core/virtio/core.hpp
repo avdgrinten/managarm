@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -151,6 +152,15 @@ enum class QueueIrq {
 	own
 };
 
+// A shared memory region of a device (see "Shared Memory Regions" in the virtio specification).
+struct SharedMemoryRegion {
+	// The memory that contains the region (e.g., a PCI BAR).
+	helix::UniqueDescriptor memory;
+	// Offset of the region within memory.
+	uint64_t offset;
+	uint64_t size;
+};
+
 /* This class represents a virtio device.
  *
  * Usual initialization works as follows:
@@ -204,11 +214,20 @@ struct Transport {
 
 	virtual void runDevice() = 0;
 
+	// Returns the shared memory region with the given ID, or nullptr if the device has none.
+	const SharedMemoryRegion *sharedMemoryRegion(uint8_t id) {
+		auto it = sharedMemoryRegions_.find(id);
+		if(it == sharedMemoryRegions_.end())
+			return nullptr;
+		return &it->second;
+	}
+
 	arch::dma_realm dmaRealm_;
 	arch::contiguous_pool memoryPool_{&dmaRealm_, {.addressBits = 64, .allocateContigous = false}};
 	arch::contiguous_pool contiguousPool_{&dmaRealm_, {.addressBits = 64, .allocateContigous = true}};
 	helix::UniqueDescriptor dmaSpaceHandle_;
 	arch::dma_space dmaSpace_;
+	std::map<uint8_t, SharedMemoryRegion> sharedMemoryRegions_;
 };
 
 struct DeviceSpace {

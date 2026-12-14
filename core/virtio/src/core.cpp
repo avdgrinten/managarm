@@ -822,12 +822,39 @@ discover(protocols::hw::Device hw_device, DiscoverMode mode) {
 		std::optional<Mapping> isr_mapping;
 		std::optional<Mapping> device_mapping;
 		unsigned int notify_multiplier = 0;
+		std::map<uint8_t, SharedMemoryRegion> shared_memory_regions;
 
 		for(size_t i = 0; i < info.caps.size(); i++) {
 			if(info.caps[i].type != 0x09)
 				continue;
 
 			auto subtype = co_await hw_device.loadPciCapability(i, 3, 1);
+			if(subtype == 8) {
+				// struct virtio_pci_cap64: offset and length have additional high halves.
+				if(co_await hw_device.loadPciCapability(i, 2, 1) < 24)
+					continue;
+				auto bir = co_await hw_device.loadPciCapability(i, 4, 1);
+				auto id = co_await hw_device.loadPciCapability(i, 5, 1);
+				uint64_t offset = co_await hw_device.loadPciCapability(i, 8, 4)
+						| (uint64_t{co_await hw_device.loadPciCapability(i, 16, 4)} << 32);
+				uint64_t length = co_await hw_device.loadPciCapability(i, 12, 4)
+						| (uint64_t{co_await hw_device.loadPciCapability(i, 20, 4)} << 32);
+				std::cout << "virtio: Shared memory region " << id << ", BAR index: " << bir
+						<< ", offset: " << offset << ", length: " << length << std::endl;
+
+				if(bir >= 6 || info.barInfo[bir].ioType != protocols::hw::IoType::kIoTypeMemory
+						|| offset > info.barInfo[bir].length
+						|| length > info.barInfo[bir].length - offset) {
+					std::cout << "virtio: Ignoring shared memory region " << id
+							<< " outside of a memory BAR" << std::endl;
+					continue;
+				}
+
+				auto bar = co_await hw_device.accessBar(bir);
+				shared_memory_regions.insert_or_assign(id, SharedMemoryRegion{std::move(bar),
+						info.barInfo[bir].offset + offset, length});
+				continue;
+			}
 			if(subtype != 1 && subtype != 2 && subtype != 3 && subtype != 4)
 				continue;
 
@@ -886,7 +913,7 @@ discover(protocols::hw::Device hw_device, DiscoverMode mode) {
 					common_space.load(PCI_DEVICE_STATUS) | DRIVER);
 
 			std::cout << "virtio: Using standard PCI transport" << std::endl;
-			co_return std::make_unique<StandardPciTransport>(
+			auto transport = std::make_unique<StandardPciTransport>(
 			    std::move(hw_device),
 			    numMsis,
 			    std::move(*common_mapping),
@@ -899,6 +926,8 @@ discover(protocols::hw::Device hw_device, DiscoverMode mode) {
 			    std::move(dmaSpace),
 			    iommuActive
 			);
+			transport->sharedMemoryRegions_ = std::move(shared_memory_regions);
+			co_return transport;
 		}
 	}
 
