@@ -1,8 +1,7 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
-// Only the subset that is used by Mesa's virgl driver is supported: no blob resources,
-// no context initialization (i.e., only the default virgl context type), and no fence FDs
-// (we report driver version 0.0, so Mesa falls back to DRM_IOCTL_VIRTGPU_WAIT).
+// Only the subset that is used by Mesa's virgl driver is supported: no blob resources and
+// no context initialization (i.e., only the default virgl context type).
 
 #include <print>
 #include <string.h>

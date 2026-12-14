@@ -210,7 +210,8 @@ arch::dma_buffer GfxDevice::allocateBacking(size_t size) {
 }
 
 std::tuple<int, int, int> GfxDevice::driverVersion() {
-	return {0, 0, 1};
+	// Like on Linux; Mesa's virgl driver only uses fence FDs from version 0.1 on.
+	return {0, 1, 0};
 }
 
 std::tuple<std::string, std::string, std::string> GfxDevice::driverInfo() {
