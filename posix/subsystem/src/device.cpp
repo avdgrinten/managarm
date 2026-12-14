@@ -362,7 +362,7 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 			} else if(auto fileContext = (*maybeProcess)->fileContext(); !fileContext) {
 				resp.set_error(managarm::posix::Errors::NO_SUCH_RESOURCE);
 			} else {
-				auto fd = fileContext->attachFile(file);
+				auto fd = fileContext->attachFile(file, req.close_on_exec());
 				if (fd) {
 					resp.set_error(managarm::posix::Errors::SUCCESS);
 					resp.set_fd(fd.value());
