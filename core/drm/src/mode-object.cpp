@@ -85,6 +85,65 @@ size_t drm_core::BufferObject::mappingSize() {
 	return (getSize() + kHelPageSize - 1) & ~(kHelPageSize - 1);
 }
 
+void drm_core::BufferObject::addFence(std::shared_ptr<Fence> fence, bool write) {
+	_pruneFences();
+	if(fence->isSignaled())
+		return;
+	_fences.push_back({std::move(fence), write});
+	_fenceSequence++;
+	_fenceBell.raise();
+}
+
+std::vector<std::shared_ptr<drm_core::Fence>> drm_core::BufferObject::pendingFences(bool write) {
+	_pruneFences();
+	std::vector<std::shared_ptr<Fence>> fences;
+	for(auto &entry : _fences) {
+		if(write || entry.write)
+			fences.push_back(entry.fence);
+	}
+	return fences;
+}
+
+async::result<bool> drm_core::BufferObject::waitFences(bool write, async::cancellation_token ct) {
+	for(auto &fence : pendingFences(write)) {
+		if(!co_await fence->wait(ct))
+			co_return false;
+	}
+	co_return true;
+}
+
+uint64_t drm_core::BufferObject::fenceSequence() {
+	_pruneFences();
+	return _fenceSequence;
+}
+
+async::result<bool> drm_core::BufferObject::waitFenceSequence(uint64_t sequence, bool write,
+		async::cancellation_token ct) {
+	while(true) {
+		auto fences = pendingFences(write);
+		if(_fenceSequence > sequence)
+			co_return true;
+
+		if(fences.empty()) {
+			if(!co_await _fenceBell.async_wait(ct))
+				co_return false;
+		}else{
+			if(!co_await fences.front()->wait(ct))
+				co_return false;
+		}
+	}
+}
+
+void drm_core::BufferObject::_pruneFences() {
+	auto pruned = std::erase_if(_fences, [] (const FenceEntry &entry) {
+		return entry.fence->isSignaled();
+	});
+	if(pruned) {
+		_fenceSequence++;
+		_fenceBell.raise();
+	}
+}
+
 uint32_t drm_core::BufferObject::getWidth() {
 	return _width;
 }
