@@ -125,8 +125,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	auto bo = createBufferObject<BufferObject>(
 	    this, size, helix::UniqueDescriptor{sliceHandle}, mem, width, height
 	);
-	auto mapping = installMapping(bo.get());
-	bo->setupMapping(mapping);
 	bos_.push_back(bo);
 	return {bo, alignedPitch};
 }

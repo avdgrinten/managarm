@@ -281,8 +281,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	    this, gpuVa, std::move(dmaBuffer), std::move(apertureMemoryView), width, height, size
 	);
 
-	auto mapping = installMapping(buffer.get());
-	buffer->setupMapping(mapping);
 	return std::make_pair(std::move(buffer), pitch);
 }
 
@@ -636,8 +634,6 @@ GfxDevice::BufferObject::~BufferObject() {
 		gpu->vmem_map(gpu, _device->gttScratchPhys_, _gpuAddr + page);
 
 	_device->_vramAllocator.free(_gpuAddr, _size);
-	// The mapping is not uninstalled: Files keep the indirection of the BO installed at its offset,
-	// so a new BO at the same offset would be mapped to this BO's GTT range.
 }
 
 GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr; }

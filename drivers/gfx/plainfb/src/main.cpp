@@ -153,9 +153,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 			helix::UniqueDescriptor(handle), width, height);
 	uint32_t pitch = width * bpp / 8;
 
-	auto mapping = installMapping(bo.get());
-	bo->setupMapping(mapping);
-
 	return std::make_pair(bo, pitch);
 }
 

@@ -210,9 +210,6 @@ std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> GfxDevice::createDu
 
 	auto bo = createBufferObject<GfxDevice::BufferObject>(this, size, helix::UniqueDescriptor(handle), w, h);
 
-	auto mapping = installMapping(bo.get());
-	bo->setupMapping(mapping);
-
 	return std::make_pair(bo, w * bpp / 8);
 }
 

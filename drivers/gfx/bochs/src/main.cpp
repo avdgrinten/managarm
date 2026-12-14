@@ -199,8 +199,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	auto buffer = createBufferObject<BufferObject>(this, alignment, size,
 			offset, displacement, width, height);
 
-	auto mapping = installMapping(buffer.get());
-	buffer->setupMapping(mapping);
 	return std::make_pair(buffer, pitch);
 }
 

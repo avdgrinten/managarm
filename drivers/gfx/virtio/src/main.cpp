@@ -211,9 +211,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	auto bo = createBufferObject<BufferObject>(this, _resourceIdAllocator.allocate(), std::move(buf), width, height);
 	uint32_t pitch = width * bpp / 8;
 
-	auto mapping = installMapping(bo.get());
-	bo->setupMapping(mapping);
-
 	bo->_initHw();
 	return std::make_pair(bo, pitch);
 }
