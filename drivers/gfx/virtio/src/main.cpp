@@ -14,6 +14,7 @@
 #include <protocols/mbus/client.hpp>
 #include <protocols/svrctl/server.hpp>
 #include <core/drm/core.hpp>
+#include <core/process-data.hpp>
 
 #include <libdrm/drm.h>
 #include <libdrm/drm_mode.h>
@@ -29,37 +30,43 @@ std::unordered_map<int64_t, std::shared_ptr<GfxDevice>> baseDeviceMap;
 // GfxDevice.
 // ----------------------------------------------------------------
 
-struct AwaitableRequest : virtio_core::Request {
-	static void complete(virtio_core::Request *base) {
-		auto self = static_cast<AwaitableRequest *>(base);
-		self->_handle.resume();
-	}
-
-	AwaitableRequest(virtio_core::Queue *queue, virtio_core::Handle descriptor)
-	: _queue{queue}, _descriptor{descriptor} { }
-
-	bool await_ready() {
-		return false;
-	}
-
-	void await_suspend(std::coroutine_handle<> handle) {
-		_handle = handle;
-
-		_queue->postDescriptor(_descriptor, this, &AwaitableRequest::complete);
-		_queue->notify();
-	}
-
-	void await_resume() {
-	}
-
-private:
-	virtio_core::Queue *_queue;
-	virtio_core::Handle _descriptor;
-	std::coroutine_handle<> _handle;
-};
-
 GfxDevice::GfxDevice(std::unique_ptr<virtio_core::Transport> transport)
-: _transport{std::move(transport)}, _claimedDevice{false} { }
+: _transport{std::move(transport)}, _claimedDevice{false} {
+	_backingPool = std::make_unique<BackingPool>(&_transport->dmaRealm_);
+}
+
+// ----------------------------------------------------------------
+// BackingPool.
+// ----------------------------------------------------------------
+
+namespace {
+
+size_t backingBytes(size_t size, size_t count) {
+	return (size * count + 0xFFF) & ~size_t{0xFFF};
+}
+
+} // namespace
+
+arch::dma_ptr BackingPool::allocate(size_t size, size_t count, size_t align) {
+	assert(align <= 0x1000);
+	auto bytes = backingBytes(size, count);
+
+	HelAllocRestrictions restrictions{};
+	restrictions.addressBits = 64;
+	HelHandle memory;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), bytes, 0, &restrictions, &memory));
+
+	auto region = new arch::dma_memory_region{realm_, this, helix::UniqueDescriptor{memory}, 0, bytes,
+			static_cast<size_t>(restrictions.addressBits)};
+	return {region, 0};
+}
+
+void BackingPool::deallocate(arch::dma_ptr ptr, size_t, size_t, size_t) {
+	auto region = static_cast<arch::dma_memory_region *>(ptr.region());
+	assert(!ptr.offset());
+	// ~dma_memory_region() unmaps the region from the CPU and from all DMA spaces.
+	delete region;
+}
 
 async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() {
 	if(_transport->checkDeviceFeature(VIRTIO_GPU_F_VIRGL)) {
@@ -81,6 +88,9 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	async::detach(_cursorQ->serviceQueue());
 
 	_transport->runDevice();
+
+	if(_virgl3D)
+		co_await _queryCapsets();
 
 	std::vector<drm_core::Assignment> assignments;
 
@@ -134,7 +144,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	auto info = co_await Cmd::getDisplayInfo(this);
 
 	for(size_t i = 0; i < 16; i++) {
-		if(info->modes[i].enabled) {
+		if(info.pmodes[i].enabled) {
 			auto connector = std::make_shared<Connector>(this);
 			connector->setupWeakPtr(connector);
 			connector->setupState(connector);
@@ -151,17 +161,17 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 			registerObject(connector.get());
 			attachConnector(connector.get());
 
-			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), srcWProperty(), info->modes[i].rect.width << 16));
-			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), srcHProperty(), info->modes[i].rect.height << 16));
-			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), crtcWProperty(), info->modes[i].rect.width));
-			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), crtcHProperty(), info->modes[i].rect.height));
+			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), srcWProperty(), info.pmodes[i].r.width << 16));
+			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), srcHProperty(), info.pmodes[i].r.height << 16));
+			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), crtcWProperty(), info.pmodes[i].r.width));
+			assignments.push_back(drm_core::Assignment::withInt(crtc->primaryPlane()->sharedModeObject(), crtcHProperty(), info.pmodes[i].r.height));
 
 			assignments.push_back(drm_core::Assignment::withInt(connector, dpmsProperty(), 3));
 			assignments.push_back(drm_core::Assignment::withModeObj(connector, crtcIdProperty(), nullptr));
 
 			std::vector<drm_mode_modeinfo> supported_modes;
-			drm_core::addDmtModes(supported_modes, info->modes[i].rect.width,
-					info->modes[i].rect.height);
+			drm_core::addDmtModes(supported_modes, info.pmodes[i].r.width,
+					info.pmodes[i].r.height);
 			connector->setModeList(supported_modes);
 
 			_activeConnectors[i] = connector;
@@ -195,6 +205,10 @@ std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(std::shared_
 	return fb;
 }
 
+arch::dma_buffer GfxDevice::allocateBacking(size_t size) {
+	return arch::dma_buffer{_backingPool.get(), size, 0x1000};
+}
+
 std::tuple<int, int, int> GfxDevice::driverVersion() {
 	return {0, 0, 1};
 }
@@ -206,12 +220,12 @@ std::tuple<std::string, std::string, std::string> GfxDevice::driverInfo() {
 std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>
 GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	auto size = ((width * height * bpp / 8) + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
-	arch::dma_buffer buf{&dmaPool(), size};
 
-	auto bo = createBufferObject<BufferObject>(this, _resourceIdAllocator.allocate(), std::move(buf), width, height);
+	auto bo = createBufferObject<BufferObject>(this, _nextResourceId++, allocateBacking(size), size,
+			width, height, false);
 	uint32_t pitch = width * bpp / 8;
 
-	bo->_initHw();
+	BufferObject::initHw2d(bo);
 	return std::make_pair(bo, pitch);
 }
 
@@ -298,7 +312,9 @@ async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::At
 
 			co_await fb->getBufferObject()->wait();
 
-			co_await Cmd::transferToHost2d(pps->src_w, pps->src_h, resourceId, _device);
+			// 3D resources are rendered on the host, there is nothing to transfer.
+			if(!fb->getBufferObject()->is3D())
+				co_await Cmd::transferToHost2d(pps->src_w, pps->src_h, resourceId, _device);
 			co_await Cmd::setScanout(pps->src_w, pps->src_h, scanoutId, resourceId, _device);
 			co_await Cmd::resourceFlush(pps->src_w, pps->src_h, resourceId, _device);
 		}
@@ -315,7 +331,7 @@ async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::At
 
 			co_await fb->getBufferObject()->wait();
 
-			// TODO: if(!fb->getBufferObject()->is3D())
+			if(!fb->getBufferObject()->is3D())
 				co_await Cmd::transferToHost2d(ps->src_w, ps->src_h, resourceId, _device);
 
 			co_await Cmd::setScanout(ps->src_w, ps->src_h, static_pointer_cast<GfxDevice::Plane>(ps->plane)->scanoutId(), resourceId, _device);
@@ -388,7 +404,8 @@ uint32_t GfxDevice::FrameBuffer::getHeight() {
 }
 
 async::detached GfxDevice::FrameBuffer::_xferAndFlush() {
-	co_await Cmd::transferToHost2d(_bo->getWidth(), _bo->getHeight(), _bo->resourceId(), _device);
+	if(!_bo->is3D())
+		co_await Cmd::transferToHost2d(_bo->getWidth(), _bo->getHeight(), _bo->resourceId(), _device);
 	co_await Cmd::resourceFlush(_bo->getWidth(), _bo->getHeight(), _bo->resourceId(), _device);
 }
 
@@ -410,7 +427,7 @@ int GfxDevice::Plane::scanoutId() {
 // ----------------------------------------------------------------
 
 GfxDevice::BufferObject::~BufferObject() {
-	_releaseHw(_device, _resourceId, std::move(dmaObject_));
+	_device->_releaseResource(_resourceId, std::move(dmaObject_));
 }
 
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {
@@ -418,11 +435,42 @@ std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObj
 }
 
 size_t GfxDevice::BufferObject::getSize() {
-	return dmaObject_.size();
+	return _size;
 }
 
 uint32_t GfxDevice::BufferObject::resourceId() {
 	return _resourceId;
+}
+
+bool GfxDevice::BufferObject::is3D() {
+	return _is3D;
+}
+
+arch::dma_buffer_view GfxDevice::BufferObject::backing() {
+	return dmaObject_.subview(0, _size);
+}
+
+void GfxDevice::BufferObject::markCreated() {
+	_jump.raise();
+}
+
+void GfxDevice::BufferObject::markBusy() {
+	_busyCount++;
+}
+
+void GfxDevice::BufferObject::markIdle() {
+	assert(_busyCount);
+	if(!--_busyCount)
+		_idleEvent.raise();
+}
+
+bool GfxDevice::BufferObject::isBusy() {
+	return _busyCount;
+}
+
+async::result<void> GfxDevice::BufferObject::waitIdle() {
+	while(_busyCount)
+		co_await _idleEvent.async_wait_if([this] { return _busyCount != 0; });
 }
 
 async::result<void> GfxDevice::BufferObject::wait() {
@@ -436,20 +484,17 @@ std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemor
 	return {memory, regionOffset + ptr.offset()};
 }
 
-async::detached GfxDevice::BufferObject::_initHw() {
-	// The destructor must not release the resource before it is created.
-	auto self = shared_from_this();
-	co_await Cmd::create2d(getWidth(), getHeight(), _resourceId, _device);
-	co_await Cmd::attachBacking(_resourceId, dmaObject_, _device);
+async::detached GfxDevice::BufferObject::initHw2d(std::shared_ptr<BufferObject> self) {
+	co_await Cmd::create2d(self->getWidth(), self->getHeight(), self->_resourceId, self->_device);
+	co_await Cmd::attachBacking(self->_resourceId, self->backing(), self->_device);
 
-	_jump.raise();
+	self->markCreated();
 }
 
-// The host may access the backing until RESOURCE_UNREF completes.
-async::detached GfxDevice::BufferObject::_releaseHw(GfxDevice *device, uint32_t resourceId,
-		[[maybe_unused]] arch::dma_buffer backing) {
-	co_await Cmd::resourceUnref(resourceId, device);
-	device->_resourceIdAllocator.free(resourceId);
+async::detached GfxDevice::_releaseResource(uint32_t resourceId, [[maybe_unused]] arch::dma_buffer backing) {
+	co_await Cmd::detachBacking(resourceId, this);
+	co_await Cmd::resourceUnref(resourceId, this);
+	// backing is freed here, after the host no longer references it.
 }
 
 // ----------------------------------------------------------------

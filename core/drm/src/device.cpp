@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <print>
+#include <protocols/posix/data.hpp>
 
 #include "core/drm/core.hpp"
 #include "core/drm/device.hpp"
@@ -95,6 +96,20 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	if(it == _exportedBufferObjects.end())
 		return nullptr;
 	return it->second;
+}
+
+smarter::shared_ptr<drm_core::File> drm_core::Device::createFile(std::shared_ptr<Device> self) {
+	return smarter::make_shared<File>(std::move(self));
+}
+
+uint64_t drm_core::Device::fdPersonality() {
+	return posix::fdPersonalityDefault;
+}
+
+async::result<void> drm_core::Device::driverIoctl(File &, uint32_t,
+		helix_ng::RecvInlineResult, helix::UniqueLane conversation) {
+	auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
+	HEL_CHECK(dismiss.error());
 }
 
 async::result<std::optional<uint64_t>> drm_core::Device::mapBufferObject(

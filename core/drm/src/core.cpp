@@ -288,7 +288,7 @@ struct ServeDeviceVisitor {
 
 			helix::UniqueLane local_lane, remote_lane;
 			std::tie(local_lane, remote_lane) = helix::createStream();
-			auto file = smarter::make_shared<drm_core::File>(device);
+			auto file = device->createFile(device);
 
 			if(req.flags() & managarm::fs::OpenFlags::OF_NONBLOCK)
 				file->setBlocking(false);
@@ -299,6 +299,7 @@ struct ServeDeviceVisitor {
 			managarm::fs::SvrResponse resp;
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 			resp.set_caps(managarm::fs::FileCaps::FC_STATUS_PAGE | managarm::fs::FileCaps::FC_POSIX_LANE);
+			resp.set_fd_personality(device->fdPersonality());
 
 			auto [send_resp, push_pt, push_page, pull_posix_lane] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),

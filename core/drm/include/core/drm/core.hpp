@@ -41,7 +41,7 @@ struct Event {
  */
 struct File {
 	File(std::shared_ptr<Device> device);
-	~File();
+	virtual ~File();
 
 	struct HandleIoctl;
 
@@ -93,6 +93,11 @@ struct File {
 
 	helix::BorrowedDescriptor statusPageMemory() {
 		return _statusPage.getMemory();
+	}
+
+	// The space into which mmap()s of this File reach, for driver-specific MAP ioctls.
+	std::shared_ptr<MappingSpace> mappingSpace() {
+		return _mappingSpace;
 	}
 
 private:

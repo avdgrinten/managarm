@@ -13,6 +13,7 @@
 #include <protocols/fs/server.hpp>
 #include <protocols/fs/client.hpp>
 #include <protocols/fs/file-locks.hpp>
+#include <protocols/posix/data.hpp>
 #include <posix.bragi.hpp>
 #include <asm/ioctl.h>
 #include <asm/ioctls.h>
@@ -715,6 +716,11 @@ public:
 	virtual async::result<frg::expected<protocols::fs::Error, size_t>> peername(void *addr_ptr, size_t max_addr_length);
 
 	virtual helix::BorrowedDescriptor getPassthroughLane() = 0;
+
+	// Published in the FdSlot so that clients know how to talk to the passthrough lane.
+	virtual uint64_t getFdPersonality() {
+		return posix::fdPersonalityDefault;
+	}
 
 	virtual async::result<frg::expected<protocols::fs::Error, int>> getSeals();
 	virtual async::result<frg::expected<protocols::fs::Error, int>> addSeals(int flags);

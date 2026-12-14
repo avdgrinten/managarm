@@ -266,7 +266,7 @@ private:
 	}
 
 	// Updates the entry for fd under the seqlock protocol and returns the previous handle.
-	HelHandle writeEntry_(int fd, HelHandle handle);
+	HelHandle writeEntry_(int fd, HelHandle handle, uint64_t fdPersonality);
 
 	std::shared_ptr<FileContext> fileContext_;
 	std::shared_ptr<VmContext> vmContext_;

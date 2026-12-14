@@ -24,6 +24,8 @@ struct ThreadPage {
 // They select how a descriptor's lane has to be talked to (e.g., to disambiguate ioctl requests).
 enum FdPersonality {
 	fdPersonalityDefault = 1,
+	// DRM device of virtio-gpu: driver ioctls are DRM_IOCTL_VIRTGPU_* (see fs.bragi's DrmVirtgpu*).
+	fdPersonalityDrmVirtgpu = 2,
 };
 
 // One entry of the shared file descriptor table. The sequence number acts as a

@@ -1,6 +1,7 @@
 src = [
 	'src/main.cpp',
 	'src/commands.cpp',
+	'src/virgl.cpp',
 ]
 
 executable('gfx_virtio', src,
