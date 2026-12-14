@@ -3,6 +3,7 @@
 #include <queue>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -13,6 +14,7 @@
 #include <async/mutex.hpp>
 #include <async/result.hpp>
 #include <core/drm/core.hpp>
+#include <core/drm/range-allocator.hpp>
 #include <core/virtio/core.hpp>
 #include <fs.bragi.hpp>
 #include <helix/ipc.hpp>
@@ -91,6 +93,15 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 			assert(dmaObject_.size() >= _size);
 		};
 
+		// A blob resource, which has no guest backing.
+		BufferObject(GfxDevice *device, uint32_t id, size_t size, uint32_t blobMem)
+		: drm_core::BufferObject{0, 0},
+		  _device{device},
+		  _resourceId{id},
+		  _is3D{true},
+		  _size{size},
+		  _blobMem{blobMem} { }
+
 		~BufferObject();
 
 		std::shared_ptr<drm_core::BufferObject> sharedBufferObject() override;
@@ -106,14 +117,22 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 
 		uint32_t resourceId();
 		bool is3D();
+		// VIRTGPU_BLOB_MEM_* of blob resources, 0 otherwise.
+		uint32_t blobMem();
 		arch::dma_buffer_view backing();
+		// Makes the host-visible memory at offset of the host-visible region the memory of the BO.
+		void setHostMapping(uint64_t offset, helix::UniqueDescriptor slice);
 
 	private:
 		GfxDevice *_device;
 		uint32_t _resourceId;
 		bool _is3D;
 		size_t _size;
+		uint32_t _blobMem = 0;
 		arch::dma_buffer dmaObject_;
+		// Offset within the host-visible region and the slice of the region that this BO maps.
+		std::optional<uint64_t> _hostOffset;
+		helix::UniqueDescriptor _hostSlice;
 		async::oneshot_event _jump;
 	};
 
@@ -233,6 +252,11 @@ private:
 			managarm::fs::DrmVirtgpuTransferRequest &req);
 	async::result<managarm::fs::Errors> _ioctlContextInit(File &file,
 			managarm::fs::DrmVirtgpuContextInitRequest &req, helix::BorrowedDescriptor conversation);
+	async::result<managarm::fs::Errors> _ioctlResourceCreateBlob(File &file,
+			managarm::fs::DrmVirtgpuResourceCreateBlobRequest &req,
+			managarm::fs::DrmVirtgpuResourceCreateBlobReply &resp, helix::BorrowedDescriptor conversation);
+	// Maps a blob resource into the host-visible region.
+	async::result<managarm::fs::Errors> _mapBlob(BufferObject *bo);
 
 	async::result<void> _queryCapsets();
 	async::result<const std::vector<char> *> _getCapset(const CapsetInfo &info, uint32_t version);
@@ -243,6 +267,8 @@ private:
 			const std::vector<std::shared_ptr<BufferObject>> &bos);
 	// Destroys the host resource and frees its backing once the host is done with it.
 	async::detached _releaseResource(uint32_t resourceId, arch::dma_buffer backing);
+	// Unmaps a blob resource (if hostOffset is set) and destroys it.
+	async::detached _releaseBlob(uint32_t resourceId, std::optional<uint64_t> hostOffset, size_t size);
 	// Posts a fenced command and adds its fence to the BOs. Returns nullptr if posting failed.
 	async::result<std::shared_ptr<drm_core::Fence>> _postFenced(std::shared_ptr<ControlCommand> cmd,
 			std::vector<std::shared_ptr<BufferObject>> bos, const char *what);
@@ -269,6 +295,10 @@ private:
 
 	bool _virgl3D = false;
 	bool _hasContextInit = false;
+	bool _hasResourceBlob = false;
+	// The region into which blob resources are mapped (nullptr if there is none) and its allocator.
+	const virtio_core::SharedMemoryRegion *_hostVisibleRegion = nullptr;
+	std::optional<range_allocator> _hostVisibleAllocator;
 	std::vector<CapsetInfo> _capsets;
 	// Maps (capset ID, version) to the capset data.
 	std::map<std::pair<uint32_t, uint32_t>, std::vector<char>> _capsetCache;

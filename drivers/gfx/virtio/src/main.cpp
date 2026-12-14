@@ -1,6 +1,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <bit>
 #include <iostream>
 #include <memory>
 
@@ -80,6 +81,20 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	if(_transport->checkDeviceFeature(VIRTIO_GPU_F_CONTEXT_INIT)) {
 		_transport->acknowledgeDriverFeature(VIRTIO_GPU_F_CONTEXT_INIT);
 		_hasContextInit = true;
+	}
+
+	if(_transport->checkDeviceFeature(VIRTIO_GPU_F_RESOURCE_BLOB)) {
+		_transport->acknowledgeDriverFeature(VIRTIO_GPU_F_RESOURCE_BLOB);
+		_hasResourceBlob = true;
+
+		auto region = _transport->sharedMemoryRegion(VIRTIO_GPU_SHM_ID_HOST_VISIBLE);
+		if(region && region->size >= kHelPageSize && !(region->offset & (kHelPageSize - 1))) {
+			// range_allocator manages a power-of-two range: use the largest one that fits.
+			_hostVisibleRegion = region;
+			_hostVisibleAllocator.emplace(std::bit_width(region->size) - 1, kHelPageShift);
+			std::cout << "gfx/virtio: Host-visible region of " << (region->size >> 20)
+					<< " MiB" << std::endl;
+		}
 	}
 
 	_transport->finalizeFeatures();
@@ -433,7 +448,10 @@ int GfxDevice::Plane::scanoutId() {
 // ----------------------------------------------------------------
 
 GfxDevice::BufferObject::~BufferObject() {
-	_device->_releaseResource(_resourceId, std::move(dmaObject_));
+	if(_blobMem)
+		_device->_releaseBlob(_resourceId, _hostOffset, _size);
+	else
+		_device->_releaseResource(_resourceId, std::move(dmaObject_));
 }
 
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {
@@ -452,6 +470,16 @@ bool GfxDevice::BufferObject::is3D() {
 	return _is3D;
 }
 
+uint32_t GfxDevice::BufferObject::blobMem() {
+	return _blobMem;
+}
+
+void GfxDevice::BufferObject::setHostMapping(uint64_t offset, helix::UniqueDescriptor slice) {
+	assert(!_hostOffset);
+	_hostOffset = offset;
+	_hostSlice = std::move(slice);
+}
+
 arch::dma_buffer_view GfxDevice::BufferObject::backing() {
 	return dmaObject_.subview(0, _size);
 }
@@ -465,6 +493,11 @@ async::result<void> GfxDevice::BufferObject::wait() {
 }
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
+	if(_blobMem) {
+		// Only mappable blobs are handed out.
+		assert(_hostSlice);
+		return {_hostSlice, 0};
+	}
 	auto ptr = dmaObject_.get_dma_ptr();
 	auto region = static_cast<arch::dma_memory_region *>(ptr.region());
 	auto [memory, regionOffset] = region->getMemory();
