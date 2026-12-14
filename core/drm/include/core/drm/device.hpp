@@ -159,6 +159,7 @@ private:
 	std::shared_ptr<Property> _inFormatsProperty;
 
 	std::map<helix_ng::Credentials, std::shared_ptr<drm_core::BufferObject>> _exportedBufferObjects;
+	std::map<helix_ng::Credentials, SyncFile *> _syncFiles;
 
 protected:
 	bool fb2ModifiersSupport = false;
@@ -169,6 +170,11 @@ public:
 	std::shared_ptr<drm_core::BufferObject> findBufferObject(helix_ng::Credentials creds);
 
 	async::result<int> serveFd(helix::BorrowedDescriptor lane, helix_ng::Credentials passthroughCredentials);
+
+	void registerSyncFile(SyncFile *file, helix_ng::Credentials creds);
+	void unregisterSyncFile(helix_ng::Credentials creds);
+	// Returns the SyncFile that is served on the lane with the given credentials, if any.
+	SyncFile *findSyncFile(helix_ng::Credentials creds);
 
 	id_allocator<uint32_t> allocator;
 

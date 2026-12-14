@@ -125,6 +125,22 @@ async::result<int> drm_core::Device::serveFd(helix::BorrowedDescriptor lane,
 	co_return posix_resp.fd();
 }
 
+void drm_core::Device::registerSyncFile(SyncFile *file, helix_ng::Credentials creds) {
+	auto [it, inserted] = _syncFiles.insert({creds, file});
+	assert(inserted);
+}
+
+void drm_core::Device::unregisterSyncFile(helix_ng::Credentials creds) {
+	_syncFiles.erase(creds);
+}
+
+drm_core::SyncFile *drm_core::Device::findSyncFile(helix_ng::Credentials creds) {
+	auto it = _syncFiles.find(creds);
+	if(it == _syncFiles.end())
+		return nullptr;
+	return it->second;
+}
+
 smarter::shared_ptr<drm_core::File> drm_core::Device::createFile(std::shared_ptr<Device> self) {
 	return smarter::make_shared<File>(std::move(self));
 }

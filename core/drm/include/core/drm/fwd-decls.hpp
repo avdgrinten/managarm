@@ -19,4 +19,6 @@ namespace drm_core {
 	struct AtomicState;
 	struct Property;
 	struct File;
+	struct Fence;
+	struct SyncFile;
 }

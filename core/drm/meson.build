@@ -8,6 +8,7 @@ src = [
 	'src/ioctl.cpp',
 	'src/mode-object.cpp',
 	'src/property.cpp',
+	'src/sync-file.cpp',
 	posix_bragi
 ]
 
