@@ -87,21 +87,6 @@ std::optional<uint32_t> drm_core::File::getHandle(std::shared_ptr<drm_core::Buff
 };
 
 /**
- * For the currently opened File, this exports a BufferObject references by the handle with
- * the credentials `creds` to the device. It also creates the mapping between credentials and the
- * DRM handle in this file.
- */
-bool drm_core::File::exportBufferObject(uint32_t handle, helix_ng::Credentials creds) {
-	auto bo = resolveHandle(handle);
-	if(!bo)
-		return false;
-	auto buffer = bo->sharedBufferObject();
-
-	_device->registerBufferObject(buffer, creds);
-	return true;
-}
-
-/**
  * For the currently opened File, this imports the BufferObject from the device if necessary and
  * returns a pair of (BufferObject, DRM handle) for the `File`.
  */
@@ -215,15 +200,20 @@ void drm_core::File::_retirePageFlip(uint64_t cookie, uint32_t crtc_id) {
 	postEvent(event);
 }
 
-drm_core::PrimeFile::PrimeFile(helix::BorrowedDescriptor handle, size_t size)
-: size(size) {
-	_memory = std::move(handle);
-};
+drm_core::PrimeFile::PrimeFile(std::shared_ptr<Device> device, std::shared_ptr<BufferObject> bo,
+		helix_ng::Credentials creds)
+: _device{std::move(device)}, _bo{std::move(bo)}, _creds{creds}, size{_bo->getSize()} {
+	_device->registerBufferObject(_bo, _creds);
+}
+
+drm_core::PrimeFile::~PrimeFile() {
+	_device->unregisterBufferObject(_creds);
+}
 
 async::result<helix::BorrowedDescriptor>
 drm_core::PrimeFile::accessMemory(void *object) {
 	auto self = static_cast<drm_core::PrimeFile *>(object);
-	co_return self->_memory;
+	co_return self->_bo->getMemory().first;
 }
 
 async::result<protocols::fs::SeekResult>

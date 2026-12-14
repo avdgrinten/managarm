@@ -83,6 +83,10 @@ void drm_core::Device::registerBufferObject(std::shared_ptr<drm_core::BufferObje
 	_exportedBufferObjects.insert({creds, obj});
 }
 
+void drm_core::Device::unregisterBufferObject(helix_ng::Credentials creds) {
+	_exportedBufferObjects.erase(creds);
+}
+
 /**
  * Retrieves a BufferObject from the list of exported BOs for this device, given the credentials for it
  */

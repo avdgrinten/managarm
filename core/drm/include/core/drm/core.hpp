@@ -81,8 +81,6 @@ struct File {
 	BufferObject *resolveHandle(uint32_t handle);
 	std::optional<uint32_t> getHandle(std::shared_ptr<drm_core::BufferObject> bo);
 
-	bool exportBufferObject(uint32_t handle, helix_ng::Credentials creds);
-
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>
 	importBufferObject(helix_ng::Credentials creds);
 
@@ -136,7 +134,9 @@ private:
 };
 
 struct PrimeFile {
-	PrimeFile(helix::BorrowedDescriptor handle, size_t size);
+	PrimeFile(std::shared_ptr<Device> device, std::shared_ptr<BufferObject> bo,
+			helix_ng::Credentials creds);
+	~PrimeFile();
 
 	static async::result<helix::BorrowedDescriptor> accessMemory(void *object);
 
@@ -146,9 +146,12 @@ struct PrimeFile {
 	static async::result<frg::expected<protocols::fs::Error, protocols::fs::PollStatusResult>> pollStatus(void *object);
 	static async::result<frg::expected<protocols::fs::Error, protocols::fs::PollWaitResult>> pollWait(void *object, uint64_t sequence, int mask, async::cancellation_token cancellation);
 
-	helix::BorrowedDescriptor _memory;
+	std::shared_ptr<Device> _device;
+	// Like a dma-buf, the PRIME fd keeps its BufferObject alive.
+	std::shared_ptr<BufferObject> _bo;
+	helix_ng::Credentials _creds;
 
-	size_t offset;
+	size_t offset = 0;
 	size_t size;
 };
 
