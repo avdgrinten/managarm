@@ -588,9 +588,7 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 	// Populating is quite expensive on CoW memory, mostly due to additional shootdowns
 	// that need to happen when an already mapped page is unmapped during copy-on-write.
 	if (flags & kMapPopulate) {
-		auto caching = CachingMode::null;
-		if(mapping->slice->getCachingFlags() == cacheWriteCombine)
-			caching = CachingMode::writeCombine;
+		auto caching = cachingOverride(mapping->slice->getCachingFlags());
 
 		LocalRcuEngine::Guard exposeGuard{mapping->exposeRcu};
 
@@ -858,9 +856,7 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 		FRG_CO_TRY(co_await mapping->view->touchRange(
 				mapping->viewOffset + offset, kPageSize, fetchFlags, ct));
 
-		auto caching = CachingMode::null;
-		if(mapping->slice->getCachingFlags() == cacheWriteCombine)
-			caching = CachingMode::writeCombine;
+		auto caching = cachingOverride(mapping->slice->getCachingFlags());
 
 		// Try to fault in the page.
 		bool needTables = false;

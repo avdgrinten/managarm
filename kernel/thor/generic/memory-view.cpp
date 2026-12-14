@@ -4123,14 +4123,11 @@ PhysicalRange IndirectMemory::peekRange(uintptr_t offset, FetchFlags flags) {
 	if (physicalRange.physical == ~PhysicalAddr{0})
 		return PhysicalRange{};
 
-	CachingMode cachingOverride = CachingMode::null;
-	if(indirection->flags & cacheWriteCombine)
-		cachingOverride = CachingMode::writeCombine;
-
 	return PhysicalRange{
 		.physical = physicalRange.physical,
 		.size = frg::min(physicalRange.size, indirection->size - inSlotOffset),
-		.cachingMode = determineCachingMode(physicalRange.cachingMode, cachingOverride),
+		.cachingMode = determineCachingMode(physicalRange.cachingMode,
+				cachingOverride(indirection->flags)),
 		.isMutable = physicalRange.isMutable
 	};
 }
