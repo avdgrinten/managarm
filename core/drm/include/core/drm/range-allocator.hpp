@@ -8,6 +8,8 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <algorithm>
+#include <optional>
 #include <set>
 
 struct range_allocator {
@@ -42,6 +44,14 @@ public:
 
 	uint64_t allocate(size_t size) {
 		return allocate_order(std::max(_granularity, round_order(size)));
+	}
+
+	// Like allocate(), but returns std::nullopt if no free range is large enough.
+	std::optional<uint64_t> try_allocate(size_t size) {
+		auto order = std::max(_granularity, round_order(size));
+		if(_nodes.lower_bound(node{0, order}) == _nodes.end())
+			return std::nullopt;
+		return allocate_order(order);
 	}
 
 	uint64_t allocate_order(unsigned int order) {
