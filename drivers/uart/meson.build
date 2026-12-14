@@ -7,10 +7,4 @@ executable('uart', 'src/main.cpp',
 	install : true
 )
 
-custom_target('uart-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'uart.bin',
-	input : 'uart.yml',
-	install : true,
-	install_dir : server
-)
+install_data('uart.yml', install_dir : server)

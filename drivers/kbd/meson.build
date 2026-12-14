@@ -13,10 +13,4 @@ executable('ps2-hid', kbd_sources,
 	install : true
 )
 
-custom_target('input-atkbd-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'input-atkbd.bin',
-	input : 'input-atkbd.yml',
-	install : true,
-	install_dir : server
-)
+install_data('input-atkbd.yml', install_dir : server)

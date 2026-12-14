@@ -28,10 +28,4 @@ executable('gfx_nvidia_open', driver_src,
 	install : true
 )
 
-custom_target('gfx-nvidia-open-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'gfx-nvidia-open.bin',
-	input : 'gfx-nvidia-open.yml',
-	install : true,
-	install_dir : server
-)
+install_data('gfx-nvidia-open.yml', install_dir : server)

@@ -13,10 +13,4 @@ executable('usb_serial', src,
 	install : true,
 )
 
-custom_target('usb-serial-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'usb-serial.bin',
-	input : 'usb-serial.yml',
-	install : true,
-	install_dir : server
-)
+install_data('usb-serial.yml', install_dir : server)

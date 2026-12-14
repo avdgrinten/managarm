@@ -35,10 +35,4 @@ executable('netserver', src,
 	install : true
 )
 
-custom_target('netserver-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'netserver.bin',
-	input : 'netserver.yml',
-	install : true,
-	install_dir : server
-)
+install_data('netserver.yml', install_dir : server)

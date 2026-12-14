@@ -183,8 +183,6 @@ endif
 if build_drivers
 	uhda_dep = dependency('uhda')
 
-	bakesvr = find_program('bakesvr')
-
 	libudev_dep = dependency('libudev')
 endif
 
@@ -255,14 +253,6 @@ if build_drivers
 	foreach dir : utils
 		subdir('utils'/dir)
 	endforeach
-
-	# Descriptions for servers whose binaries are built outside of meson.
-	subdir('sif')
-	subdir('posix/devserver')
-	subdir('servers/kernletcc')
-	subdir('servers/kvmserver')
-	subdir('servers/swapserver')
-	subdir('drivers/dmalog')
 
 	foreach dir : delay
 		subdir(dir)

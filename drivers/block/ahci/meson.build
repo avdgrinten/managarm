@@ -10,10 +10,4 @@ executable('block-ahci', src,
 	install : true
 )
 
-custom_target('block-ahci-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'block-ahci.bin',
-	input : 'block-ahci.yml',
-	install : true,
-	install_dir : server
-)
+install_data('block-ahci.yml', install_dir : server)

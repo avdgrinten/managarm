@@ -3,10 +3,4 @@ executable('xhci', 'src/main.cpp', 'src/ring.cpp',
 	install : true
 )
 
-custom_target('xhci-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'xhci.bin',
-	input : 'xhci.yml',
-	install : true,
-	install_dir : server
-)
+install_data('xhci.yml', install_dir : server)

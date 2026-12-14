@@ -3,10 +3,4 @@ executable('virtio-console', [ 'src/main.cpp', 'src/console.cpp' ],
 	install : true
 )
 
-custom_target('tty-virtio-console',
-	command : [ bakesvr, '-o', '@OUTPUT@', '@INPUT@' ],
-	output : 'tty-virtio-console.bin',
-	input : 'tty-virtio-console.yml',
-	install : true,
-	install_dir : server
-)
+install_data('tty-virtio-console.yml', install_dir : server)

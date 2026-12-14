@@ -3,10 +3,4 @@ executable('virtio-block', [ 'src/main.cpp', 'src/block.cpp' ],
 	install : true
 )
 
-custom_target('virtio-block-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'virtio-block.bin',
-	input : 'virtio-block.yml',
-	install : true,
-	install_dir : server
-)
+install_data('virtio-block.yml', install_dir : server)

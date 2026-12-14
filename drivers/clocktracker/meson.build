@@ -3,10 +3,4 @@ executable('clocktracker', 'src/main.cpp',
 	install : true
 )
 
-custom_target('clocktracker-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'clocktracker.bin',
-	input : 'clocktracker.yml',
-	install : true,
-	install_dir : server
-)
+install_data('clocktracker.yml', install_dir : server)

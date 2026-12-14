@@ -80,10 +80,4 @@ executable('posix-subsystem', src,
 	install : true
 )
 
-custom_target('posix-subsystem-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'posix-subsystem.bin',
-	input : 'posix-subsystem.yml',
-	install : true,
-	install_dir : server
-)
+install_data('posix-subsystem.yml', install_dir : server)

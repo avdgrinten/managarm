@@ -7,10 +7,4 @@ executable('gfx_bochs', 'src/main.cpp',
 	install : true
 )
 
-custom_target('gfx-bochs-server',
-	command : [bakesvr, '-o', '@OUTPUT@', '@INPUT@'],
-	output : 'gfx-bochs.bin',
-	input : 'gfx-bochs.yml',
-	install : true,
-	install_dir : server
-)
+install_data('gfx-bochs.yml', install_dir : server)
