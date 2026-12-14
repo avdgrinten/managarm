@@ -168,6 +168,8 @@ public:
 	void unregisterBufferObject(helix_ng::Credentials creds);
 	std::shared_ptr<drm_core::BufferObject> findBufferObject(helix_ng::Credentials creds);
 
+	async::result<int> serveFd(helix::BorrowedDescriptor lane, helix_ng::Credentials passthroughCredentials);
+
 	id_allocator<uint32_t> allocator;
 
 	/**

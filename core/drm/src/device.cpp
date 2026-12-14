@@ -2,6 +2,8 @@
 #include <print>
 #include <protocols/posix/data.hpp>
 
+#include "posix.bragi.hpp"
+
 #include "core/drm/core.hpp"
 #include "core/drm/device.hpp"
 #include "core/drm/debug.hpp"
@@ -96,6 +98,31 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	if(it == _exportedBufferObjects.end())
 		return nullptr;
 	return it->second;
+}
+
+async::result<int> drm_core::Device::serveFd(helix::BorrowedDescriptor lane,
+		helix_ng::Credentials passthroughCredentials) {
+	// Request POSIX to register our file as a passthrough file, while giving out a fd we can pass back to our client
+	managarm::posix::ServeFdRequest fd_req;
+	fd_req.set_passthrough_credentials(passthroughCredentials);
+
+	auto fd_ser = fd_req.SerializeAsString();
+	auto [offer, send_req, send_handle, recv_resp] = co_await helix_ng::exchangeMsgs(
+		_posixLane,
+		helix_ng::offer(
+			helix_ng::sendBuffer(fd_ser.data(), fd_ser.size()),
+			helix_ng::pushDescriptor(lane, kHelRightInvoke | kHelRightManage),
+			helix_ng::recvInline())
+	);
+	HEL_CHECK(offer.error());
+	HEL_CHECK(send_req.error());
+	HEL_CHECK(send_handle.error());
+	HEL_CHECK(recv_resp.error());
+
+	managarm::posix::ServeFdResponse posix_resp;
+	posix_resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	recv_resp.reset();
+	co_return posix_resp.fd();
 }
 
 smarter::shared_ptr<drm_core::File> drm_core::Device::createFile(std::shared_ptr<Device> self) {

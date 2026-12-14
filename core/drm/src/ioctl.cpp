@@ -1637,32 +1637,13 @@ struct drm_core::File::HandleIoctl {
 		async::detach(protocols::fs::servePassthrough(
 				std::move(local_lane), file, &drm_core::primeFileOperations));
 
-		// Request POSIX to register our file as a passthrough file, while giving out a fd we can pass back to our client
-		managarm::posix::ServeFdRequest fd_req;
-		auto proc_cred_str = proc_creds.credentials();
-		fd_req.set_passthrough_credentials(proc_cred_str);
-
-		auto fd_ser = fd_req.SerializeAsString();
-		auto [offer, send_req, send_handle, recv_resp] = co_await helix_ng::exchangeMsgs(
-			self->_device->_posixLane,
-			helix_ng::offer(
-				helix_ng::sendBuffer(fd_ser.data(), fd_ser.size()),
-				helix_ng::pushDescriptor(helix::BorrowedDescriptor(remote_lane), kHelRightInvoke | kHelRightManage),
-				helix_ng::recvInline())
-		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_handle.error());
-		HEL_CHECK(recv_resp.error());
-
-		managarm::posix::ServeFdResponse posix_resp;
-		posix_resp.ParseFromArray(recv_resp.data(), recv_resp.length());
-		recv_resp.reset();
+		auto fd = co_await self->_device->serveFd(helix::BorrowedDescriptor(remote_lane),
+				proc_creds.credentials());
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);
-		resp.set_prime_fd(posix_resp.fd());
+		resp.set_prime_fd(fd);
 		if (logDrmRequests)
-			std::println("\t-> {{}}", posix_resp.fd());
+			std::println("\t-> {{}}", fd);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
