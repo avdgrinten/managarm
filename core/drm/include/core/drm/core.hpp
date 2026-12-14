@@ -95,6 +95,11 @@ struct File {
 		return _statusPage.getMemory();
 	}
 
+	// The space into which mmap()s of this File reach, for driver-specific MAP ioctls.
+	std::shared_ptr<MappingSpace> mappingSpace() {
+		return _mappingSpace;
+	}
+
 private:
 	async::detached pageFlipEvent(std::unique_ptr<drm_core::Configuration> config,
 		drm_core::File *self, uint64_t cookie, uint32_t crtc_id);
