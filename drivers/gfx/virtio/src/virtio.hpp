@@ -234,6 +234,8 @@ private:
 
 	async::result<void> _queryCapsets();
 	async::result<const std::vector<char> *> _getCapset(const CapsetInfo &info, uint32_t version);
+	// Creates the host context of a File that does not have one yet.
+	async::result<bool> _createContext(File &file);
 	async::result<bool> _ensureContext(File &file);
 	async::result<bool> _attachResources(File &file,
 			const std::vector<std::shared_ptr<BufferObject>> &bos);

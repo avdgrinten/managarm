@@ -95,9 +95,8 @@ async::result<const std::vector<char> *> GfxDevice::_getCapset(const CapsetInfo 
 }
 
 // Must be called with file.mutex held.
-async::result<bool> GfxDevice::_ensureContext(File &file) {
-	if(file.contextId)
-		co_return true;
+async::result<bool> GfxDevice::_createContext(File &file) {
+	assert(!file.contextId);
 
 	auto id = _contextIdAllocator.allocate();
 
@@ -120,6 +119,13 @@ async::result<bool> GfxDevice::_ensureContext(File &file) {
 		std::println("gfx/virtio: Created context {}", id);
 	file.contextId = id;
 	co_return true;
+}
+
+// Must be called with file.mutex held.
+async::result<bool> GfxDevice::_ensureContext(File &file) {
+	if(file.contextId)
+		co_return true;
+	co_return co_await _createContext(file);
 }
 
 async::result<bool> GfxDevice::_attachResources(File &file,
