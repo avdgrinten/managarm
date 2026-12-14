@@ -36,7 +36,7 @@ public:
 	}
 
 	range_allocator(unsigned int order, unsigned int granularity)
-	: _granularity{granularity} {
+	: _order{order}, _granularity{granularity} {
 		_nodes.insert(node{0, order});
 	}
 
@@ -72,11 +72,21 @@ public:
 	void free_order(uint64_t offset, unsigned int order) {
 		assert(order >= _granularity);
 
+		// Merge with the buddy while it is free.
+		while(order < _order) {
+			auto buddy = _nodes.find(node{offset ^ (uint64_t(1) << order), order});
+			if(buddy == _nodes.end())
+				break;
+			_nodes.erase(buddy);
+			offset &= ~(uint64_t(1) << order);
+			order++;
+		}
 		_nodes.insert(node{offset, order});
 	}
 
 private:
 	std::set<node> _nodes;
+	unsigned int _order;
 	unsigned int _granularity;
 };
 
