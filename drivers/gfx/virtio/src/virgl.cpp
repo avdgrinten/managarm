@@ -359,7 +359,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 		GfxDevice *self
 	) {
 		managarm::fs::DrmVirtgpuExecbufferReply resp;
-		resp.set_error(co_await self->_ioctlExecbuffer(*file, req, conversation));
+		resp.set_error(co_await self->_ioctlExecbuffer(*file, req, resp, conversation));
 		co_await sendReply(conversation, resp);
 		co_return {};
 	}
@@ -484,9 +484,11 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 }
 
 async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
-		managarm::fs::DrmVirtgpuExecbufferRequest &req, helix::BorrowedDescriptor conversation) {
-	// Fence FDs, rings and syncobjs are not supported (and not advertised).
-	bool supported = _virgl3D && !req.flags() && !req.ring_idx()
+		managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
+		helix::BorrowedDescriptor conversation) {
+	// Rings and syncobjs are not supported (and not advertised).
+	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT;
+	bool supported = _virgl3D && !(req.flags() & ~supportedFlags) && !req.ring_idx()
 			&& !req.num_in_syncobjs() && !req.num_out_syncobjs();
 	bool withinLimits = req.size() <= maxCommandSize && req.num_bo_handles() <= maxBoHandles;
 
@@ -500,10 +502,16 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		handles.resize(req.num_bo_handles());
 	}
 
-	auto [recvCommand, recvHandles] = co_await helix_ng::exchangeMsgs(conversation,
+	// The credentials identify the process (to install the out-fence fd) and the in-fence fd.
+	auto [recvCommand, recvHandles, extractProcess, extractInFence] = co_await helix_ng::exchangeMsgs(
+		conversation,
 		helix_ng::recvBuffer(cmd->payload.data(), cmd->payload.size()),
-		helix_ng::recvBuffer(handles.data(), handles.size() * sizeof(uint32_t))
+		helix_ng::recvBuffer(handles.data(), handles.size() * sizeof(uint32_t)),
+		helix_ng::extractCredentials(),
+		helix_ng::extractCredentials()
 	);
+	HEL_CHECK(extractProcess.error());
+	HEL_CHECK(extractInFence.error());
 
 	if(!supported) {
 		std::println("\e[31mgfx/virtio: Unsupported EXECBUFFER flags 0x{:x} / ring / syncobjs\e[39m",
@@ -526,15 +534,45 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		bos.push_back(std::move(bo));
 	}
 
+	std::vector<std::shared_ptr<drm_core::Fence>> inFences;
+	if(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_IN) {
+		auto inFile = findSyncFile(extractInFence.credentials());
+		if(!inFile)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		inFences = inFile->fences();
+	}
+
 	if(!co_await _attachResources(file, bos))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// Like on Linux, fences of the control queue need no wait since the host processes it in order.
+	for(auto &fence : inFences) {
+		if(fence->context() != _fenceContext)
+			co_await fence->wait();
+	}
 
 	auto cmdReq = cmd->request<virtio_gpu_cmd_submit>();
 	cmdReq->hdr.ctx_id = file.contextId;
 	cmdReq->size = req.size();
 
-	if(!co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D"))
+	auto fence = co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D");
+	if(!fence)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// Unlike on Linux (which reserves the fd before submitting), the submission is not undone
+	// if the fd cannot be installed.
+	if(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_OUT) {
+		auto fd = co_await drm_core::createSyncFile(shared_from_this(), {fence},
+				extractProcess.credentials());
+		if(!fd)
+			co_return fd.error();
+		resp.set_fence_fd(*fd);
+	}
+
+	if(logVirgl)
+		std::println("gfx/virtio: EXECBUFFER(flags 0x{:x}, {} in-fences) -> fence fd {}",
+				req.flags(), inFences.size(),
+				(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_OUT) ? resp.fence_fd() : -1);
 	co_return managarm::fs::Errors::SUCCESS;
 }
 
