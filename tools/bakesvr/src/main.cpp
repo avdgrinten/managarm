@@ -1,14 +1,20 @@
 #include <CLI/App.hpp>
 #include <CLI/Formatter.hpp>
 #include <CLI/Config.hpp>
+#include <cerrno>
 #include <cstring>
 #include <elf.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 #include <yaml-cpp/yaml.h>
 #include <svrctl.bragi.hpp>
@@ -66,6 +72,42 @@ std::string canonicalizeDirectory(const std::string &path) {
 	return (fs::path{"/"} / rel / fs::path{path}.filename()).string();
 }
 
+// Unstripped binaries are mostly debug info, so only fault in the pages that are parsed.
+struct MappedFile {
+	explicit MappedFile(const fs::path &path) {
+		int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+		if(fd < 0)
+			fail(path.string() + ": " + strerror(errno));
+		struct stat st;
+		if(fstat(fd, &st))
+			fail(path.string() + ": " + strerror(errno));
+		size_ = st.st_size;
+		if(size_) {
+			auto ptr = mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+			if(ptr == MAP_FAILED)
+				fail(path.string() + ": " + strerror(errno));
+			data_ = static_cast<const char *>(ptr);
+		}
+		close(fd);
+	}
+
+	MappedFile(const MappedFile &) = delete;
+	MappedFile &operator=(const MappedFile &) = delete;
+
+	~MappedFile() {
+		if(data_)
+			munmap(const_cast<char *>(data_), size_);
+	}
+
+	std::span<const char> view() const {
+		return {data_, size_};
+	}
+
+private:
+	const char *data_ = nullptr;
+	size_t size_ = 0;
+};
+
 struct ElfDeps {
 	std::optional<std::string> interpreter;
 	std::vector<std::string> needed;
@@ -73,8 +115,8 @@ struct ElfDeps {
 };
 
 ElfDeps readElfDeps(const fs::path &hostPath) {
-	std::ifstream in{hostPath, std::ios::binary};
-	std::vector<char> image{std::istreambuf_iterator<char>{in}, {}};
+	MappedFile file{hostPath};
+	auto image = file.view();
 	auto describe = hostPath.string();
 
 	auto read = [&]<typename T>(T &out, size_t offset) {
