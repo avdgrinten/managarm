@@ -133,8 +133,12 @@ pub async fn serve_fd(
     posix_lane: &Handle,
     credentials: [u8; 16],
     file_lane: &Handle,
+    close_on_exec: bool,
 ) -> Result<i32> {
-    let head = bragi::head_to_bytes(&bindings::ServeFdRequest::new(credentials))?;
+    let head = bragi::head_to_bytes(&bindings::ServeFdRequest::new(
+        credentials,
+        close_on_exec as u8,
+    ))?;
     let (offer, (send_req, push_lane, recv_resp)) = hel::submit_async(
         posix_lane,
         hel::Offer::new((

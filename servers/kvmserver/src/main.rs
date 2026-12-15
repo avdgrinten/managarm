@@ -52,7 +52,8 @@ async fn install_file(
 ) -> Result<i32> {
     let (local, remote) = hel::create_stream()?;
     hel::spawn(serve_passthrough(local, file));
-    Ok(managarm::posix::serve_fd(posix_lane, credentials, &remote).await?)
+    // Like Linux, which creates VM and vCPU fds with O_CLOEXEC.
+    Ok(managarm::posix::serve_fd(posix_lane, credentials, &remote, true).await?)
 }
 
 /// Handles a request on the device lane.
