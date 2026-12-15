@@ -580,6 +580,9 @@ enum HelMapFlags {
 
 enum HelSliceFlags {
 	kHelSliceCacheWriteCombine = 1,
+	//! Maps uncached device memory as write-back, for devices that expose cache-coherent memory
+	//! (e.g., host memory behind a virtual PCI BAR). Mutually exclusive with kHelSliceCacheWriteCombine.
+	kHelSliceCacheWriteBack = 2,
 };
 
 enum HelCachingMode {

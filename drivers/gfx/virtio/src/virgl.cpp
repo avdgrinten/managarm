@@ -1,8 +1,10 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
-// Only the subset that is used by Mesa's virgl driver is supported: no blob resources and
-// no context initialization (i.e., only the default virgl context type).
+// Only the subset that is used by Mesa's virgl driver is supported: only host-visible HOST3D
+// blob resources and no rings.
 
+#include <algorithm>
+#include <optional>
 #include <print>
 #include <string.h>
 
@@ -95,16 +97,15 @@ async::result<const std::vector<char> *> GfxDevice::_getCapset(const CapsetInfo 
 }
 
 // Must be called with file.mutex held.
-async::result<bool> GfxDevice::_ensureContext(File &file) {
-	if(file.contextId)
-		co_return true;
+async::result<bool> GfxDevice::_createContext(File &file, uint32_t contextInit) {
+	assert(!file.contextId);
 
 	auto id = _contextIdAllocator.allocate();
 
 	auto cmd = makeCommand<virtio_gpu_ctx_create>(this, VIRTIO_GPU_CMD_CTX_CREATE);
 	auto req = cmd->request<virtio_gpu_ctx_create>();
 	req->hdr.ctx_id = id;
-	// context_init = 0 selects the default context type (virgl).
+	req->context_init = contextInit;
 	constexpr const char *name = "managarm";
 	req->nlen = strlen(name);
 	memcpy(req->debug_name, name, req->nlen);
@@ -117,9 +118,17 @@ async::result<bool> GfxDevice::_ensureContext(File &file) {
 	}
 
 	if(logVirgl)
-		std::println("gfx/virtio: Created context {}", id);
+		std::println("gfx/virtio: Created context {} (context_init {})", id, contextInit);
 	file.contextId = id;
 	co_return true;
+}
+
+// Must be called with file.mutex held.
+async::result<bool> GfxDevice::_ensureContext(File &file) {
+	if(file.contextId)
+		co_return true;
+	// context_init = 0 selects the default context type (virgl).
+	co_return co_await _createContext(file, 0);
 }
 
 async::result<bool> GfxDevice::_attachResources(File &file,
@@ -226,10 +235,16 @@ struct GfxDevice::HandleVirtgpuIoctl {
 					if(info.id < 32)
 						value |= int64_t{1} << info.id;
 				break;
-			case VIRTGPU_PARAM_RESOURCE_BLOB:
-			case VIRTGPU_PARAM_HOST_VISIBLE:
-			case VIRTGPU_PARAM_CROSS_DEVICE:
 			case VIRTGPU_PARAM_CONTEXT_INIT:
+				value = self->_hasContextInit;
+				break;
+			case VIRTGPU_PARAM_RESOURCE_BLOB:
+				value = self->_hasResourceBlob;
+				break;
+			case VIRTGPU_PARAM_HOST_VISIBLE:
+				value = self->_hostVisibleRegion != nullptr;
+				break;
+			case VIRTGPU_PARAM_CROSS_DEVICE:
 			case VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME:
 				value = 0;
 				break;
@@ -319,7 +334,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 			resp.set_res_handle(bo->resourceId());
 			resp.set_size(bo->getSize());
-			resp.set_blob_mem(0);
+			resp.set_blob_mem(bo->blobMem());
 		}else{
 			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
 		}
@@ -377,6 +392,32 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	}
 
 	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmVirtgpuContextInitRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		File *file,
+		GfxDevice *self
+	) {
+		managarm::fs::DrmVirtgpuContextInitReply resp;
+		resp.set_error(co_await self->_ioctlContextInit(*file, req, conversation));
+		co_await sendReply(conversation, resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmVirtgpuResourceCreateBlobRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		File *file,
+		GfxDevice *self
+	) {
+		managarm::fs::DrmVirtgpuResourceCreateBlobReply resp;
+		resp.set_error(co_await self->_ioctlResourceCreateBlob(*file, req, resp, conversation));
+		co_await sendReply(conversation, resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
 		managarm::fs::DrmVirtgpuWaitRequest &&req,
 		helix::BorrowedDescriptor conversation,
 		bragi::preamble,
@@ -417,7 +458,9 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		managarm::fs::DrmVirtgpuMapRequest,
 		managarm::fs::DrmVirtgpuExecbufferRequest,
 		managarm::fs::DrmVirtgpuTransferRequest,
-		managarm::fs::DrmVirtgpuWaitRequest
+		managarm::fs::DrmVirtgpuWaitRequest,
+		managarm::fs::DrmVirtgpuContextInitRequest,
+		managarm::fs::DrmVirtgpuResourceCreateBlobRequest
 	>(conversation, std::move(msg), visitor, &static_cast<File &>(file), this);
 
 	if(!res) {
@@ -607,4 +650,203 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlTransfer(File &file,
 			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D"))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 	co_return managarm::fs::Errors::SUCCESS;
+}
+
+async::result<managarm::fs::Errors> GfxDevice::_ioctlContextInit(File &file,
+		managarm::fs::DrmVirtgpuContextInitRequest &req, helix::BorrowedDescriptor conversation) {
+	// Like Linux, which accepts each parameter at most once.
+	constexpr uint32_t maxParams = 4;
+
+	// Like in _ioctlExecbuffer(), rejected buffers are received as zero bytes.
+	std::vector<drm_virtgpu_context_set_param> params;
+	if(req.num_params() <= maxParams)
+		params.resize(req.num_params());
+
+	auto [recvParams] = co_await helix_ng::exchangeMsgs(conversation,
+		helix_ng::recvBuffer(params.data(), params.size() * sizeof(drm_virtgpu_context_set_param))
+	);
+
+	if(!_virgl3D || !_hasContextInit)
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	if(req.num_params() > maxParams || recvParams.error()
+			|| recvParams.actualLength() != params.size() * sizeof(drm_virtgpu_context_set_param))
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	co_await file.mutex.async_lock();
+
+	// Mesa tolerates this error (on Linux, compositors create the context via dumb buffers).
+	if(file.contextId) {
+		file.mutex.unlock();
+		co_return managarm::fs::Errors::ALREADY_EXISTS;
+	}
+
+	std::optional<uint32_t> capsetId;
+	for(auto &param : params) {
+		switch(param.param) {
+			case VIRTGPU_CONTEXT_PARAM_CAPSET_ID: {
+				bool supported = std::ranges::any_of(_capsets, [&] (const CapsetInfo &info) {
+					return info.id == param.value;
+				});
+				if(capsetId || !supported) {
+					file.mutex.unlock();
+					co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+				}
+				capsetId = param.value;
+				break;
+			}
+			default:
+				// This includes VIRTGPU_CONTEXT_PARAM_NUM_RINGS: rings are not supported yet.
+				file.mutex.unlock();
+				co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		}
+	}
+
+	bool created = co_await _createContext(file, capsetId.value_or(0));
+	file.mutex.unlock();
+	if(!created)
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	co_return managarm::fs::Errors::SUCCESS;
+}
+
+async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreateBlob(File &file,
+		managarm::fs::DrmVirtgpuResourceCreateBlobRequest &req,
+		managarm::fs::DrmVirtgpuResourceCreateBlobReply &resp, helix::BorrowedDescriptor conversation) {
+	// Like in _ioctlExecbuffer(), rejected buffers are received as zero bytes.
+	auto submit = makeCommand<virtio_gpu_cmd_submit>(this, VIRTIO_GPU_CMD_SUBMIT_3D);
+	bool withinLimits = req.cmd_size() <= maxCommandSize && req.size() <= maxResourceSize;
+	if(withinLimits && req.cmd_size())
+		submit->payload = allocatePayload(req.cmd_size());
+
+	auto [recvCommand] = co_await helix_ng::exchangeMsgs(conversation,
+		helix_ng::recvBuffer(submit->payload.data(), submit->payload.size())
+	);
+
+	// Mesa's virgl driver only creates mappable HOST3D blobs. Blobs that are not mappable
+	// would need BOs without memory, and cross-device blobs need VIRTIO_GPU_F_RESOURCE_UUID.
+	constexpr uint32_t supportedFlags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE | VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
+	if(!_virgl3D || !_hasResourceBlob || !_hostVisibleRegion
+			|| req.blob_mem() != VIRTGPU_BLOB_MEM_HOST3D
+			|| (req.blob_flags() & ~supportedFlags)
+			|| !(req.blob_flags() & VIRTGPU_BLOB_FLAG_USE_MAPPABLE)) {
+		std::println("\e[31mgfx/virtio: Unsupported RESOURCE_CREATE_BLOB (blob_mem {}, blob_flags 0x{:x})\e[39m",
+				req.blob_mem(), req.blob_flags());
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	}
+	if(!withinLimits || !req.size() || (req.cmd_size() % 4))
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	if(recvCommand.error() || recvCommand.actualLength() != submit->payload.size())
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	size_t size = (req.size() + kHelPageSize - 1) & ~(kHelPageSize - 1);
+
+	co_await file.mutex.async_lock();
+	bool hasContext = co_await _ensureContext(file);
+	file.mutex.unlock();
+	if(!hasContext)
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// The command stream typically creates the host object that blob_id refers to.
+	// Like Linux, we do not wait for it: the host processes the control queue in order.
+	if(req.cmd_size()) {
+		auto submitReq = submit->request<virtio_gpu_cmd_submit>();
+		submitReq->hdr.ctx_id = file.contextId;
+		submitReq->size = req.cmd_size();
+		if(!co_await postCommand(std::move(submit)))
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	}
+
+	auto id = _nextResourceId++;
+	auto cmd = makeCommand<virtio_gpu_resource_create_blob>(this, VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB);
+	auto cmdReq = cmd->request<virtio_gpu_resource_create_blob>();
+	cmdReq->hdr.ctx_id = file.contextId;
+	cmdReq->resource_id = id;
+	cmdReq->blob_mem = VIRTIO_GPU_BLOB_MEM_HOST3D;
+	cmdReq->blob_flags = req.blob_flags();
+	cmdReq->blob_id = req.blob_id();
+	cmdReq->size = size;
+
+	auto type = co_await executeCommand(cmd);
+	if(type != VIRTIO_GPU_RESP_OK_NODATA) {
+		std::println("\e[31mgfx/virtio: RESOURCE_CREATE_BLOB failed with {}\e[39m", responseName(type));
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	}
+
+	// From here on, the BO destroys the host resource.
+	auto bo = createBufferObject<BufferObject>(this, id, size, req.blob_mem());
+
+	if(auto error = co_await _mapBlob(bo.get()); error != managarm::fs::Errors::SUCCESS)
+		co_return error;
+	bo->markCreated();
+
+	if(!co_await _attachResources(file, {bo}))
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	auto handle = file.createHandle(bo);
+
+	if(logVirgl)
+		std::println("gfx/virtio: RESOURCE_CREATE_BLOB(blob_flags 0x{:x}, blob_id {}, size {}, cmd_size {})"
+				" -> handle {}, resource {}", req.blob_flags(), req.blob_id(), size, req.cmd_size(),
+				handle, id);
+
+	resp.set_bo_handle(handle);
+	resp.set_res_handle(id);
+	co_return managarm::fs::Errors::SUCCESS;
+}
+
+async::result<managarm::fs::Errors> GfxDevice::_mapBlob(BufferObject *bo) {
+	auto offset = _hostVisibleAllocator->try_allocate(bo->getSize());
+	if(!offset) {
+		std::println("\e[31mgfx/virtio: Out of host-visible memory\e[39m");
+		co_return managarm::fs::Errors::NO_SPACE_LEFT;
+	}
+
+	auto cmd = makeCommand<virtio_gpu_resource_map_blob>(this, VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
+			sizeof(virtio_gpu_resp_map_info));
+	auto req = cmd->request<virtio_gpu_resource_map_blob>();
+	req->resource_id = bo->resourceId();
+	req->offset = *offset;
+
+	auto type = co_await executeCommand(cmd);
+	if(type != VIRTIO_GPU_RESP_OK_MAP_INFO) {
+		std::println("\e[31mgfx/virtio: RESOURCE_MAP_BLOB failed with {}\e[39m", responseName(type));
+		_hostVisibleAllocator->free(*offset, bo->getSize());
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+	}
+
+	// The guest must map the memory like the host does.
+	// Like Linux, everything but WC and UNCACHED (including NONE) is mapped as cached.
+	uint32_t sliceFlags = kHelSliceCacheWriteBack;
+	auto mapInfo = cmd->response<virtio_gpu_resp_map_info>()->map_info;
+	if(mapInfo == VIRTIO_GPU_MAP_CACHE_WC)
+		sliceFlags = kHelSliceCacheWriteCombine;
+	else if(mapInfo == VIRTIO_GPU_MAP_CACHE_UNCACHED)
+		sliceFlags = 0;
+
+	HelHandle slice;
+	HEL_CHECK(helCreateSliceView(_hostVisibleRegion->memory.getHandle(),
+			_hostVisibleRegion->offset + *offset, bo->getSize(), sliceFlags, &slice));
+	// From here on, the BO unmaps the blob and frees the range.
+	bo->setHostMapping(*offset, helix::UniqueDescriptor{slice});
+
+	if(logVirgl)
+		std::println("gfx/virtio: RESOURCE_MAP_BLOB(resource {}) -> offset 0x{:x}, map_info 0x{:x}",
+				bo->resourceId(), *offset, mapInfo);
+	co_return managarm::fs::Errors::SUCCESS;
+}
+
+async::detached GfxDevice::_releaseBlob(uint32_t resourceId, std::optional<uint64_t> hostOffset,
+		size_t size) {
+	if(hostOffset) {
+		auto cmd = makeCommand<virtio_gpu_resource_unmap_blob>(this, VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB);
+		cmd->request<virtio_gpu_resource_unmap_blob>()->resource_id = resourceId;
+
+		// The range can only be reused once the host unmapped it.
+		auto type = co_await executeCommand(cmd);
+		if(type == VIRTIO_GPU_RESP_OK_NODATA)
+			_hostVisibleAllocator->free(*hostOffset, size);
+		else
+			std::println("\e[31mgfx/virtio: RESOURCE_UNMAP_BLOB failed with {}\e[39m",
+					responseName(type));
+	}
+	co_await Cmd::resourceUnref(resourceId, this);
 }

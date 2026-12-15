@@ -1502,6 +1502,35 @@ head(128):
 	Errors error;
 }
 
+// The request is followed by a buffer of num_params struct drm_virtgpu_context_set_param.
+message DrmVirtgpuContextInitRequest 175 {
+head(128):
+	uint32 num_params;
+}
+
+message DrmVirtgpuContextInitReply 176 {
+head(128):
+	Errors error;
+}
+
+// The request is followed by a buffer of cmd_size bytes that contains the command stream that
+// is submitted before the resource is created.
+message DrmVirtgpuResourceCreateBlobRequest 177 {
+head(128):
+	uint32 blob_mem;
+	uint32 blob_flags;
+	uint64 size;
+	uint32 cmd_size;
+	uint64 blob_id;
+}
+
+message DrmVirtgpuResourceCreateBlobReply 178 {
+head(128):
+	Errors error;
+	uint32 bo_handle;
+	uint32 res_handle;
+}
+
 // ioctls of sync_file fds (SYNC_IOC_*).
 
 // Followed by the credentials of the calling thread (to install the new fd)

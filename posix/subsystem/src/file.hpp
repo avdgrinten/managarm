@@ -848,6 +848,10 @@ struct PassthroughFile : File {
 		co_return res.map_error(toPosixError);
 	}
 
+	void handleClose() override {
+		// Nothing to do: the server notices the close once the lane is closed (on destruction).
+	}
+
 private:
 	protocols::fs::File _file;
 };

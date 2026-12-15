@@ -8,6 +8,8 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <algorithm>
+#include <optional>
 #include <set>
 
 struct range_allocator {
@@ -36,12 +38,20 @@ public:
 	}
 
 	range_allocator(unsigned int order, unsigned int granularity)
-	: _granularity{granularity} {
+	: _order{order}, _granularity{granularity} {
 		_nodes.insert(node{0, order});
 	}
 
 	uint64_t allocate(size_t size) {
 		return allocate_order(std::max(_granularity, round_order(size)));
+	}
+
+	// Like allocate(), but returns std::nullopt if no free range is large enough.
+	std::optional<uint64_t> try_allocate(size_t size) {
+		auto order = std::max(_granularity, round_order(size));
+		if(_nodes.lower_bound(node{0, order}) == _nodes.end())
+			return std::nullopt;
+		return allocate_order(order);
 	}
 
 	uint64_t allocate_order(unsigned int order) {
@@ -72,11 +82,21 @@ public:
 	void free_order(uint64_t offset, unsigned int order) {
 		assert(order >= _granularity);
 
+		// Merge with the buddy while it is free.
+		while(order < _order) {
+			auto buddy = _nodes.find(node{offset ^ (uint64_t(1) << order), order});
+			if(buddy == _nodes.end())
+				break;
+			_nodes.erase(buddy);
+			offset &= ~(uint64_t(1) << order);
+			order++;
+		}
 		_nodes.insert(node{offset, order});
 	}
 
 private:
 	std::set<node> _nodes;
+	unsigned int _order;
 	unsigned int _granularity;
 };
 
