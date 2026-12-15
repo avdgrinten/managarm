@@ -151,6 +151,22 @@ drm_core::SyncFile *drm_core::Device::findSyncFile(helix_ng::Credentials creds) 
 	return it->second;
 }
 
+void drm_core::Device::registerSyncobjFile(SyncobjFile *file, helix_ng::Credentials creds) {
+	auto [it, inserted] = _syncobjFiles.insert({creds, file});
+	assert(inserted);
+}
+
+void drm_core::Device::unregisterSyncobjFile(helix_ng::Credentials creds) {
+	_syncobjFiles.erase(creds);
+}
+
+drm_core::SyncobjFile *drm_core::Device::findSyncobjFile(helix_ng::Credentials creds) {
+	auto it = _syncobjFiles.find(creds);
+	if(it == _syncobjFiles.end())
+		return nullptr;
+	return it->second;
+}
+
 smarter::shared_ptr<drm_core::File> drm_core::Device::createFile(std::shared_ptr<Device> self) {
 	return smarter::make_shared<File>(std::move(self));
 }
@@ -292,6 +308,10 @@ uint32_t drm_core::Device::getCursorHeight() {
 
 bool drm_core::Device::getAddFb2ModifiersSupport() {
 	return fb2ModifiersSupport;
+}
+
+bool drm_core::Device::getSyncobjSupport() {
+	return syncobjSupport;
 }
 
 drm_core::Property *drm_core::Device::srcWProperty() {

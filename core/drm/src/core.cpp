@@ -78,6 +78,20 @@ drm_core::BufferObject *drm_core::File::resolveHandle(uint32_t handle) {
 	return it->second.get();
 };
 
+uint32_t drm_core::File::createSyncobjHandle(std::shared_ptr<Syncobj> syncobj) {
+	auto handle = _syncobjAllocator.allocate();
+	auto [it, inserted] = _syncobjs.insert({handle, std::move(syncobj)});
+	assert(inserted);
+	return handle;
+}
+
+std::shared_ptr<drm_core::Syncobj> drm_core::File::resolveSyncobjHandle(uint32_t handle) {
+	auto it = _syncobjs.find(handle);
+	if(it == _syncobjs.end())
+		return nullptr;
+	return it->second;
+}
+
 std::optional<uint32_t> drm_core::File::getHandle(std::shared_ptr<drm_core::BufferObject> bo) {
 	for(auto &it : _buffers) {
 		if(it.second == bo)

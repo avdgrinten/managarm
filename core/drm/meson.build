@@ -9,6 +9,7 @@ src = [
 	'src/mode-object.cpp',
 	'src/property.cpp',
 	'src/sync-file.cpp',
+	'src/syncobj.cpp',
 	posix_bragi
 ]
 
@@ -29,7 +30,8 @@ headers = [
 	'include/core/drm/fence.hpp',
 	'include/core/drm/fwd-decls.hpp',
 	'include/core/drm/mode-object.hpp',
-	'include/core/drm/property.hpp'
+	'include/core/drm/property.hpp',
+	'include/core/drm/syncobj.hpp'
 ]
 
 drm_core = shared_library('drm_core', src,
