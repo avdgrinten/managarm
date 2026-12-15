@@ -1,7 +1,7 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
 // Only the subset that is used by Mesa's virgl and Venus drivers is supported:
-// only HOST3D blob resources and no syncobjs.
+// only HOST3D blob resources.
 
 #include <algorithm>
 #include <optional>
@@ -26,6 +26,7 @@ constexpr bool logVirgl = false;
 // Upper bounds that protect the driver from absurd requests.
 constexpr size_t maxCommandSize = size_t{1} << 20;
 constexpr size_t maxBoHandles = size_t{1} << 16;
+constexpr size_t maxSyncobjs = size_t{1} << 16;
 constexpr size_t maxResourceSize = size_t{1} << 30;
 
 std::shared_ptr<GfxDevice::BufferObject> resolveBo(drm_core::File &file, uint32_t handle) {
@@ -532,28 +533,36 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
 		helix::BorrowedDescriptor conversation) {
-	// Syncobjs are not supported (and not advertised).
 	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT
 			| VIRTGPU_EXECBUF_RING_IDX;
-	bool supported = _virgl3D && !(req.flags() & ~supportedFlags)
-			&& !req.num_in_syncobjs() && !req.num_out_syncobjs();
-	bool withinLimits = req.size() <= maxCommandSize && req.num_bo_handles() <= maxBoHandles;
+	bool supported = _virgl3D && !(req.flags() & ~supportedFlags);
+	bool withinLimits = req.size() <= maxCommandSize && req.num_bo_handles() <= maxBoHandles
+			&& req.num_in_syncobjs() <= maxSyncobjs && req.num_out_syncobjs() <= maxSyncobjs;
 
-	// The client always sends both buffers. If we do not accept them, we receive zero bytes,
+	// The client always sends all buffers. If we do not accept them, we receive zero bytes,
 	// which fails the transfers on both sides but keeps the conversation in sync.
 	auto cmd = makeCommand<virtio_gpu_cmd_submit>(this, VIRTIO_GPU_CMD_SUBMIT_3D);
 	std::vector<uint32_t> handles;
+	std::vector<drm_virtgpu_execbuffer_syncobj> inSyncobjs;
+	std::vector<drm_virtgpu_execbuffer_syncobj> outSyncobjs;
 	if(supported && withinLimits) {
 		if(req.size())
 			cmd->payload = allocatePayload(req.size());
 		handles.resize(req.num_bo_handles());
+		inSyncobjs.resize(req.num_in_syncobjs());
+		outSyncobjs.resize(req.num_out_syncobjs());
 	}
 
 	// The credentials identify the process (to install the out-fence fd) and the in-fence fd.
-	auto [recvCommand, recvHandles, extractProcess, extractInFence] = co_await helix_ng::exchangeMsgs(
+	auto [recvCommand, recvHandles, recvInSyncobjs, recvOutSyncobjs, extractProcess, extractInFence]
+			= co_await helix_ng::exchangeMsgs(
 		conversation,
 		helix_ng::recvBuffer(cmd->payload.data(), cmd->payload.size()),
 		helix_ng::recvBuffer(handles.data(), handles.size() * sizeof(uint32_t)),
+		helix_ng::recvBuffer(inSyncobjs.data(),
+				inSyncobjs.size() * sizeof(drm_virtgpu_execbuffer_syncobj)),
+		helix_ng::recvBuffer(outSyncobjs.data(),
+				outSyncobjs.size() * sizeof(drm_virtgpu_execbuffer_syncobj)),
 		helix_ng::extractCredentials(),
 		helix_ng::extractCredentials()
 	);
@@ -567,9 +576,11 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 	}
 	if(!withinLimits)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
-	if(recvCommand.error() || recvHandles.error()
+	if(recvCommand.error() || recvHandles.error() || recvInSyncobjs.error() || recvOutSyncobjs.error()
 			|| recvCommand.actualLength() != cmd->payload.size()
-			|| recvHandles.actualLength() != handles.size() * sizeof(uint32_t))
+			|| recvHandles.actualLength() != handles.size() * sizeof(uint32_t)
+			|| recvInSyncobjs.actualLength() != inSyncobjs.size() * sizeof(drm_virtgpu_execbuffer_syncobj)
+			|| recvOutSyncobjs.actualLength() != outSyncobjs.size() * sizeof(drm_virtgpu_execbuffer_syncobj))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 
 	// Like on Linux, ring_idx is ignored without VIRTGPU_EXECBUF_RING_IDX.
@@ -600,6 +611,32 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		inFences = inFile->fences();
 	}
 
+	// Like on Linux, all syncobjs are resolved before submitting such that errors have no effect.
+	std::vector<std::shared_ptr<drm_core::Syncobj>> resetSyncobjs;
+	for(auto &desc : inSyncobjs) {
+		if(desc.flags & ~VIRTGPU_EXECBUF_SYNCOBJ_RESET)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		auto syncobj = file.resolveSyncobjHandle(desc.handle);
+		if(!syncobj)
+			co_return managarm::fs::Errors::FILE_NOT_FOUND;
+		auto fences = syncobj->findFences(desc.point);
+		if(!fences)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		inFences.insert(inFences.end(), fences->begin(), fences->end());
+		if(desc.flags & VIRTGPU_EXECBUF_SYNCOBJ_RESET)
+			resetSyncobjs.push_back(std::move(syncobj));
+	}
+
+	std::vector<std::pair<std::shared_ptr<drm_core::Syncobj>, uint64_t>> signalSyncobjs;
+	for(auto &desc : outSyncobjs) {
+		if(desc.flags)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		auto syncobj = file.resolveSyncobjHandle(desc.handle);
+		if(!syncobj)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		signalSyncobjs.push_back({std::move(syncobj), desc.point});
+	}
+
 	if(!co_await _attachResources(file, bos))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 
@@ -622,6 +659,11 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 	auto fence = co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D", fenceContext);
 	if(!fence)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	for(auto &syncobj : resetSyncobjs)
+		syncobj->reset();
+	for(auto &[syncobj, point] : signalSyncobjs)
+		syncobj->submit(point, {fence});
 
 	// Unlike on Linux (which reserves the fd before submitting), the submission is not undone
 	// if the fd cannot be installed.

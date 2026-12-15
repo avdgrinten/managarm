@@ -34,6 +34,7 @@ std::unordered_map<int64_t, std::shared_ptr<GfxDevice>> baseDeviceMap;
 GfxDevice::GfxDevice(std::unique_ptr<virtio_core::Transport> transport)
 : _transport{std::move(transport)}, _claimedDevice{false} {
 	_backingPool = std::make_unique<BackingPool>(&_transport->dmaRealm_);
+	syncobjSupport = true;
 }
 
 // ----------------------------------------------------------------
