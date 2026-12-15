@@ -150,6 +150,10 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		uint32_t contextId = 0;
 		// Resources that are attached to the context.
 		std::unordered_set<uint32_t> attachedResources;
+		// Number of rings (VIRTGPU_CONTEXT_PARAM_NUM_RINGS) and the fence context of ring 0;
+		// ring i uses fence context ringFenceContext + i.
+		uint32_t numRings = 0;
+		uint64_t ringFenceContext = 0;
 	};
 
 	struct CapsetInfo {
@@ -270,8 +274,9 @@ private:
 	// Unmaps a blob resource (if hostOffset is set) and destroys it.
 	async::detached _releaseBlob(uint32_t resourceId, std::optional<uint64_t> hostOffset, size_t size);
 	// Posts a fenced command and adds its fence to the BOs. Returns nullptr if posting failed.
+	// fenceContext must be _fenceContext or, for commands on a ring, the ring's fence context.
 	async::result<std::shared_ptr<drm_core::Fence>> _postFenced(std::shared_ptr<ControlCommand> cmd,
-			std::vector<std::shared_ptr<BufferObject>> bos, const char *what);
+			std::vector<std::shared_ptr<BufferObject>> bos, const char *what, uint64_t fenceContext);
 
 	std::shared_ptr<Crtc> _theCrtcs[16];
 	std::shared_ptr<Encoder> _theEncoders[16];

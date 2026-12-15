@@ -1,7 +1,7 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
-// Only the subset that is used by Mesa's virgl driver is supported: only HOST3D
-// blob resources and no rings.
+// Only the subset that is used by Mesa's virgl and Venus drivers is supported:
+// only HOST3D blob resources and no syncobjs.
 
 #include <algorithm>
 #include <optional>
@@ -187,12 +187,12 @@ smarter::shared_ptr<drm_core::File> GfxDevice::createFile(std::shared_ptr<drm_co
 
 async::result<std::shared_ptr<drm_core::Fence>> GfxDevice::_postFenced(
 		std::shared_ptr<ControlCommand> cmd, std::vector<std::shared_ptr<BufferObject>> bos,
-		const char *what) {
+		const char *what, uint64_t fenceContext) {
 	if(!co_await postCommand(cmd, true))
 		co_return nullptr;
 
-	// The fence is only added after posting such that fences of _fenceContext are posted in order.
-	auto fence = std::make_shared<drm_core::Fence>(_fenceContext);
+	// The fence is only added after posting such that fences of each context are posted in order.
+	auto fence = std::make_shared<drm_core::Fence>(fenceContext);
 	for(auto &bo : bos)
 		bo->addFence(fence, true);
 	retireFenced(std::move(cmd), fence, std::move(bos), what);
@@ -507,7 +507,7 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 	// fence FDs, it implements fences by creating a resource after a submission and waiting on it.
 	// Since the host keeps processing subsequent commands while the fence is pending, we do not
 	// wait for the fence here (errors are only logged, as on Linux).
-	if(!co_await _postFenced(cmd, {bo}, "RESOURCE_CREATE_3D"))
+	if(!co_await _postFenced(cmd, {bo}, "RESOURCE_CREATE_3D", _fenceContext))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 
 	if(!co_await Cmd::attachBacking(id, bo->backing(), this))
@@ -532,9 +532,10 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
 		helix::BorrowedDescriptor conversation) {
-	// Rings and syncobjs are not supported (and not advertised).
-	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT;
-	bool supported = _virgl3D && !(req.flags() & ~supportedFlags) && !req.ring_idx()
+	// Syncobjs are not supported (and not advertised).
+	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT
+			| VIRTGPU_EXECBUF_RING_IDX;
+	bool supported = _virgl3D && !(req.flags() & ~supportedFlags)
 			&& !req.num_in_syncobjs() && !req.num_out_syncobjs();
 	bool withinLimits = req.size() <= maxCommandSize && req.num_bo_handles() <= maxBoHandles;
 
@@ -560,7 +561,7 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 	HEL_CHECK(extractInFence.error());
 
 	if(!supported) {
-		std::println("\e[31mgfx/virtio: Unsupported EXECBUFFER flags 0x{:x} / ring / syncobjs\e[39m",
+		std::println("\e[31mgfx/virtio: Unsupported EXECBUFFER flags 0x{:x} / syncobjs\e[39m",
 				req.flags());
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 	}
@@ -570,6 +571,17 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 			|| recvCommand.actualLength() != cmd->payload.size()
 			|| recvHandles.actualLength() != handles.size() * sizeof(uint32_t))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// Like on Linux, ring_idx is ignored without VIRTGPU_EXECBUF_RING_IDX.
+	// Commands on a ring are fenced on the ring's fence context, all others on _fenceContext.
+	std::optional<uint32_t> ring;
+	uint64_t fenceContext = _fenceContext;
+	if(req.flags() & VIRTGPU_EXECBUF_RING_IDX) {
+		if(req.ring_idx() >= file.numRings)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		ring = req.ring_idx();
+		fenceContext = file.ringFenceContext + *ring;
+	}
 
 	std::vector<std::shared_ptr<BufferObject>> bos;
 	bos.reserve(handles.size());
@@ -591,17 +603,23 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 	if(!co_await _attachResources(file, bos))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 
-	// Like on Linux, fences of the control queue need no wait since the host processes it in order.
+	// Like on Linux, fences of the same timeline need no wait since the host executes it in order.
+	// This does not hold across timelines: the host executes the rings of a context (and the
+	// control queue) independently of each other.
 	for(auto &fence : inFences) {
-		if(fence->context() != _fenceContext)
+		if(fence->context() != fenceContext)
 			co_await fence->wait();
 	}
 
 	auto cmdReq = cmd->request<virtio_gpu_cmd_submit>();
 	cmdReq->hdr.ctx_id = file.contextId;
+	if(ring) {
+		cmdReq->hdr.flags |= VIRTIO_GPU_FLAG_INFO_RING_IDX;
+		cmdReq->hdr.ring_idx = *ring;
+	}
 	cmdReq->size = req.size();
 
-	auto fence = co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D");
+	auto fence = co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D", fenceContext);
 	if(!fence)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 
@@ -616,8 +634,8 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 	}
 
 	if(logVirgl)
-		std::println("gfx/virtio: EXECBUFFER(flags 0x{:x}, {} in-fences) -> fence fd {}",
-				req.flags(), inFences.size(),
+		std::println("gfx/virtio: EXECBUFFER(flags 0x{:x}, ring {}, size {}, {} in-fences) -> fence fd {}",
+				req.flags(), ring ? int64_t{*ring} : -1, req.size(), inFences.size(),
 				(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_OUT) ? resp.fence_fd() : -1);
 	co_return managarm::fs::Errors::SUCCESS;
 }
@@ -651,7 +669,7 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlTransfer(File &file,
 	cmdReq->layer_stride = req.layer_stride();
 
 	if(!co_await _postFenced(std::move(cmd), std::move(bos),
-			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D"))
+			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D", _fenceContext))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 	co_return managarm::fs::Errors::SUCCESS;
 }
@@ -684,28 +702,50 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlContextInit(File &file,
 		co_return managarm::fs::Errors::ALREADY_EXISTS;
 	}
 
+	// Like Linux.
+	constexpr uint64_t maxRings = 64;
+
 	std::optional<uint32_t> capsetId;
+	std::optional<uint64_t> numRings;
+	std::optional<uint64_t> pollRingsMask;
+	bool valid = true;
 	for(auto &param : params) {
 		switch(param.param) {
 			case VIRTGPU_CONTEXT_PARAM_CAPSET_ID: {
 				bool supported = std::ranges::any_of(_capsets, [&] (const CapsetInfo &info) {
 					return info.id == param.value;
 				});
-				if(capsetId || !supported) {
-					file.mutex.unlock();
-					co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
-				}
+				if(capsetId || !supported)
+					valid = false;
 				capsetId = param.value;
 				break;
 			}
+			case VIRTGPU_CONTEXT_PARAM_NUM_RINGS:
+				if(numRings || param.value > maxRings)
+					valid = false;
+				numRings = param.value;
+				break;
+			case VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK:
+				// Venus passes 0. Other masks request DRM events when fences of the rings
+				// signal, which we do not support.
+				if(pollRingsMask || param.value)
+					valid = false;
+				pollRingsMask = param.value;
+				break;
 			default:
-				// This includes VIRTGPU_CONTEXT_PARAM_NUM_RINGS: rings are not supported yet.
-				file.mutex.unlock();
-				co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+				valid = false;
 		}
+	}
+	if(!valid) {
+		file.mutex.unlock();
+		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
 	}
 
 	bool created = co_await _createContext(file, capsetId.value_or(0));
+	if(created && numRings && *numRings) {
+		file.numRings = *numRings;
+		file.ringFenceContext = drm_core::allocateFenceContext(*numRings);
+	}
 	file.mutex.unlock();
 	if(!created)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
