@@ -54,6 +54,7 @@ protected:
 public:
 	virtual std::shared_ptr<BufferObject> sharedBufferObject() = 0;
 	virtual size_t getSize() = 0;
+	// Returns a null descriptor if the BufferObject has no memory that can be mapped.
 	virtual std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() = 0;
 
 	uint32_t getWidth();
@@ -61,6 +62,7 @@ public:
 
 	// Installs the memory of this BufferObject at offset of space; the caller must keep a
 	// reference to the BufferObject. The indirection is removed when the BufferObject is released.
+	// BufferObjects without memory are not installed (accesses to the range fault).
 	async::result<void> installInto(std::shared_ptr<MappingSpace> space, uint64_t offset);
 
 	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
