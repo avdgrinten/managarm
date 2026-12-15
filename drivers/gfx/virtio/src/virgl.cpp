@@ -1,6 +1,6 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
-// Only the subset that is used by Mesa's virgl driver is supported: only host-visible HOST3D
+// Only the subset that is used by Mesa's virgl driver is supported: only HOST3D
 // blob resources and no rings.
 
 #include <algorithm>
@@ -352,8 +352,12 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	) {
 		managarm::fs::DrmVirtgpuMapReply resp;
 
-		if(auto bo = resolveBo(*file, req.handle()); !bo) {
+		auto bo = resolveBo(*file, req.handle());
+		if(!bo) {
 			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+		}else if(bo->getMemory().first.getHandle() == kHelNullHandle) {
+			// Blobs that are not mappable.
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
 		}else if(auto offset = co_await self->mapBufferObject(bo, file->mappingSpace())) {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 			resp.set_offset(*offset);
@@ -721,13 +725,13 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreateBlob(File &fi
 		helix_ng::recvBuffer(submit->payload.data(), submit->payload.size())
 	);
 
-	// Mesa's virgl driver only creates mappable HOST3D blobs. Blobs that are not mappable
-	// would need BOs without memory, and cross-device blobs need VIRTIO_GPU_F_RESOURCE_UUID.
+	// Mesa's virgl and Venus drivers only create HOST3D blobs.
+	// Cross-device blobs would need VIRTIO_GPU_F_RESOURCE_UUID.
 	constexpr uint32_t supportedFlags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE | VIRTGPU_BLOB_FLAG_USE_SHAREABLE;
-	if(!_virgl3D || !_hasResourceBlob || !_hostVisibleRegion
+	bool mappable = req.blob_flags() & VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
+	if(!_virgl3D || !_hasResourceBlob || (mappable && !_hostVisibleRegion)
 			|| req.blob_mem() != VIRTGPU_BLOB_MEM_HOST3D
-			|| (req.blob_flags() & ~supportedFlags)
-			|| !(req.blob_flags() & VIRTGPU_BLOB_FLAG_USE_MAPPABLE)) {
+			|| (req.blob_flags() & ~supportedFlags)) {
 		std::println("\e[31mgfx/virtio: Unsupported RESOURCE_CREATE_BLOB (blob_mem {}, blob_flags 0x{:x})\e[39m",
 				req.blob_mem(), req.blob_flags());
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
@@ -774,8 +778,10 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreateBlob(File &fi
 	// From here on, the BO destroys the host resource.
 	auto bo = createBufferObject<BufferObject>(this, id, size, req.blob_mem());
 
-	if(auto error = co_await _mapBlob(bo.get()); error != managarm::fs::Errors::SUCCESS)
-		co_return error;
+	if(mappable) {
+		if(auto error = co_await _mapBlob(bo.get()); error != managarm::fs::Errors::SUCCESS)
+			co_return error;
+	}
 	bo->markCreated();
 
 	if(!co_await _attachResources(file, {bo}))

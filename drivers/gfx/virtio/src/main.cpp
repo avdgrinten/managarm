@@ -494,8 +494,9 @@ async::result<void> GfxDevice::BufferObject::wait() {
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
 	if(_blobMem) {
-		// Only mappable blobs are handed out.
-		assert(_hostSlice);
+		// Blobs that are not mappable have no memory.
+		if(!_hostSlice)
+			return {};
 		return {_hostSlice, 0};
 	}
 	auto ptr = dmaObject_.get_dma_ptr();
