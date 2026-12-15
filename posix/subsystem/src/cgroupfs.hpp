@@ -5,6 +5,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <async/cancellation.hpp>
 #include <async/mutex.hpp>
@@ -29,11 +30,13 @@ struct Membership {
 	static void inherit(ThreadGroup &group, const ThreadGroup &parent);
 	static void leave(ThreadGroup &group);
 
+	static void drainNotifications();
 	static std::string procPath(const ThreadGroup &group);
 
 private:
 	friend struct ProcsNode;
 	static void enrollLocked(ThreadGroup &group, smarter::shared_ptr<FsLink, LinkRc> link);
+	static void updatePopulationLocked(FsLink &start, FsLink *stop, bool entering);
 	static Error move(
 	    FsLink &procsLink,
 	    Process &writer,
@@ -141,7 +144,7 @@ struct RegularNode : FsNode {
 	friend struct RegularFile;
 	friend struct Membership;
 
-	explicit RegularNode(mode_t mode);
+	explicit RegularNode(mode_t mode, DefaultOps defaultOps = 0);
 	void initializeOwner(CreationOwnership owner) { owner_ = owner; }
 	virtual ~RegularNode() = default;
 
@@ -191,6 +194,7 @@ private:
 
 struct DirectoryNode final : FsNode {
 	friend struct DirectoryFile;
+	friend struct EventsNode;
 	friend struct Membership;
 	friend struct ProcsNode;
 	friend struct RegularNode;
@@ -236,6 +240,10 @@ private:
 	std::set<smarter::shared_ptr<Link, LinkRc>, LinkCompare> _entries;
 	// Protected by treeMutex. Contains only live thread group IDs.
 	std::set<pid_t> members_;
+	// Protected by treeMutex. Counts live groups in this directory and its descendants.
+	size_t subtreeMembers_ = 0;
+	// Protected by treeMutex after publication.
+	smarter::shared_ptr<FsNode> eventsNode_;
 	// Set by rmdir(). Protected by treeMutex in cgroupfs.cpp.
 	bool _dead = false;
 };
@@ -244,7 +252,6 @@ struct ProcsNode final : RegularNode {
 	ProcsNode() : RegularNode{0644} {}
 
 	bool acceptsWrites() const override { return true; }
-
 	bool usesOpenerCredentials() const override { return true; }
 	std::string show(FsLink &link) override;
 	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;
@@ -261,6 +268,12 @@ struct SubtreeControlNode final : RegularNode {
 	SubtreeControlNode() : RegularNode{0644} {}
 
 	bool acceptsWrites() const override { return true; }
+	std::string show(FsLink &link) override;
+	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;
+};
+
+struct EventsNode final : RegularNode {
+	EventsNode() : RegularNode{0444, defaultSupportsObservers} {}
 
 	std::string show(FsLink &link) override;
 	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;

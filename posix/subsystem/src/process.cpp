@@ -2247,6 +2247,8 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 		if (isLast)
 			cgroupfs::Membership::leave(*tgPointer_);
 	}
+	if (isLast)
+		cgroupfs::Membership::drainNotifications();
 	// The leader's /proc/[pid]/task/[tid] stays until the group is reaped, like a zombie.
 	if (!isLeader)
 		unlinkProcfsTask_();

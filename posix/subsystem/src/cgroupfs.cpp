@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <charconv>
+#include <deque>
 #include <linux/magic.h>
 #include <shared_mutex>
 #include <string.h>
@@ -23,6 +24,15 @@ namespace {
 
 // Leaf lock; unlinked entries are destroyed after releasing it.
 std::shared_mutex treeMutex;
+
+struct Notification {
+	smarter::shared_ptr<FsNode> node;
+	uint32_t event;
+};
+
+// Queue under treeMutex to preserve mutation order. A single drainer invokes observers unlocked.
+std::deque<Notification> pendingNotifications;
+bool drainingNotifications = false;
 
 bool belongsToGroup(const protocols::fs::CreationCredentials &credentials, gid_t gid) {
 	return credentials.gid == gid
@@ -94,6 +104,12 @@ void Membership::enrollLocked(ThreadGroup &group, smarter::shared_ptr<FsLink, Li
 	bool inserted = directory.members_.insert(group.pid()).second;
 	assert(inserted);
 	(void)inserted;
+	// Fork inherits an already populated cgroup, and PID 1 starts at the root.
+	for (auto current = link.get(); current; current = current->getParent().get()) {
+		auto &ancestor = directoryOf(*current);
+		assert(ancestor.subtreeMembers_ || !ancestor.eventsNode_);
+		++ancestor.subtreeMembers_;
+	}
 	group.cgroupLink_ = std::move(link);
 }
 
@@ -114,6 +130,38 @@ void Membership::leave(ThreadGroup &group) {
 	auto removed = directoryOf(*group.cgroupLink_).members_.erase(group.pid());
 	assert(removed == 1);
 	(void)removed;
+	updatePopulationLocked(*group.cgroupLink_, nullptr, false);
+}
+
+void Membership::updatePopulationLocked(FsLink &start, FsLink *stop, bool entering) {
+	for (auto current = &start; current != stop; current = current->getParent().get()) {
+		auto &directory = directoryOf(*current);
+		bool wasPopulated = directory.subtreeMembers_ != 0;
+		if (entering) {
+			++directory.subtreeMembers_;
+		} else {
+			assert(directory.subtreeMembers_);
+			--directory.subtreeMembers_;
+		}
+		if (wasPopulated != (directory.subtreeMembers_ != 0) && directory.eventsNode_)
+			pendingNotifications.push_back({directory.eventsNode_, FsObserver::modifyEvent});
+	}
+}
+
+void Membership::drainNotifications() {
+	std::unique_lock lock{treeMutex};
+	if (drainingNotifications)
+		return;
+	drainingNotifications = true;
+	while (!pendingNotifications.empty()) {
+		auto notification = std::move(pendingNotifications.front());
+		pendingNotifications.pop_front();
+		lock.unlock();
+		notification.node->notifyObservers(notification.event, {}, 0);
+		notification.node = nullptr;
+		lock.lock();
+	}
+	drainingNotifications = false;
 }
 
 std::string Membership::procPath(const ThreadGroup &group) {
@@ -168,7 +216,8 @@ Error Membership::move(
 		return Error::noSuchFile;
 	assert(targetGroup->cgroupLink_);
 	auto &source = *targetGroup->cgroupLink_;
-	auto &ancestor = directoryOf(commonAncestor(source, *destination));
+	auto &ancestorLink = commonAncestor(source, *destination);
+	auto &ancestor = directoryOf(ancestorLink);
 	auto entry = ancestor._entries.find(std::string{"cgroup.procs"});
 	assert(entry != ancestor._entries.end());
 	if (!static_cast<ProcsNode *>((*entry)->getTarget().get())->writableByLocked(openerCredentials))
@@ -180,7 +229,13 @@ Error Membership::move(
 	assert(member);
 	auto result = to.members_.insert(std::move(member));
 	assert(result.inserted);
+	// A move changes population only along the two paths below the common ancestor.
+	updatePopulationLocked(source, &ancestorLink, false);
+	updatePopulationLocked(*destination, &ancestorLink, true);
 	targetGroup->cgroupLink_ = std::move(destination);
+	treeLock.unlock();
+	graphLock.unlock();
+	drainNotifications();
 	return Error::success;
 }
 
@@ -382,7 +437,9 @@ smarter::shared_ptr<FsNode> Link::getTarget() {
 // RegularNode implementation.
 // ----------------------------------------------------------------------------
 
-RegularNode::RegularNode(mode_t mode) : FsNode(&cgroupfsSuperblock, 0), mode_{mode} {}
+RegularNode::RegularNode(mode_t mode, DefaultOps defaultOps)
+: FsNode{&cgroupfsSuperblock, defaultOps},
+  mode_{mode} {}
 
 VfsType RegularNode::getType() {
 	return VfsType::regular;
@@ -647,10 +704,17 @@ async::result<frg::expected<Error>> DirectoryNode::rmdir(std::string name) {
 				co_return Error::busy;
 		}
 
+		assert(!cgroup_dir->subtreeMembers_);
+		if (cgroup_dir->eventsNode_) {
+			pendingNotifications.push_back(
+			    {std::move(cgroup_dir->eventsNode_), FsObserver::deleteSelfEvent}
+			);
+		}
 		files = std::move(cgroup_dir->_entries);
 		cgroup_dir->_dead = true;
 		entry = _entries.extract(it);
 	}
+	Membership::drainNotifications();
 	co_return frg::expected<Error>{};
 }
 
@@ -683,6 +747,11 @@ void DirectoryNode::createCgroupFiles(FsLink *parent) {
 	this->directMkregular(parent, "cgroup.procs", makeFsShared<ProcsNode>());
 	this->directMkregular(parent, "cgroup.controllers", makeFsShared<ControllersNode>());
 	this->directMkregular(parent, "cgroup.subtree_control", makeFsShared<SubtreeControlNode>());
+	if (parent->getParent()) {
+		auto events = makeFsShared<EventsNode>();
+		eventsNode_ = events;
+		this->directMkregular(parent, "cgroup.events", std::move(events));
+	}
 }
 
 std::string ProcsNode::show(FsLink &link) {
@@ -737,6 +806,15 @@ Error SubtreeControlNode::store(RegularFile &file, Process &, std::string_view b
 		return Error::illegalArguments;
 	return Error::success;
 }
+
+std::string EventsNode::show(FsLink &link) {
+	auto parent = link.getParent();
+	std::shared_lock lock{treeMutex};
+	return directoryOf(*parent).subtreeMembers_ ? "populated 1\nfrozen 0\n"
+	                                            : "populated 0\nfrozen 0\n";
+}
+
+Error EventsNode::store(RegularFile &, Process &, std::string_view) { return Error::accessDenied; }
 
 LinkNode::LinkNode()
 : FsNode{&cgroupfsSuperblock} { }

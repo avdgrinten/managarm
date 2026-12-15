@@ -3,15 +3,19 @@
 #include <cstring>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <string>
 #include <string_view>
+#include <sys/inotify.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 #include <linux/magic.h>
 
@@ -449,3 +453,130 @@ DEFINE_TEST(
 	    assert(rmdir(boundary.c_str()) == 0);
     })
 )
+
+DEFINE_TEST(cgroup_population_events, ([] {
+	            auto parent = std::string{cgroupMount} + "/posix-tests-events-"
+	                          + std::to_string(getpid()) + ".slice";
+	            auto first = parent + "/first.scope";
+	            auto second = parent + "/second.scope";
+	            makeTestCgroup(parent);
+	            assert(mkdir(first.c_str(), 0755) == 0 && mkdir(second.c_str(), 0755) == 0);
+
+	            // Identical notifications on a shared inotify instance can coalesce across watches.
+	            auto watchEvents = [](const std::string &path) {
+		            int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		            assert(fd >= 0);
+		            int wd = inotify_add_watch(
+		                fd, (path + "/cgroup.events").c_str(), IN_MODIFY | IN_DELETE_SELF
+		            );
+		            assert(wd >= 0);
+		            return std::pair{fd, wd};
+	            };
+	            auto parentWatch = watchEvents(parent);
+	            auto firstWatch = watchEvents(first);
+	            auto secondWatch = watchEvents(second);
+
+	            auto expectNotification =
+	                [](std::pair<int, int> watch, uint32_t expectedMask = 0, bool more = false) {
+		                auto [fd, wd] = watch;
+		                char buffer[sizeof(inotify_event) + NAME_MAX + 1];
+		                if (expectedMask) {
+			                pollfd pollFd{fd, POLLIN, 0};
+			                assert(poll(&pollFd, 1, 5000) == 1 && (pollFd.revents & POLLIN));
+			                auto count =
+			                    read(fd, buffer, more ? sizeof(inotify_event) : sizeof(buffer));
+			                assert(count >= static_cast<ssize_t>(sizeof(inotify_event)));
+			                inotify_event event;
+			                std::memcpy(&event, buffer, sizeof(event));
+			                assert(static_cast<size_t>(count) == sizeof(event) + event.len);
+			                assert(event.wd == wd && (event.mask & expectedMask) == expectedMask);
+		                }
+		                if (!more)
+			                assert(read(fd, buffer, sizeof(buffer)) == -1 && errno == EAGAIN);
+	                };
+
+	            int events = open((parent + "/cgroup.events").c_str(), O_RDONLY | O_CLOEXEC);
+	            assert(events >= 0);
+	            auto expectPopulation = [&](bool populated) {
+		            assert(lseek(events, 0, SEEK_SET) == 0);
+		            auto values = '\n' + readText(events);
+		            assert(
+		                values.find(populated ? "\npopulated 1\n" : "\npopulated 0\n")
+		                != std::string::npos
+		            );
+#ifdef __managarm__
+		            // Older Linux kernels can expose cgroup.events without a freezer field.
+		            assert(values.find("\nfrozen 0\n") != std::string::npos);
+#endif
+	            };
+	            expectPopulation(false);
+
+	            int release[2];
+	            assert(pipe(release) == 0);
+	            pid_t pid = fork();
+	            assert(pid >= 0);
+	            if (!pid) {
+		            close(release[1]);
+		            char byte;
+		            assert(read(release[0], &byte, 1) == 0);
+		            _exit(0);
+	            }
+	            close(release[0]);
+
+	            auto target = std::to_string(pid);
+	            auto attach = [&](const std::string &path) {
+		            int procs = open((path + "/cgroup.procs").c_str(), O_WRONLY | O_CLOEXEC);
+		            assert(procs >= 0);
+		            assert(
+		                write(procs, target.data(), target.size())
+		                == static_cast<ssize_t>(target.size())
+		            );
+		            close(procs);
+	            };
+	            attach(first);
+	            expectNotification(parentWatch, IN_MODIFY);
+	            expectNotification(firstWatch, IN_MODIFY);
+	            expectNotification(secondWatch);
+	            expectPopulation(true);
+
+	            attach(second);
+	            expectNotification(firstWatch, IN_MODIFY);
+	            expectNotification(secondWatch, IN_MODIFY);
+	            expectNotification(parentWatch);
+	            expectPopulation(true);
+
+	            close(release[1]);
+#ifdef __managarm__
+	            // Race final exit against removal and check the notifications in mutation order.
+	            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+	            while (rmdir(second.c_str()) == -1) {
+		            assert(errno == EBUSY && std::chrono::steady_clock::now() < deadline);
+		            std::this_thread::yield();
+	            }
+	            expectNotification(secondWatch, IN_MODIFY, true);
+	            expectNotification(secondWatch, IN_DELETE_SELF);
+	            close(secondWatch.first);
+#endif
+	            reapSuccess(pid);
+	            expectNotification(parentWatch, IN_MODIFY);
+	            expectNotification(firstWatch);
+#ifndef __managarm__
+	            // Linux can send additional watch-retirement events, so consume the change before
+	            // deletion.
+	            expectNotification(secondWatch, IN_MODIFY);
+	            assert(rmdir(second.c_str()) == 0);
+	            close(secondWatch.first);
+#endif
+	            expectPopulation(false);
+
+	            assert(rmdir(first.c_str()) == 0);
+	            assert(rmdir(parent.c_str()) == 0);
+	            for (auto watch : {parentWatch, firstWatch}) {
+#ifdef __managarm__
+		            // Linux can also queue IN_IGNORED when deletion retires the watch.
+		            expectNotification(watch, IN_DELETE_SELF);
+#endif
+		            close(watch.first);
+	            }
+	            close(events);
+            }))
