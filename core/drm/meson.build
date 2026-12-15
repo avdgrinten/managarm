@@ -3,10 +3,12 @@ posix_bragi = cxxbragi.process(protos/'posix/posix.bragi')
 src = [
 	'src/core.cpp',
 	'src/device.cpp',
+	'src/fence.cpp',
 	'src/fourcc.cpp',
 	'src/ioctl.cpp',
 	'src/mode-object.cpp',
 	'src/property.cpp',
+	'src/sync-file.cpp',
 	posix_bragi
 ]
 
@@ -24,6 +26,7 @@ headers = [
 	'include/core/drm/core.hpp',
 	'include/core/drm/debug.hpp',
 	'include/core/drm/device.hpp',
+	'include/core/drm/fence.hpp',
 	'include/core/drm/fwd-decls.hpp',
 	'include/core/drm/mode-object.hpp',
 	'include/core/drm/property.hpp'

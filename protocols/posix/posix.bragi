@@ -1218,6 +1218,7 @@ head(128):
 message ServeFdRequest 176 {
 head(128):
 	char[16] passthrough_credentials;
+	uint8 close_on_exec;
 }
 
 message ServeFdResponse 177 {

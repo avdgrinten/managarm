@@ -3,6 +3,7 @@
 #include <async/mutex.hpp>
 #include <async/result.hpp>
 #include <core/id-allocator.hpp>
+#include <expected>
 #include <helix/ipc.hpp>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "fs.bragi.hpp"
 #include "fwd-decls.hpp"
 
 #include "mode-object.hpp"
@@ -159,6 +161,7 @@ private:
 	std::shared_ptr<Property> _inFormatsProperty;
 
 	std::map<helix_ng::Credentials, std::shared_ptr<drm_core::BufferObject>> _exportedBufferObjects;
+	std::map<helix_ng::Credentials, SyncFile *> _syncFiles;
 
 protected:
 	bool fb2ModifiersSupport = false;
@@ -167,6 +170,14 @@ public:
 	void registerBufferObject(std::shared_ptr<drm_core::BufferObject> obj, helix_ng::Credentials creds);
 	void unregisterBufferObject(helix_ng::Credentials creds);
 	std::shared_ptr<drm_core::BufferObject> findBufferObject(helix_ng::Credentials creds);
+
+	async::result<std::expected<int, managarm::fs::Errors>> serveFd(helix::BorrowedDescriptor lane,
+			helix_ng::Credentials passthroughCredentials, bool closeOnExec);
+
+	void registerSyncFile(SyncFile *file, helix_ng::Credentials creds);
+	void unregisterSyncFile(helix_ng::Credentials creds);
+	// Returns the SyncFile that is served on the lane with the given credentials, if any.
+	SyncFile *findSyncFile(helix_ng::Credentials creds);
 
 	id_allocator<uint32_t> allocator;
 

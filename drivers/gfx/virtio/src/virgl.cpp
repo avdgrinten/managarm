@@ -1,8 +1,7 @@
 // Implementation of the virtio_gpu DRM uAPI (virtgpu_drm.h) for 3D acceleration via virgl.
 //
-// Only the subset that is used by Mesa's virgl driver is supported: no blob resources,
-// no context initialization (i.e., only the default virgl context type), and no fence FDs
-// (we report driver version 0.0, so Mesa falls back to DRM_IOCTL_VIRTGPU_WAIT).
+// Only the subset that is used by Mesa's virgl driver is supported: no blob resources and
+// no context initialization (i.e., only the default virgl context type).
 
 #include <print>
 #include <string.h>
@@ -34,14 +33,13 @@ std::shared_ptr<GfxDevice::BufferObject> resolveBo(drm_core::File &file, uint32_
 	return std::static_pointer_cast<GfxDevice::BufferObject>(bo->sharedBufferObject());
 }
 
-// Keeps the BOs busy (and alive) until the fenced command completes.
-async::detached retireFenced(std::shared_ptr<ControlCommand> cmd,
-		std::vector<std::shared_ptr<GfxDevice::BufferObject>> bos, const char *what) {
+// Signals the fence once the fenced command completes and keeps the BOs alive until then.
+async::detached retireFenced(std::shared_ptr<ControlCommand> cmd, std::shared_ptr<drm_core::Fence> fence,
+		[[maybe_unused]] std::vector<std::shared_ptr<GfxDevice::BufferObject>> bos, const char *what) {
 	co_await cmd->completed.wait();
 	if(cmd->responseType() != VIRTIO_GPU_RESP_OK_NODATA)
 		std::println("\e[31mgfx/virtio: {} failed with {}\e[39m", what, responseName(cmd->responseType()));
-	for(auto &bo : bos)
-		bo->markIdle();
+	fence->signal();
 }
 
 } // namespace
@@ -176,6 +174,20 @@ GfxDevice::File::~File() {
 
 smarter::shared_ptr<drm_core::File> GfxDevice::createFile(std::shared_ptr<drm_core::Device>) {
 	return smarter::make_shared<File>(shared_from_this());
+}
+
+async::result<std::shared_ptr<drm_core::Fence>> GfxDevice::_postFenced(
+		std::shared_ptr<ControlCommand> cmd, std::vector<std::shared_ptr<BufferObject>> bos,
+		const char *what) {
+	if(!co_await postCommand(cmd, true))
+		co_return nullptr;
+
+	// The fence is only added after posting such that fences of _fenceContext are posted in order.
+	auto fence = std::make_shared<drm_core::Fence>(_fenceContext);
+	for(auto &bo : bos)
+		bo->addFence(fence, true);
+	retireFenced(std::move(cmd), fence, std::move(bos), what);
+	co_return fence;
 }
 
 // ----------------------------------------------------------------
@@ -346,7 +358,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 		GfxDevice *self
 	) {
 		managarm::fs::DrmVirtgpuExecbufferReply resp;
-		resp.set_error(co_await self->_ioctlExecbuffer(*file, req, conversation));
+		resp.set_error(co_await self->_ioctlExecbuffer(*file, req, resp, conversation));
 		co_await sendReply(conversation, resp);
 		co_return {};
 	}
@@ -377,10 +389,10 @@ struct GfxDevice::HandleVirtgpuIoctl {
 		if(!bo) {
 			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
 		}else if(req.flags() & VIRTGPU_WAIT_NOWAIT) {
-			resp.set_error(bo->isBusy() ? managarm::fs::Errors::BUSY
-					: managarm::fs::Errors::SUCCESS);
+			resp.set_error(bo->pendingFences(true).empty() ? managarm::fs::Errors::SUCCESS
+					: managarm::fs::Errors::BUSY);
 		}else{
-			co_await bo->waitIdle();
+			co_await bo->waitFences(true);
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 		}
 
@@ -448,12 +460,8 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 	// fence FDs, it implements fences by creating a resource after a submission and waiting on it.
 	// Since the host keeps processing subsequent commands while the fence is pending, we do not
 	// wait for the fence here (errors are only logged, as on Linux).
-	bo->markBusy();
-	if(!co_await postCommand(cmd, true)) {
-		bo->markIdle();
+	if(!co_await _postFenced(cmd, {bo}, "RESOURCE_CREATE_3D"))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
-	}
-	retireFenced(cmd, {bo}, "RESOURCE_CREATE_3D");
 
 	if(!co_await Cmd::attachBacking(id, bo->backing(), this))
 		co_return managarm::fs::Errors::NO_MEMORY;
@@ -475,9 +483,11 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 }
 
 async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
-		managarm::fs::DrmVirtgpuExecbufferRequest &req, helix::BorrowedDescriptor conversation) {
-	// Fence FDs, rings and syncobjs are not supported (and not advertised).
-	bool supported = _virgl3D && !req.flags() && !req.ring_idx()
+		managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
+		helix::BorrowedDescriptor conversation) {
+	// Rings and syncobjs are not supported (and not advertised).
+	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT;
+	bool supported = _virgl3D && !(req.flags() & ~supportedFlags) && !req.ring_idx()
 			&& !req.num_in_syncobjs() && !req.num_out_syncobjs();
 	bool withinLimits = req.size() <= maxCommandSize && req.num_bo_handles() <= maxBoHandles;
 
@@ -491,10 +501,16 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		handles.resize(req.num_bo_handles());
 	}
 
-	auto [recvCommand, recvHandles] = co_await helix_ng::exchangeMsgs(conversation,
+	// The credentials identify the process (to install the out-fence fd) and the in-fence fd.
+	auto [recvCommand, recvHandles, extractProcess, extractInFence] = co_await helix_ng::exchangeMsgs(
+		conversation,
 		helix_ng::recvBuffer(cmd->payload.data(), cmd->payload.size()),
-		helix_ng::recvBuffer(handles.data(), handles.size() * sizeof(uint32_t))
+		helix_ng::recvBuffer(handles.data(), handles.size() * sizeof(uint32_t)),
+		helix_ng::extractCredentials(),
+		helix_ng::extractCredentials()
 	);
+	HEL_CHECK(extractProcess.error());
+	HEL_CHECK(extractInFence.error());
 
 	if(!supported) {
 		std::println("\e[31mgfx/virtio: Unsupported EXECBUFFER flags 0x{:x} / ring / syncobjs\e[39m",
@@ -517,21 +533,45 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		bos.push_back(std::move(bo));
 	}
 
+	std::vector<std::shared_ptr<drm_core::Fence>> inFences;
+	if(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_IN) {
+		auto inFile = findSyncFile(extractInFence.credentials());
+		if(!inFile)
+			co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+		inFences = inFile->fences();
+	}
+
 	if(!co_await _attachResources(file, bos))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// Like on Linux, fences of the control queue need no wait since the host processes it in order.
+	for(auto &fence : inFences) {
+		if(fence->context() != _fenceContext)
+			co_await fence->wait();
+	}
 
 	auto cmdReq = cmd->request<virtio_gpu_cmd_submit>();
 	cmdReq->hdr.ctx_id = file.contextId;
 	cmdReq->size = req.size();
 
-	for(auto &bo : bos)
-		bo->markBusy();
-	if(!co_await postCommand(cmd, true)) {
-		for(auto &bo : bos)
-			bo->markIdle();
+	auto fence = co_await _postFenced(std::move(cmd), std::move(bos), "SUBMIT_3D");
+	if(!fence)
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
+
+	// Unlike on Linux (which reserves the fd before submitting), the submission is not undone
+	// if the fd cannot be installed.
+	if(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_OUT) {
+		auto fd = co_await drm_core::createSyncFile(shared_from_this(), {fence},
+				extractProcess.credentials());
+		if(!fd)
+			co_return fd.error();
+		resp.set_fence_fd(*fd);
 	}
-	retireFenced(std::move(cmd), std::move(bos), "SUBMIT_3D");
+
+	if(logVirgl)
+		std::println("gfx/virtio: EXECBUFFER(flags 0x{:x}, {} in-fences) -> fence fd {}",
+				req.flags(), inFences.size(),
+				(req.flags() & VIRTGPU_EXECBUF_FENCE_FD_OUT) ? resp.fence_fd() : -1);
 	co_return managarm::fs::Errors::SUCCESS;
 }
 
@@ -563,12 +603,8 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlTransfer(File &file,
 	cmdReq->stride = req.stride();
 	cmdReq->layer_stride = req.layer_stride();
 
-	bo->markBusy();
-	if(!co_await postCommand(cmd, true)) {
-		bo->markIdle();
+	if(!co_await _postFenced(std::move(cmd), std::move(bos),
+			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D"))
 		co_return managarm::fs::Errors::ILLEGAL_ARGUMENT;
-	}
-	retireFenced(std::move(cmd), std::move(bos),
-			toHost ? "TRANSFER_TO_HOST_3D" : "TRANSFER_FROM_HOST_3D");
 	co_return managarm::fs::Errors::SUCCESS;
 }

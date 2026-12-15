@@ -4,6 +4,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <async/recurring-event.hpp>
 #include <async/result.hpp>
 #include <core/id-allocator.hpp>
 #include <helix/ipc.hpp>
@@ -12,6 +13,7 @@
 #include "fwd-decls.hpp"
 
 #include "device.hpp"
+#include "fence.hpp"
 #include "property.hpp"
 
 namespace drm_core {
@@ -64,17 +66,40 @@ public:
 	// Indirections are page-granular; the memory of a BufferObject extends to the next page.
 	size_t mappingSize();
 
+	// Implicit synchronization (like Linux' dma_resv): the fences of in-flight work that
+	// accesses this BufferObject. Writes must wait for all fences, reads only for those of writes.
+	void addFence(std::shared_ptr<Fence> fence, bool write);
+	// The unsignaled fences that a write (or a read, if !write) must wait for.
+	std::vector<std::shared_ptr<Fence>> pendingFences(bool write);
+	// Returns false if the wait was cancelled.
+	async::result<bool> waitFences(bool write, async::cancellation_token ct = {});
+	// Increases whenever a fence is added or is observed to be signaled.
+	uint64_t fenceSequence();
+	// Waits until fenceSequence() exceeds sequence. While fences that a write (or a read) must wait
+	// for are pending, only their signaling is waited for. Returns false if the wait was cancelled.
+	async::result<bool> waitFenceSequence(uint64_t sequence, bool write, async::cancellation_token ct);
+
 private:
 	struct Installation {
 		std::shared_ptr<MappingSpace> space;
 		uint64_t offset;
 	};
 
+	struct FenceEntry {
+		std::shared_ptr<Fence> fence;
+		bool write;
+	};
+
+	void _pruneFences();
+
 	// Device-wide mmap() offset, allocated by the first MAP_DUMB (like drm_gem_create_mmap_offset()).
 	std::optional<uint64_t> _mmapOffset;
 	std::vector<Installation> _installations;
 	uint32_t _width;
 	uint32_t _height;
+	std::vector<FenceEntry> _fences;
+	uint64_t _fenceSequence = 1;
+	async::recurring_event _fenceBell;
 };
 
 struct Blob {

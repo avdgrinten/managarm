@@ -6,6 +6,7 @@
 #include <optional>
 #include <print>
 #include <memory>
+#include <linux/dma-buf.h>
 #include <sys/epoll.h>
 
 #include <async/result.hpp>
@@ -239,21 +240,135 @@ drm_core::PrimeFile::seekEof(void *object, int64_t offset) {
 	co_return static_cast<ssize_t>(self->offset);
 }
 
+namespace {
+
+// Like for Linux' dma-bufs, EPOLLIN signals that reads need not wait (for writes)
+// and EPOLLOUT signals that writes need not wait (for any access).
+int primeStatus(drm_core::BufferObject &bo) {
+	int status = 0;
+	if(bo.pendingFences(false).empty())
+		status |= EPOLLIN;
+	if(bo.pendingFences(true).empty())
+		status |= EPOLLOUT;
+	return status;
+}
+
+} // namespace
+
 async::result<frg::expected<protocols::fs::Error, protocols::fs::PollStatusResult>>
-drm_core::PrimeFile::pollStatus(void *) {
-	// TODO: properly support this once we implement fences
-	co_return protocols::fs::PollStatusResult{1, EPOLLIN | EPOLLOUT};
+drm_core::PrimeFile::pollStatus(void *object) {
+	auto self = static_cast<drm_core::PrimeFile *>(object);
+	auto sequence = self->_bo->fenceSequence();
+	co_return protocols::fs::PollStatusResult{sequence, primeStatus(*self->_bo)};
 }
 
 async::result<frg::expected<protocols::fs::Error, protocols::fs::PollWaitResult>>
-drm_core::PrimeFile::pollWait(
-    void *, uint64_t sequence, int, async::cancellation_token cancellation
-) {
-	// TODO: properly support this once we implement fences
-	if (sequence == 0)
-		co_return protocols::fs::PollWaitResult{1, EPOLLIN | EPOLLOUT};
-	co_await async::suspend_indefinitely(cancellation);
-	co_return protocols::fs::Error::interrupted;
+drm_core::PrimeFile::pollWait(void *object, uint64_t sequence, int mask,
+		async::cancellation_token cancellation) {
+	auto self = static_cast<drm_core::PrimeFile *>(object);
+
+	if(sequence > self->_bo->fenceSequence())
+		co_return protocols::fs::Error::illegalArguments;
+
+	while(true) {
+		auto current = self->_bo->fenceSequence();
+		auto edges = primeStatus(*self->_bo) & mask;
+		if(current > sequence && edges)
+			co_return protocols::fs::PollWaitResult{current, edges};
+
+		// EPOLLOUT depends on all fences, EPOLLIN only on the fences of writes.
+		if(!co_await self->_bo->waitFenceSequence(std::max(current, sequence),
+				mask & EPOLLOUT, cancellation))
+			co_return protocols::fs::PollWaitResult{self->_bo->fenceSequence(), 0};
+	}
+}
+
+struct drm_core::PrimeFile::HandleIoctl {
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DmaBufExportSyncFileRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		PrimeFile *self
+	) {
+		auto [extractProcess] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::extractCredentials()
+		);
+		HEL_CHECK(extractProcess.error());
+
+		managarm::fs::DmaBufExportSyncFileReply resp;
+
+		if(!req.flags() || (req.flags() & ~DMA_BUF_SYNC_RW)) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		}else{
+			auto fences = self->_bo->pendingFences(req.flags() & DMA_BUF_SYNC_WRITE);
+			auto fd = co_await createSyncFile(self->_device, std::move(fences),
+					extractProcess.credentials());
+			if(!fd) {
+				resp.set_error(fd.error());
+			}else{
+				if(logSyncFiles)
+					std::println("core/drm: DMA_BUF_IOCTL_EXPORT_SYNC_FILE(flags {}) -> fd {}",
+							req.flags(), *fd);
+				resp.set_error(managarm::fs::Errors::SUCCESS);
+				resp.set_fd(*fd);
+			}
+		}
+
+		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(sendResp.error());
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DmaBufImportSyncFileRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		PrimeFile *self
+	) {
+		auto [extractSyncFile] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::extractCredentials()
+		);
+		HEL_CHECK(extractSyncFile.error());
+
+		managarm::fs::DmaBufImportSyncFileReply resp;
+
+		// Fails for sync_files of other devices.
+		auto file = self->_device->findSyncFile(extractSyncFile.credentials());
+		if(!req.flags() || (req.flags() & ~DMA_BUF_SYNC_RW) || !file) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		}else{
+			for(auto &fence : file->fences())
+				self->_bo->addFence(fence, req.flags() & DMA_BUF_SYNC_WRITE);
+			if(logSyncFiles)
+				std::println("core/drm: DMA_BUF_IOCTL_IMPORT_SYNC_FILE(flags {}) with {} fences",
+						req.flags(), file->fences().size());
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}
+
+		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(sendResp.error());
+		co_return {};
+	}
+};
+
+async::result<void> drm_core::PrimeFile::ioctl(void *object, uint32_t, helix_ng::RecvInlineResult msg,
+		helix::UniqueLane conversation) {
+	auto self = static_cast<drm_core::PrimeFile *>(object);
+	HandleIoctl visitor;
+
+	auto res = co_await dispatchRequest<
+		managarm::fs::DmaBufExportSyncFileRequest,
+		managarm::fs::DmaBufImportSyncFileRequest
+	>(conversation, std::move(msg), visitor, self);
+
+	if(!res) {
+		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
+		HEL_CHECK(dismiss.error());
+	}
 }
 
 namespace drm_core {

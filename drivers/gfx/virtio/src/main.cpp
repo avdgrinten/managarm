@@ -210,7 +210,8 @@ arch::dma_buffer GfxDevice::allocateBacking(size_t size) {
 }
 
 std::tuple<int, int, int> GfxDevice::driverVersion() {
-	return {0, 0, 1};
+	// Like on Linux; Mesa's virgl driver only uses fence FDs from version 0.1 on.
+	return {0, 1, 0};
 }
 
 std::tuple<std::string, std::string, std::string> GfxDevice::driverInfo() {
@@ -452,25 +453,6 @@ arch::dma_buffer_view GfxDevice::BufferObject::backing() {
 
 void GfxDevice::BufferObject::markCreated() {
 	_jump.raise();
-}
-
-void GfxDevice::BufferObject::markBusy() {
-	_busyCount++;
-}
-
-void GfxDevice::BufferObject::markIdle() {
-	assert(_busyCount);
-	if(!--_busyCount)
-		_idleEvent.raise();
-}
-
-bool GfxDevice::BufferObject::isBusy() {
-	return _busyCount;
-}
-
-async::result<void> GfxDevice::BufferObject::waitIdle() {
-	while(_busyCount)
-		co_await _idleEvent.async_wait_if([this] { return _busyCount != 0; });
 }
 
 async::result<void> GfxDevice::BufferObject::wait() {

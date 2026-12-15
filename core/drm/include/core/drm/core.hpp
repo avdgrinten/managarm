@@ -143,7 +143,11 @@ struct PrimeFile {
 			helix_ng::Credentials creds);
 	~PrimeFile();
 
+	struct HandleIoctl;
+
 	static async::result<helix::BorrowedDescriptor> accessMemory(void *object);
+	static async::result<void> ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
+			helix::UniqueLane conversation);
 
 	static async::result<protocols::fs::SeekResult> seekAbs(void *object, int64_t offset);
 	static async::result<protocols::fs::SeekResult> seekRel(void *object, int64_t offset);
@@ -161,6 +165,34 @@ struct PrimeFile {
 	size_t offset = 0;
 	size_t size;
 };
+
+// A sync_file: signals once all of its fences are signaled.
+struct SyncFile {
+	SyncFile(std::shared_ptr<Device> device, std::vector<std::shared_ptr<Fence>> fences,
+			helix_ng::Credentials creds);
+	~SyncFile();
+
+	struct HandleIoctl;
+
+	static async::result<void> ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
+			helix::UniqueLane conversation);
+	static async::result<frg::expected<protocols::fs::Error, protocols::fs::PollStatusResult>> pollStatus(void *object);
+	static async::result<frg::expected<protocols::fs::Error, protocols::fs::PollWaitResult>> pollWait(void *object, uint64_t sequence, int mask, async::cancellation_token cancellation);
+
+	const std::vector<std::shared_ptr<Fence>> &fences() {
+		return _fences;
+	}
+
+private:
+	std::shared_ptr<Device> _device;
+	std::vector<std::shared_ptr<Fence>> _fences;
+	helix_ng::Credentials _creds;
+};
+
+// Creates a SyncFile for fences and installs it as a new fd into the process identified by
+// processCredentials. Returns the fd.
+async::result<std::expected<int, managarm::fs::Errors>> createSyncFile(std::shared_ptr<Device> device,
+		std::vector<std::shared_ptr<Fence>> fences, helix_ng::Credentials processCredentials);
 
 struct Configuration {
 	virtual ~Configuration() = default;

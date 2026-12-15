@@ -2,6 +2,8 @@
 #include <print>
 #include <protocols/posix/data.hpp>
 
+#include "posix.bragi.hpp"
+
 #include "core/drm/core.hpp"
 #include "core/drm/device.hpp"
 #include "core/drm/debug.hpp"
@@ -94,6 +96,57 @@ void drm_core::Device::unregisterBufferObject(helix_ng::Credentials creds) {
 std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix_ng::Credentials creds) {
 	auto it = _exportedBufferObjects.find(creds);
 	if(it == _exportedBufferObjects.end())
+		return nullptr;
+	return it->second;
+}
+
+async::result<std::expected<int, managarm::fs::Errors>> drm_core::Device::serveFd(
+		helix::BorrowedDescriptor lane, helix_ng::Credentials passthroughCredentials,
+		bool closeOnExec) {
+	// Request POSIX to register our file as a passthrough file, while giving out a fd we can pass back to our client
+	managarm::posix::ServeFdRequest fd_req;
+	fd_req.set_passthrough_credentials(passthroughCredentials);
+	fd_req.set_close_on_exec(closeOnExec);
+
+	auto fd_ser = fd_req.SerializeAsString();
+	auto [offer, send_req, send_handle, recv_resp] = co_await helix_ng::exchangeMsgs(
+		_posixLane,
+		helix_ng::offer(
+			helix_ng::sendBuffer(fd_ser.data(), fd_ser.size()),
+			helix_ng::pushDescriptor(lane, kHelRightInvoke | kHelRightManage),
+			helix_ng::recvInline())
+	);
+	HEL_CHECK(offer.error());
+	HEL_CHECK(send_req.error());
+	HEL_CHECK(send_handle.error());
+	HEL_CHECK(recv_resp.error());
+
+	managarm::posix::ServeFdResponse posix_resp;
+	posix_resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	recv_resp.reset();
+
+	if(posix_resp.error() == managarm::posix::Errors::NO_FILE_DESCRIPTORS_AVAILABLE)
+		co_return std::unexpected{managarm::fs::Errors::NO_FILE_DESCRIPTORS_AVAILABLE};
+	if(posix_resp.error() != managarm::posix::Errors::SUCCESS) {
+		std::println("\e[31mcore/drm: POSIX failed to install a fd with error {}\e[39m",
+				static_cast<int>(posix_resp.error()));
+		co_return std::unexpected{managarm::fs::Errors::INTERNAL_ERROR};
+	}
+	co_return posix_resp.fd();
+}
+
+void drm_core::Device::registerSyncFile(SyncFile *file, helix_ng::Credentials creds) {
+	auto [it, inserted] = _syncFiles.insert({creds, file});
+	assert(inserted);
+}
+
+void drm_core::Device::unregisterSyncFile(helix_ng::Credentials creds) {
+	_syncFiles.erase(creds);
+}
+
+drm_core::SyncFile *drm_core::Device::findSyncFile(helix_ng::Credentials creds) {
+	auto it = _syncFiles.find(creds);
+	if(it == _syncFiles.end())
 		return nullptr;
 	return it->second;
 }
