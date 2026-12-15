@@ -291,7 +291,7 @@ private:
 	std::mutex _postMutex;
 	uint64_t _lastFenceId = 0;
 	// Fences of commands on the control queue, which the host processes in order.
-	uint64_t _fenceContext = drm_core::allocateFenceContext();
+	uint64_t _fenceContext = drm_core::allocateFenceContext(1);
 
 	bool _virgl3D = false;
 	bool _hasContextInit = false;

@@ -8,8 +8,8 @@
 
 namespace drm_core {
 
-// Allocates a fence context (like Linux' dma_fence_context_alloc()).
-uint64_t allocateFenceContext();
+// Allocates num consecutive fence contexts and returns the first (like Linux' dma_fence_context_alloc()).
+uint64_t allocateFenceContext(uint64_t num);
 
 // Signaled once when the work that it tracks completes (like Linux' dma_fence).
 struct Fence {
