@@ -427,7 +427,10 @@ struct ServeDeviceVisitor {
 			HEL_CHECK(push_page.error());
 			HEL_CHECK(pull_posix_lane.error());
 
-			device->_posixLane = pull_posix_lane.descriptor();
+			// POSIX sends an equivalent lane on every open. Keep the first one: closing it would
+			// fail exchanges on it that were submitted but not yet processed by the kernel.
+			if(!device->_posixLane)
+				device->_posixLane = pull_posix_lane.descriptor();
 		}else{
 			throw std::runtime_error("Invalid request in serveDevice()");
 		}
