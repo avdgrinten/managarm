@@ -1,7 +1,10 @@
+#include <algorithm>
+#include <charconv>
 #include <linux/magic.h>
-#include <string.h>
 #include <shared_mutex>
-#include <sstream>
+#include <string.h>
+#include <sys/stat.h>
+#include <vector>
 
 #include <frg/mutex.hpp>
 #include <core/clock.hpp>
@@ -21,7 +24,165 @@ namespace {
 // Leaf lock; unlinked entries are destroyed after releasing it.
 std::shared_mutex treeMutex;
 
+bool belongsToGroup(const protocols::fs::CreationCredentials &credentials, gid_t gid) {
+	return credentials.gid == gid
+	       || std::ranges::find(credentials.supplementaryGroups, gid)
+	              != credentials.supplementaryGroups.end();
+}
+
+Error changeMode(Process &process, const CreationOwnership &owner, mode_t &mode, int requested) {
+	auto credentials = process.threadGroup()->creationCredentials();
+	std::unique_lock lock{treeMutex};
+	if (credentials.uid != 0 && credentials.uid != owner.uid)
+		return Error::insufficientPermissions;
+	mode = requested & 07777;
+	if ((mode & S_ISGID) && credentials.uid != 0 && !belongsToGroup(credentials, owner.gid))
+		mode &= ~S_ISGID;
+	return Error::success;
+}
+
+std::expected<void, Error> changeOwner(
+    Process &process, CreationOwnership &owner, std::optional<uid_t> uid, std::optional<gid_t> gid
+) {
+	auto credentials = process.threadGroup()->creationCredentials();
+	std::unique_lock lock{treeMutex};
+	if (credentials.uid != 0) {
+		if (uid && (credentials.uid != owner.uid || *uid != owner.uid))
+			return std::unexpected{Error::insufficientPermissions};
+		if (gid && (credentials.uid != owner.uid
+		            || (*gid != owner.gid && !belongsToGroup(credentials, *gid))))
+			return std::unexpected{Error::insufficientPermissions};
+	}
+	if (uid)
+		owner.uid = *uid;
+	if (gid)
+		owner.gid = *gid;
+	return {};
+}
+
+DirectoryNode &directoryOf(FsLink &link) {
+	return *static_cast<DirectoryNode *>(link.getTarget().get());
+}
+
+std::vector<FsLink *> ancestorsOf(FsLink &link) {
+	// Each directory link keeps its parent alive.
+	std::vector<FsLink *> ancestors;
+	for (auto current = &link; current; current = current->getParent().get())
+		ancestors.push_back(current);
+	return ancestors;
+}
+
+FsLink &commonAncestor(FsLink &source, FsLink &destination) {
+	auto from = ancestorsOf(source);
+	auto to = ancestorsOf(destination);
+	FsLink *ancestor = nullptr;
+	while (!from.empty() && !to.empty() && from.back() == to.back()) {
+		ancestor = from.back();
+		from.pop_back();
+		to.pop_back();
+	}
+	assert(ancestor);
+	return *ancestor;
+}
+
 } // anonymous namespace
+
+void Membership::enrollLocked(ThreadGroup &group, smarter::shared_ptr<FsLink, LinkRc> link) {
+	assert(!group.cgroupLink_);
+	auto &directory = directoryOf(*link);
+	assert(!directory._dead);
+	bool inserted = directory.members_.insert(group.pid()).second;
+	assert(inserted);
+	(void)inserted;
+	group.cgroupLink_ = std::move(link);
+}
+
+void Membership::enterRoot(ThreadGroup &group, smarter::shared_ptr<FsLink, LinkRc> root) {
+	std::unique_lock lock{treeMutex};
+	enrollLocked(group, std::move(root));
+}
+
+void Membership::inherit(ThreadGroup &group, const ThreadGroup &parent) {
+	std::unique_lock lock{treeMutex};
+	assert(parent.cgroupLink_);
+	enrollLocked(group, parent.cgroupLink_);
+}
+
+void Membership::leave(ThreadGroup &group) {
+	std::unique_lock lock{treeMutex};
+	assert(group.cgroupLink_);
+	auto removed = directoryOf(*group.cgroupLink_).members_.erase(group.pid());
+	assert(removed == 1);
+	(void)removed;
+}
+
+std::string Membership::procPath(const ThreadGroup &group) {
+	std::shared_lock lock{treeMutex};
+	assert(group.cgroupLink_);
+	auto ancestors = ancestorsOf(*group.cgroupLink_);
+	ancestors.pop_back();
+	std::string path;
+	for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+		path += '/';
+		path += (*it)->getName();
+	}
+	if (path.empty())
+		path = "/";
+	if (directoryOf(*group.cgroupLink_)._dead)
+		path += " (deleted)";
+	return path;
+}
+
+Error Membership::move(
+    FsLink &procsLink,
+    Process &writer,
+    pid_t pid,
+    const protocols::fs::CreationCredentials &openerCredentials
+) {
+	std::shared_ptr<ThreadGroup> targetGroup;
+	std::shared_ptr<Process> targetThread;
+	auto destination = procsLink.getParent();
+	std::shared_lock graphLock{processGraphMutex};
+	if (pid == 0) {
+		targetGroup = writer.threadGroup()->shared_from_this();
+	} else {
+		targetGroup = ThreadGroup::findThreadGroup(pid);
+		if (!targetGroup) {
+			targetThread = Process::findProcess(pid);
+			if (!targetThread)
+				return Error::noSuchProcess;
+
+			targetGroup = targetThread->threadGroup()->shared_from_this();
+			if (std::ranges::find(targetGroup->threads_, targetThread)
+			    == targetGroup->threads_.end())
+				return Error::noSuchProcess;
+		}
+	}
+	if (targetGroup->threads_.empty()
+	    || !std::holds_alternative<std::monostate>(targetGroup->_state))
+		return Error::noSuchProcess;
+
+	std::unique_lock treeLock{treeMutex};
+	auto &to = directoryOf(*destination);
+	if (to._dead)
+		return Error::noSuchFile;
+	assert(targetGroup->cgroupLink_);
+	auto &source = *targetGroup->cgroupLink_;
+	auto &ancestor = directoryOf(commonAncestor(source, *destination));
+	auto entry = ancestor._entries.find(std::string{"cgroup.procs"});
+	assert(entry != ancestor._entries.end());
+	if (!static_cast<ProcsNode *>((*entry)->getTarget().get())->writableByLocked(openerCredentials))
+		return Error::accessDenied;
+	if (&source == destination.get())
+		return Error::success;
+
+	auto member = directoryOf(source).members_.extract(targetGroup->pid());
+	assert(member);
+	auto result = to.members_.insert(std::move(member));
+	assert(result.inserted);
+	targetGroup->cgroupLink_ = std::move(destination);
+	return Error::success;
+}
 
 // ----------------------------------------------------------------------------
 // LinkCompare implementation.
@@ -52,9 +213,15 @@ void RegularFile::serve(smarter::shared_ptr<RegularFile> file) {
 			file, &File::fileOperations, file->_cancelServe));
 }
 
-RegularFile::RegularFile(std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link)
-: FileWithDefaults{FileKind::unknown,  StructName::get("cgroupfs.file"), std::move(mount), std::move(link)},
-		_cached{false}, _offset{0} { }
+RegularFile::RegularFile(
+    std::shared_ptr<MountView> mount,
+    smarter::shared_ptr<FsLink, LinkRc> link,
+    std::optional<protocols::fs::CreationCredentials> openerCredentials
+)
+: FileWithDefaults{FileKind::unknown, StructName::get("cgroupfs.file"), std::move(mount), std::move(link)},
+  openerCredentials_{std::move(openerCredentials)},
+  _cached{false},
+  _offset{0} {}
 
 void RegularFile::handleClose() {
 	_cancelServe.cancel();
@@ -78,6 +245,7 @@ async::result<frg::expected<Error, off_t>> RegularFile::seek(off_t offset, VfsSe
 		// TODO: Unimplemented!
 		assert(whence == VfsSeek::eof);
 	}
+	_cached = false;
 	co_return _offset;
 }
 
@@ -89,6 +257,8 @@ async::result<frg::expected<Error, off_t>> RegularFile::getPosition() {
 
 async::result<std::expected<size_t, Error>>
 RegularFile::readSome(Process *, void *data, size_t max_length, async::cancellation_token) {
+	if (!(accessMode() & semanticRead))
+		co_return std::unexpected{Error::badFileDescriptor};
 	if(!max_length)
 		co_return 0;
 
@@ -96,8 +266,9 @@ RegularFile::readSome(Process *, void *data, size_t max_length, async::cancellat
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
 	if(!_cached) {
-		auto node = static_cast<RegularNode *>(associatedLink()->getTarget().get());
-		_buffer = co_await node->show();
+		auto link = associatedLink();
+		auto node = static_cast<RegularNode *>(link->getTarget().get());
+		_buffer = node->show(*link);
 		_cached = true;
 	}
 
@@ -110,12 +281,19 @@ RegularFile::readSome(Process *, void *data, size_t max_length, async::cancellat
 }
 
 async::result<frg::expected<Error, size_t>>
-RegularFile::writeAll(Process *, const void *data, size_t length) {
+RegularFile::writeAll(Process *process, const void *data, size_t length) {
+	if (!isOpenedForWriting())
+		co_return Error::badFileDescriptor;
 	if(!length)
 		co_return 0;
+	if (!process)
+		co_return Error::badProcessCredentials;
 
-	auto node = static_cast<RegularNode *>(associatedLink()->getTarget().get());
-	co_await node->store(std::string{reinterpret_cast<const char *>(data), length});
+	auto link = associatedLink();
+	auto node = static_cast<RegularNode *>(link->getTarget().get());
+	auto error = node->store(*this, *process, {static_cast<const char *>(data), length});
+	if (error != Error::success)
+		co_return error;
 	co_return length;
 }
 
@@ -204,7 +382,7 @@ smarter::shared_ptr<FsNode> Link::getTarget() {
 // RegularNode implementation.
 // ----------------------------------------------------------------------------
 
-RegularNode::RegularNode() : FsNode(&cgroupfsSuperblock, 0) {}
+RegularNode::RegularNode(mode_t mode) : FsNode(&cgroupfsSuperblock, 0), mode_{mode} {}
 
 VfsType RegularNode::getType() {
 	return VfsType::regular;
@@ -219,9 +397,12 @@ async::result<frg::expected<Error, FileStats>> RegularNode::getStats() {
 	stats.inodeNumber = 0; // FIXME
 	stats.numLinks = 1;
 	stats.fileSize = 4096; // Same as in Linux.
-	stats.mode = 0666; // TODO: Some files can be written.
-	stats.uid = owner_.uid;
-	stats.gid = owner_.gid;
+	{
+		std::shared_lock lock{treeMutex};
+		stats.mode = mode_;
+		stats.uid = owner_.uid;
+		stats.gid = owner_.gid;
+	}
 	stats.atimeSecs = now.tv_sec;
 	stats.atimeNanos = now.tv_nsec;
 	stats.mtimeSecs = now.tv_sec;
@@ -231,9 +412,31 @@ async::result<frg::expected<Error, FileStats>> RegularNode::getStats() {
 	co_return stats;
 }
 
-async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>>
-RegularNode::open(Process *, std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link,
-		SemanticFlags semantic_flags) {
+async::result<Error> RegularNode::chmodForCaller(Process &process, int mode) {
+	co_return changeMode(process, owner_, mode_, mode);
+}
+
+async::result<std::expected<void, Error>>
+RegularNode::chownForCaller(Process &process, std::optional<uid_t> uid, std::optional<gid_t> gid) {
+	co_return changeOwner(process, owner_, uid, gid);
+}
+
+bool RegularNode::writableByLocked(const protocols::fs::CreationCredentials &credentials) const {
+	if (credentials.uid == 0)
+		return true;
+	if (credentials.uid == owner_.uid)
+		return mode_ & S_IWUSR;
+	if (belongsToGroup(credentials, owner_.gid))
+		return mode_ & S_IWGRP;
+	return mode_ & S_IWOTH;
+}
+
+async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>> RegularNode::open(
+    Process *process,
+    std::shared_ptr<MountView> mount,
+    smarter::shared_ptr<FsLink, LinkRc> link,
+    SemanticFlags semantic_flags
+) {
 	if(semantic_flags & ~(semanticNonBlock | semanticRead | semanticWrite)){
 		std::cout << "\e[31mposix: cgroupfs RegularNode open() received illegal arguments:"
 			<< std::bitset<32>(semantic_flags)
@@ -242,7 +445,26 @@ RegularNode::open(Process *, std::shared_ptr<MountView> mount, smarter::shared_p
 		co_return Error::illegalArguments;
 	}
 
-	auto file = smarter::make_shared<RegularFile>(std::move(mount), std::move(link));
+	std::optional<protocols::fs::CreationCredentials> openerCredentials;
+	if (semantic_flags & semanticWrite) {
+		if (!acceptsWrites())
+			co_return Error::accessDenied;
+		if (!process)
+			co_return Error::badProcessCredentials;
+		auto credentials = process->threadGroup()->creationCredentials();
+		auto directory = link->getParent();
+		std::shared_lock lock{treeMutex};
+		if (directoryOf(*directory)._dead)
+			co_return Error::noSuchFile;
+		if (!writableByLocked(credentials))
+			co_return Error::accessDenied;
+		if (usesOpenerCredentials())
+			openerCredentials = std::move(credentials);
+	}
+
+	auto file = smarter::make_shared<RegularFile>(
+	    std::move(mount), std::move(link), std::move(openerCredentials)
+	);
 	file->setupWeakFile(file);
 	RegularFile::serve(file);
 	co_return File::constructHandle(std::move(file));
@@ -327,9 +549,12 @@ async::result<frg::expected<Error, FileStats>> DirectoryNode::getStats() {
 	stats.inodeNumber = 0; // FIXME
 	stats.numLinks = 1;
 	stats.fileSize = 0; // Same as in Linux.
-	stats.mode = mode_;
-	stats.uid = owner_.uid;
-	stats.gid = owner_.gid;
+	{
+		std::shared_lock lock{treeMutex};
+		stats.mode = mode_;
+		stats.uid = owner_.uid;
+		stats.gid = owner_.gid;
+	}
 	// TODO: Verify the times are correct and fix them
 	stats.atimeSecs = now.tv_sec;
 	stats.atimeNanos = now.tv_nsec;
@@ -338,6 +563,16 @@ async::result<frg::expected<Error, FileStats>> DirectoryNode::getStats() {
 	stats.ctimeSecs = now.tv_sec;
 	stats.ctimeNanos = now.tv_nsec;
 	co_return stats;
+}
+
+async::result<Error> DirectoryNode::chmodForCaller(Process &process, int mode) {
+	co_return changeMode(process, owner_, mode_, mode);
+}
+
+async::result<std::expected<void, Error>> DirectoryNode::chownForCaller(
+    Process &process, std::optional<uid_t> uid, std::optional<gid_t> gid
+) {
+	co_return changeOwner(process, owner_, uid, gid);
 }
 
 async::result<frg::expected<Error, smarter::shared_ptr<File, FileHandle>>>
@@ -369,16 +604,26 @@ async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> Directo
 	co_return link;
 }
 
+async::result<std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error>>
+DirectoryNode::getLinkOrCreate(
+    FsLink *parent, Process *, std::string name, mode_t, bool exclusive, mode_t
+) {
+	auto existing = co_await getLink(parent, std::move(name));
+	if (!existing)
+		co_return std::unexpected{Error::accessDenied};
+	if (exclusive)
+		co_return std::unexpected{Error::alreadyExists};
+	co_return std::move(existing.value());
+}
+
 async::result<frg::expected<Error>> DirectoryNode::unlink(std::string name) {
-	decltype(_entries)::node_type entry;
-	{
-		std::unique_lock lock{treeMutex};
-		auto it = _entries.find(name);
-		if (it == _entries.end())
-			co_return Error::noSuchFile;
-		entry = _entries.extract(it);
-	}
-	co_return frg::expected<Error>{};
+	std::shared_lock lock{treeMutex};
+	auto it = _entries.find(name);
+	if (it == _entries.end())
+		co_return Error::noSuchFile;
+	if ((*it)->getTarget()->getType() == VfsType::directory)
+		co_return Error::isDirectory;
+	co_return Error::insufficientPermissions;
 }
 
 async::result<frg::expected<Error>> DirectoryNode::rmdir(std::string name) {
@@ -394,11 +639,12 @@ async::result<frg::expected<Error>> DirectoryNode::rmdir(std::string name) {
 		if(target->getType() != VfsType::directory)
 			co_return Error::notDirectory;
 
-		// Membership is not tracked, so only child cgroups keep a cgroup from being removed.
 		auto cgroup_dir = static_cast<DirectoryNode *>(target.get());
+		if (!cgroup_dir->members_.empty())
+			co_return Error::busy;
 		for(auto &child : cgroup_dir->_entries) {
 			if(child->getTarget()->getType() == VfsType::directory)
-				co_return Error::directoryNotEmpty;
+				co_return Error::busy;
 		}
 
 		files = std::move(cgroup_dir->_entries);
@@ -436,34 +682,60 @@ std::expected<smarter::shared_ptr<Link, LinkRc>, Error> DirectoryNode::createCgr
 void DirectoryNode::createCgroupFiles(FsLink *parent) {
 	this->directMkregular(parent, "cgroup.procs", makeFsShared<ProcsNode>());
 	this->directMkregular(parent, "cgroup.controllers", makeFsShared<ControllersNode>());
+	this->directMkregular(parent, "cgroup.subtree_control", makeFsShared<SubtreeControlNode>());
 }
 
-async::result<std::string> ProcsNode::show() {
-	// Everything that has a value of N/A is not implemented yet.
-	// See man 5 proc for more details.
-	// Based on the man page from Linux man-pages 6.01, updated on 2022-10-09.
-	std::stringstream stream;
-	stream << "";
-	co_return stream.str();
+std::string ProcsNode::show(FsLink &link) {
+	auto parent = link.getParent();
+	std::vector<pid_t> members;
+	{
+		std::shared_lock lock{treeMutex};
+		const auto &live = directoryOf(*parent).members_;
+		members.assign(live.begin(), live.end());
+	}
+	std::string output;
+	for (auto pid : members) {
+		output += std::to_string(pid);
+		output += '\n';
+	}
+	return output;
 }
 
-async::result<void> ProcsNode::store(std::string) {
-	// TODO: proper error reporting.
-	co_return;
+Error ProcsNode::store(RegularFile &file, Process &writer, std::string_view buffer) {
+	constexpr std::string_view whitespace = " \t\n\r\f\v";
+	auto first = buffer.find_first_not_of(whitespace);
+	if (first == std::string_view::npos)
+		return Error::illegalArguments;
+	buffer = buffer.substr(first, buffer.find_last_not_of(whitespace) - first + 1);
+	if (buffer.front() < '0' || buffer.front() > '9')
+		return Error::illegalArguments;
+
+	pid_t pid;
+	auto begin = buffer.data();
+	auto end = begin + buffer.size();
+	auto result = std::from_chars(begin, end, pid);
+	if (result.ec != std::errc{} || result.ptr != end)
+		return Error::illegalArguments;
+	assert(file.openerCredentials_);
+	return Membership::move(*file.associatedLink(), writer, pid, *file.openerCredentials_);
 }
 
-async::result<std::string> ControllersNode::show() {
-	// Everything that has a value of N/A is not implemented yet.
-	// See man 5 proc for more details.
-	// Based on the man page from Linux man-pages 6.01, updated on 2022-10-09.
-	std::stringstream stream;
-	stream << "";
-	co_return stream.str();
+std::string ControllersNode::show(FsLink &) { return {}; }
+
+Error ControllersNode::store(RegularFile &, Process &, std::string_view) {
+	return Error::accessDenied;
 }
 
-async::result<void> ControllersNode::store(std::string) {
-	// TODO: proper error reporting.
-	co_return;
+std::string SubtreeControlNode::show(FsLink &) { return {}; }
+
+Error SubtreeControlNode::store(RegularFile &file, Process &, std::string_view buffer) {
+	auto parent = file.associatedLink()->getParent();
+	std::shared_lock lock{treeMutex};
+	if (directoryOf(*parent)._dead)
+		return Error::noSuchFile;
+	if (buffer.find_first_not_of(" \t\n\r\f\v") != std::string_view::npos)
+		return Error::illegalArguments;
+	return Error::success;
 }
 
 LinkNode::LinkNode()

@@ -8,13 +8,14 @@
 #include <sstream>
 #include <iomanip>
 
+#include "cgroupfs.hpp"
+#include "common.hpp"
+#include "process.hpp"
+#include "procfs.hpp"
+#include "protocols/fs/common.hpp"
+#include <core/clock.hpp>
 #include <frg/mutex.hpp>
 #include <helix/dispatcher-pool.hpp>
-#include <core/clock.hpp>
-#include "common.hpp"
-#include "procfs.hpp"
-#include "process.hpp"
-#include "protocols/fs/common.hpp"
 
 #include <bitset>
 #include <sys/epoll.h>
@@ -445,7 +446,9 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createProcDirectory(FsLink *par
 	proc_dir->directMkregular(link.get(), "stat", makeFsShared<StatNode>(process));
 	proc_dir->directMkregular(link.get(), "statm", makeFsShared<StatmNode>(process));
 	proc_dir->directMkregular(link.get(), "status", makeFsShared<ProcessStatusNode>(process->threadGroup()->weak_from_this()));
-	proc_dir->directMkregular(link.get(), "cgroup", makeFsShared<CgroupNode>(process));
+	proc_dir->directMkregular(
+	    link.get(), "cgroup", makeFsShared<CgroupNode>(process->threadGroup()->weak_from_this())
+	);
 	proc_dir->directMkregular(link.get(), "mounts", makeFsShared<MountsNode>(process));
 	proc_dir->directMkregular(link.get(), "mountinfo", makeFsShared<MountInfoNode>(process));
 
@@ -1234,17 +1237,13 @@ async::result<frg::expected<Error, FileStats>> MountsLink::getStats() {
 	co_return stats;
 }
 
-CgroupNode::CgroupNode(Process *process)
-	: _process(process->weak_from_this())
-	{ }
+CgroupNode::CgroupNode(std::weak_ptr<ThreadGroup> group) : _group(std::move(group)) {}
 
-// MASSIVE STUBS
 async::result<std::expected<std::string, Error>> CgroupNode::show(Process *) {
-	// See man 7 cgroups for more details, I'm emulating cgroups2 here.
-	// Based on the man page from Linux man-pages 6.01, updated on 2022-10-09.
-	std::stringstream stream;
-	stream << "0::/init.scope\n";
-	co_return stream.str();
+	auto group = _group.lock();
+	if (!group)
+		co_return std::unexpected{Error::noSuchProcess};
+	co_return "0::" + cgroupfs::Membership::procPath(*group) + '\n';
 }
 
 async::result<void> CgroupNode::store(std::string) {
@@ -1254,11 +1253,11 @@ async::result<void> CgroupNode::store(std::string) {
 }
 
 async::result<frg::expected<Error, FileStats>> CgroupNode::getStats() {
-	auto p = _process.lock();
-	if (!p)
+	auto group = _group.lock();
+	if (!group)
 		co_return Error::noSuchProcess;
 
-	co_return co_await getStatsInternal(p->threadGroup());
+	co_return co_await getStatsInternal(group.get());
 }
 
 void FdDirectoryFile::serve(smarter::shared_ptr<FdDirectoryFile> file) {

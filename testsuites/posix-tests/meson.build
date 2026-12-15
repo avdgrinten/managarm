@@ -43,4 +43,8 @@ if host_machine.system() == 'managarm'
 	deps += [hel_dep, posix_extra_dep]
 endif
 
+if host_machine.system() in ['linux', 'managarm']
+	src += 'src/cgroup.cpp'
+endif
+
 executable('posix-tests', src, dependencies: deps, install : true)

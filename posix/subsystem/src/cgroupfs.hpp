@@ -2,7 +2,9 @@
 
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
 
 #include <async/cancellation.hpp>
 #include <async/mutex.hpp>
@@ -11,6 +13,7 @@
 #include "vfs.hpp"
 
 struct Process;
+struct ThreadGroup;
 struct FileDescriptor;
 
 namespace cgroupfs {
@@ -18,6 +21,26 @@ namespace cgroupfs {
 struct LinkCompare;
 struct Link;
 struct DirectoryNode;
+struct ProcsNode;
+
+struct Membership {
+	// Lifecycle operations require exclusive processGraphMutex.
+	static void enterRoot(ThreadGroup &group, smarter::shared_ptr<FsLink, LinkRc> root);
+	static void inherit(ThreadGroup &group, const ThreadGroup &parent);
+	static void leave(ThreadGroup &group);
+
+	static std::string procPath(const ThreadGroup &group);
+
+private:
+	friend struct ProcsNode;
+	static void enrollLocked(ThreadGroup &group, smarter::shared_ptr<FsLink, LinkRc> link);
+	static Error move(
+	    FsLink &procsLink,
+	    Process &writer,
+	    pid_t pid,
+	    const protocols::fs::CreationCredentials &openerCredentials
+	);
+};
 
 // ----------------------------------------------------------------------------
 // FS data structures.
@@ -33,10 +56,16 @@ struct LinkCompare {
 };
 
 struct RegularFile final : FileWithDefaults {
+	friend struct ProcsNode;
+
 public:
 	static void serve(smarter::shared_ptr<RegularFile> file);
 
-	explicit RegularFile(std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link);
+	explicit RegularFile(
+	    std::shared_ptr<MountView> mount,
+	    smarter::shared_ptr<FsLink, LinkRc> link,
+	    std::optional<protocols::fs::CreationCredentials> openerCredentials
+	);
 
 	void handleClose() override;
 
@@ -52,10 +81,10 @@ public:
 	helix::BorrowedDescriptor getPassthroughLane() override;
 
 private:
+	const std::optional<protocols::fs::CreationCredentials> openerCredentials_;
 	helix::UniqueLane _passthrough;
 	async::cancellation_event _cancelServe;
 
-	// Held across show().
 	async::mutex _mutex;
 	// Protected by _mutex.
 	bool _cached;
@@ -110,8 +139,9 @@ private:
 
 struct RegularNode : FsNode {
 	friend struct RegularFile;
+	friend struct Membership;
 
-	RegularNode();
+	explicit RegularNode(mode_t mode);
 	void initializeOwner(CreationOwnership owner) { owner_ = owner; }
 	virtual ~RegularNode() = default;
 
@@ -121,14 +151,18 @@ struct RegularNode : FsNode {
 	open(Process *, std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link,
 			SemanticFlags semantic_flags) override;
 
-	async::result<Error> chmod(int) override {
-		co_return Error::success;
-	}
+	async::result<Error> chmodForCaller(Process &process, int mode) override;
+	async::result<std::expected<void, Error>>
+	chownForCaller(Process &process, std::optional<uid_t> uid, std::optional<gid_t> gid) override;
 
 protected:
 	CreationOwnership owner_{0, 0, false};
-	virtual async::result<std::string> show() = 0;
-	virtual async::result<void> store(std::string buffer) = 0;
+	mode_t mode_;
+	bool writableByLocked(const protocols::fs::CreationCredentials &credentials) const;
+	virtual bool acceptsWrites() const { return false; }
+	virtual bool usesOpenerCredentials() const { return false; }
+	virtual std::string show(FsLink &link) = 0;
+	virtual Error store(RegularFile &file, Process &writer, std::string_view buffer) = 0;
 };
 
 struct SuperBlock final : FsSuperblock {
@@ -157,6 +191,10 @@ private:
 
 struct DirectoryNode final : FsNode {
 	friend struct DirectoryFile;
+	friend struct Membership;
+	friend struct ProcsNode;
+	friend struct RegularNode;
+	friend struct SubtreeControlNode;
 
 	static smarter::shared_ptr<Link, LinkRc> createRootDirectory();
 
@@ -179,12 +217,14 @@ struct DirectoryNode final : FsNode {
 	open(Process *, std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link,
 			SemanticFlags semantic_flags) override;
 	async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>> getLink(FsLink *parent, std::string name) override;
+	async::result<std::expected<smarter::shared_ptr<FsLink, LinkRc>, Error>>
+	getLinkOrCreate(FsLink *, Process *, std::string name, mode_t, bool exclusive, mode_t) override;
 	async::result<frg::expected<Error>> unlink(std::string name) override;
 	async::result<frg::expected<Error>> rmdir(std::string name) override;
 
-	async::result<Error> chmod(int) override {
-		co_return Error::success;
-	}
+	async::result<Error> chmodForCaller(Process &process, int mode) override;
+	async::result<std::expected<void, Error>>
+	chownForCaller(Process &process, std::optional<uid_t> uid, std::optional<gid_t> gid) override;
 
 	std::expected<smarter::shared_ptr<Link, LinkRc>, Error> createCgroupDirectory(FsLink *parent, std::string name, CreationOwnership owner, mode_t mode);
 	void createCgroupFiles(FsLink *parent);
@@ -194,26 +234,36 @@ private:
 	mode_t mode_;
 	// Protected by treeMutex in cgroupfs.cpp.
 	std::set<smarter::shared_ptr<Link, LinkRc>, LinkCompare> _entries;
+	// Protected by treeMutex. Contains only live thread group IDs.
+	std::set<pid_t> members_;
 	// Set by rmdir(). Protected by treeMutex in cgroupfs.cpp.
 	bool _dead = false;
 };
 
 struct ProcsNode final : RegularNode {
-	ProcsNode() {}
+	ProcsNode() : RegularNode{0644} {}
 
-	async::result<std::string> show() override;
-	async::result<void> store(std::string) override;
-private:
-	// Process *_process;
+	bool acceptsWrites() const override { return true; }
+
+	bool usesOpenerCredentials() const override { return true; }
+	std::string show(FsLink &link) override;
+	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;
 };
 
 struct ControllersNode final : RegularNode {
-	ControllersNode() {}
+	ControllersNode() : RegularNode{0444} {}
 
-	async::result<std::string> show() override;
-	async::result<void> store(std::string) override;
-private:
-	// Process *_process;
+	std::string show(FsLink &link) override;
+	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;
+};
+
+struct SubtreeControlNode final : RegularNode {
+	SubtreeControlNode() : RegularNode{0644} {}
+
+	bool acceptsWrites() const override { return true; }
+
+	std::string show(FsLink &link) override;
+	Error store(RegularFile &file, Process &writer, std::string_view buffer) override;
 };
 
 struct LinkNode : FsNode {

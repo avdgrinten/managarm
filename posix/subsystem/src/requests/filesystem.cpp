@@ -1214,7 +1214,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		co_return {};
 	}
 
-	auto result = co_await target_link->getTarget()->chmod(req.mode());
+	auto result = co_await target_link->getTarget()->chmodForCaller(*self, req.mode());
 	co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(
 			conversation, result | toPosixProtoError);
 	co_return {};
@@ -1293,7 +1293,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 	if(req.gid() != -1)
 		gid = req.gid();
 
-	auto result = co_await targetLink->getTarget()->chown(uid, gid);
+	auto result = co_await targetLink->getTarget()->chownForCaller(*self, uid, gid);
 	if(!result) {
 		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, result.error() | toPosixProtoError);
 		co_return {};

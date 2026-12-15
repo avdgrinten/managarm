@@ -13,13 +13,14 @@
 #include <frg/mutex.hpp>
 #include <frg/std_compat.hpp>
 
+#include "cgroupfs.hpp"
 #include "common.hpp"
-#include <core/clock.hpp>
 #include "exec.hpp"
 #include "gdbserver.hpp"
 #include "process.hpp"
 #include "requests.hpp"
 #include "swap.hpp"
+#include <core/clock.hpp>
 
 #include <core/process-data.hpp>
 #include <protocols/posix/data.hpp>
@@ -1754,9 +1755,11 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	auto hierarchy = extendHierarchyForProcess(hull->getPid(), path);
 
 	auto process = std::make_shared<Process>(threadGroup.get(), std::move(hull));
+	auto cgroupRoot = getCgroupfs();
 	{
 		std::unique_lock lock{processGraphMutex};
 		process->threadGroup()->associateProcessLocked(process);
+		cgroupfs::Membership::enterRoot(*threadGroup, std::move(cgroupRoot));
 	}
 	size_t pos = path.rfind('/');
 	assert(pos != std::string::npos);
@@ -1845,6 +1848,7 @@ bool Process::publishChild_(Process *original, std::shared_ptr<Process> process,
 		newGroup->parent_ = parent;
 		parent->_children.push_back(newGroup);
 		originalGroup->pgPointer_->reassociateProcessLocked(newGroup.get());
+		cgroupfs::Membership::inherit(*newGroup, *originalGroup);
 		newGroup->getHull()->initializeThreadGroup(newGroup.get());
 #ifdef POSIX_HAS_KCOV
 		if(originalGroup->usesKcov())
@@ -2240,6 +2244,8 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 		});
 		isLeader = tgPointer_->leader_.get() == this;
 		isLast = tgPointer_->threads_.empty();
+		if (isLast)
+			cgroupfs::Membership::leave(*tgPointer_);
 	}
 	// The leader's /proc/[pid]/task/[tid] stays until the group is reaped, like a zombie.
 	if (!isLeader)
