@@ -5,9 +5,9 @@
 
 #include "core/drm/fence.hpp"
 
-uint64_t drm_core::allocateFenceContext() {
+uint64_t drm_core::allocateFenceContext(uint64_t num) {
 	static std::atomic<uint64_t> nextContext{1};
-	return nextContext.fetch_add(1, std::memory_order_relaxed);
+	return nextContext.fetch_add(num, std::memory_order_relaxed);
 }
 
 void drm_core::Fence::signal() {

@@ -74,6 +74,8 @@ drm_core::MappingSpace::MappingSpace(size_t size) {
 async::result<void> drm_core::BufferObject::installInto(std::shared_ptr<MappingSpace> space,
 		uint64_t offset) {
 	auto [memory, memoryOffset] = getMemory();
+	if(memory.getHandle() == kHelNullHandle)
+		co_return;
 	auto result = co_await helix_ng::installMemoryIndirection(space->memory(), offset,
 			memory, memoryOffset, mappingSize());
 	HEL_CHECK(result.error());
