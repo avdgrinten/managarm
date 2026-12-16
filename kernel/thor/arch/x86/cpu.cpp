@@ -326,6 +326,7 @@ void UserContext::migrate(CpuData *cpu_data) {
 	assert(!intsAreEnabled());
 	tss.ist2 = (Word)cpu_data->dfStack.basePtr();
 	tss.ist3 = (Word)cpu_data->nmiStack.basePtr();
+	tss.ist4 = (Word)cpu_data->mcStack.basePtr();
 }
 
 // --------------------------------------------------------
@@ -410,6 +411,20 @@ static initgraph::Task enumerateCpuFeaturesTask{&globalInitEngine, "x86.enumerat
 		if(common::x86::cpuid(common::x86::kCpuIndexStructuredExtendedFeaturesEnum,1)[0] & common::x86::kCpuFred) {
 			debugLogger() << "thor: CPUs support FRED" << frg::endlog;
 			globalCpuFeatures.haveFred = true;
+		}
+
+		auto featuresEdx = common::x86::cpuid(common::x86::kCpuIndexFeatures)[3];
+		if(featuresEdx & common::x86::kCpuFlagMce) {
+			debugLogger() << "thor: CPUs support MCE" << frg::endlog;
+			globalCpuFeatures.haveMce = true;
+		}else{
+			debugLogger() << "thor: CPUs do not support MCE!" << frg::endlog;
+		}
+		if(featuresEdx & common::x86::kCpuFlagMca) {
+			debugLogger() << "thor: CPUs support MCA" << frg::endlog;
+			globalCpuFeatures.haveMca = true;
+		}else{
+			debugLogger() << "thor: CPUs do not support MCA!" << frg::endlog;
 		}
 
 		// Enable the XSAVE instruction set and child features
@@ -639,6 +654,19 @@ static initgraph::Task initBootProcessorTask{&globalInitEngine, "x86.init-boot-p
 	}
 };
 
+namespace {
+	// We embed some data at the top of the NMI and #MC stacks.
+	// Their handlers need this data to enter a consistent kernel state.
+	void embedExpectedGs(UniqueKernelStack &stack, CpuData *cpuData) {
+		struct Embedded {
+			AssemblyCpuData *expectedGs;
+			uint64_t padding;
+		} embedded{cpuData, 0};
+
+		stack.embed<Embedded>(embedded);
+	}
+}
+
 void initializeThisProcessor() {
 	auto cpuData = getCpuData();
 
@@ -647,25 +675,21 @@ void initializeThisProcessor() {
 	// Allocate per-CPU areas.
 	cpuData->dfStack = UniqueKernelStack::makeInfallible();
 	cpuData->nmiStack = UniqueKernelStack::makeInfallible();
+	cpuData->mcStack = UniqueKernelStack::makeInfallible();
 	cpuData->detachedStack = UniqueKernelStack::makeInfallible();
 	cpuData->idleStack = UniqueKernelStack::makeInfallible();
 
-	// if fred is supported / will be enabled do not embed data into the NMI stack
+	// if fred is supported / will be enabled do not embed data into the NMI and #MC stacks
 	if(!globalCpuFeatures.haveFred) {
-		// We embed some data at the top of the NMI stack.
-		// The NMI handler needs this data to enter a consistent kernel state.
-		struct Embedded {
-			AssemblyCpuData *expectedGs;
-			uint64_t padding;
-		} embedded{cpuData, 0};
-
-		cpuData->nmiStack.embed<Embedded>(embedded);
+		embedExpectedGs(cpuData->nmiStack, cpuData);
+		embedExpectedGs(cpuData->mcStack, cpuData);
 	}
 
 	// Setup our IST after the did the embedding.
 	auto *tss = &cpuDescriptorTables.get().tss;
 	tss->ist2 = (uintptr_t)cpuData->dfStack.basePtr();
 	tss->ist3 = (uintptr_t)cpuData->nmiStack.basePtr();
+	tss->ist4 = (uintptr_t)cpuData->mcStack.basePtr();
 
 	common::x86::Gdtr gdtr;
 	gdtr.limit = kGdtLimit;
@@ -732,6 +756,15 @@ void initializeThisProcessor() {
 		uint64_t cr4;
 		asm volatile ("mov %%cr4, %0" : "=r" (cr4));
 		cr4 |= uint32_t(1) << 7;
+		asm volatile ("mov %0, %%cr4" : : "r" (cr4));
+	}
+
+	// Enable machine-check exceptions; while CR4.MCE is clear, a machine check shuts the CPU down.
+	// The machine-check banks keep the configuration of the firmware.
+	if(getGlobalCpuFeatures()->haveMce) {
+		uint64_t cr4;
+		asm volatile ("mov %%cr4, %0" : "=r" (cr4));
+		cr4 |= uint32_t(1) << 6;
 		asm volatile ("mov %0, %%cr4" : : "r" (cr4));
 	}
 

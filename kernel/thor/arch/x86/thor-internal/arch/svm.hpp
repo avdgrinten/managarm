@@ -213,10 +213,12 @@ namespace thor::svm {
 	static_assert(offsetof(GprState, dr3) == THOR_SVM_GPR_STATE_DR3);
 
 	enum {
+		kSvmExitCr4Read = 0x04,
 		kSvmExitCr4Write = 0x14,
 		// Exception intercepts are 0x40 plus the vector.
 		kSvmExitExceptionDb = 0x41,
 		kSvmExitExceptionAc = 0x51,
+		kSvmExitExceptionMc = 0x52,
 		kSvmExitIntr = 0x60,
 		kSvmExitNmi = 0x61,
 		kSvmExitSmi = 0x62,
@@ -292,12 +294,18 @@ namespace thor::svm {
 		smarter::shared_ptr<NptSpace, BindableHandle> space;
 
 		uint64_t guestXcr0_{x86_virt::XCR0_X87};
+		// CR4 as the guest sees it; vmcb->cr4 also has the bits that guestCr4() forces.
+		uint64_t guestCr4_{0};
 
 	private:
+		// Returns the location of the GPR with the given encoding in instructions.
+		volatile uint64_t *gprSlot(unsigned index);
 		// Returns the GPR with the given encoding in instructions.
 		uint64_t readGpr(unsigned index);
 		// Returns the value that an intercepted MOV to CRx writes.
 		uint64_t readCrOperand();
+		// Completes an intercepted MOV from CRx.
+		void writeCrOperand(uint64_t value);
 		bool in64BitMode();
 		// They return false if the write raises an exception (which they queue).
 		bool writeCr0(uint64_t value);

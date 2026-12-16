@@ -1,6 +1,7 @@
 #include <optional>
 
 #include <thor-internal/arch/svm.hpp>
+#include <thor-internal/arch/ints.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/arch-generic/cpu.hpp>
 #include <thor-internal/physical.hpp>
@@ -19,10 +20,6 @@ namespace {
 
 constexpr uint64_t EFER_SVME = 1 << 12;
 
-constexpr uint8_t DB_VECTOR = 1;
-constexpr uint8_t AC_VECTOR = 17;
-constexpr uint8_t MC_VECTOR = 18;
-
 // The L bit in the attributes of the VMCB's CS.
 constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
 
@@ -31,6 +28,14 @@ constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
 // ET is hardwired to one on real CPUs.
 uint64_t guestCr0(uint64_t cr0) {
 	return (cr0 | CR0_ET) & ~(CR0_CD | CR0_NW);
+}
+
+// The CR4 that the CPU runs the guest with. While CR4.MCE is clear, machine checks in the guest
+// shut the CPU down instead of exiting.
+uint64_t guestCr4(uint64_t cr4) {
+	if(thor::getGlobalCpuFeatures()->haveMce)
+		cr4 |= CR4_MCE;
+	return cr4;
 }
 
 // CR4 bits that the guest can set; writes that set other bits raise #GP. Determined by init().
@@ -89,7 +94,7 @@ namespace thor::svm {
 
 		// The guest can make a CPU deliver #DB/#AC in an endless loop that blocks host interrupts,
 		// intercepting them breaks that loop (CVE-2015-8104, CVE-2015-5307).
-		// TODO: Handle machine checks in the host.
+		// Machine checks belong to the host.
 		vmcb->iceptExceptions = (1 << DB_VECTOR) | (1 << AC_VECTOR) | (1 << MC_VECTOR);
 
 		vmcb->iceptVmrun = 1;
@@ -122,6 +127,8 @@ namespace thor::svm {
 		vmcb->iceptEferWrite = 1;
 		// SVM cannot let the guest own individual CR4 bits; hence, all writes exit.
 		vmcb->iceptCrWrites = 1 << 4;
+		// Reads exit to hide the bits that guestCr4() forces.
+		vmcb->iceptCrReads = 1 << 4;
 		// Writes to CR0 only exit if they change bits other than TS and MP.
 		vmcb->iceptCr0Writes = 1;
 		vmcb->vIntMasking = 1;
@@ -159,6 +166,7 @@ namespace thor::svm {
 		// VMRUN requires the guest's EFER.SVME to be set, see storeRegs() and loadRegs().
 		vmcb->efer = EFER_SVME;
 		vmcb->cr0 = guestCr0((1 << 4) | (1 << 29) | (1 << 30)); // cr0 state at CPU reset
+		vmcb->cr4 = guestCr4(0);
 		vmcb->dr6 = 0xFFFF0FF0; // State at reset
 		vmcb->dr7 = 0x400; // State at reset
 
@@ -318,6 +326,10 @@ namespace thor::svm {
 				}
 
 				asm volatile("stgi" : : : "memory");
+				// Unlike NMIs, intercepted machine checks are not delivered to the host after STGI.
+				// Handle them on this CPU, before IRQs are enabled.
+				if(vmcb->exitcode == kSvmExitExceptionMc)
+					handleMachineCheck();
 				space->leaveGuest();
 			}
 
@@ -407,6 +419,12 @@ namespace thor::svm {
 					vmcb->rip = vmcb->nextRip;
 					vmcb->irqShadow = 0;
 				}
+				break;
+
+			case kSvmExitCr4Read:
+				writeCrOperand(guestCr4_);
+				vmcb->rip = vmcb->nextRip;
+				vmcb->irqShadow = 0;
 				break;
 
 			case kSvmExitCr4Write:
@@ -549,7 +567,8 @@ namespace thor::svm {
 		vmcb->cr2 = regs->cr2;
 		vmcb->cr3 = regs->cr3;
 		// The bits that we do not virtualize are dropped.
-		vmcb->cr4 = regs->cr4 & cr4Supported;
+		guestCr4_ = regs->cr4 & cr4Supported;
+		vmcb->cr4 = guestCr4(guestCr4_);
 
 		// VMRUN fails if EFER.SVME is clear.
 		vmcb->efer = regs->efer | EFER_SVME;
@@ -613,7 +632,7 @@ namespace thor::svm {
 		regs->cr0 = vmcb->cr0;
 		regs->cr2 = vmcb->cr2;
 		regs->cr3 = vmcb->cr3;
-		regs->cr4 = vmcb->cr4;
+		regs->cr4 = guestCr4_;
 
 		// Hide EFER.SVME from the guest since it was not set by it.
 		regs->efer = vmcb->efer & ~EFER_SVME;
@@ -676,18 +695,18 @@ namespace thor::svm {
 		return true;
 	}
 
-	uint64_t Vcpu::readGpr(unsigned index) {
-		const uint64_t *slots[16] = {
-			nullptr /* RAX is part of the VMCB. */, &gprState.rcx, &gprState.rdx, &gprState.rbx,
-			nullptr /* RSP is part of the VMCB. */, &gprState.rbp, &gprState.rsi, &gprState.rdi,
+	volatile uint64_t *Vcpu::gprSlot(unsigned index) {
+		volatile uint64_t *slots[16] = {
+			&vmcb->rax /* RAX is part of the VMCB. */, &gprState.rcx, &gprState.rdx, &gprState.rbx,
+			&vmcb->rsp /* RSP is part of the VMCB. */, &gprState.rbp, &gprState.rsi, &gprState.rdi,
 			&gprState.r8, &gprState.r9, &gprState.r10, &gprState.r11,
 			&gprState.r12, &gprState.r13, &gprState.r14, &gprState.r15,
 		};
-		if(index == 0)
-			return vmcb->rax;
-		if(index == 4)
-			return vmcb->rsp;
-		return *slots[index];
+		return slots[index];
+	}
+
+	uint64_t Vcpu::readGpr(unsigned index) {
+		return *gprSlot(index);
 	}
 
 	uint64_t Vcpu::readCrOperand() {
@@ -697,6 +716,11 @@ namespace thor::svm {
 		if(!in64BitMode())
 			value &= 0xFFFF'FFFF;
 		return value;
+	}
+
+	void Vcpu::writeCrOperand(uint64_t value) {
+		// With decode assists, EXITINFO1 holds the number of the GPR.
+		*gprSlot(vmcb->exitinfo1 & 0xF) = value;
 	}
 
 	bool Vcpu::in64BitMode() {
@@ -737,7 +761,7 @@ namespace thor::svm {
 	}
 
 	bool Vcpu::writeCr4(uint64_t value) {
-		uint64_t old = vmcb->cr4;
+		uint64_t old = guestCr4_;
 		bool longMode = vmcb->efer & EFER_LMA;
 		// PCIDs can only be enabled in long mode while CR3[11:0] is zero.
 		bool invalidPcide = (value & CR4_PCIDE) && !(old & CR4_PCIDE)
@@ -749,7 +773,8 @@ namespace thor::svm {
 			return false;
 		}
 		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
-		vmcb->cr4 = value;
+		guestCr4_ = value;
+		vmcb->cr4 = guestCr4(value);
 		return true;
 	}
 

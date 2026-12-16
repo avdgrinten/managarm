@@ -16,6 +16,8 @@ enum {
 
 enum {
 	// Normal features, EDX register
+	kCpuFlagMce = (1 << 7),
+	kCpuFlagMca = (1 << 14),
 	kCpuFlagPat = (1 << 16),
 
 	// Structured extended features enumeration, EBX register

@@ -439,6 +439,9 @@ struct CpuFeatures {
 	static constexpr uint32_t profileAmdSupported = 2;
 
 	bool haveFred;
+	// Machine-check exception and machine-check architecture (i.e., the MCG/MCi MSRs).
+	bool haveMce;
+	bool haveMca;
 	bool haveXsave;
 	bool haveAvx;
 	bool haveZmm;

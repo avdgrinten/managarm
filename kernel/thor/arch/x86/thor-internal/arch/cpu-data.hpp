@@ -32,6 +32,7 @@ struct PlatformCpuData : public AssemblyCpuData {
 
 	UniqueKernelStack dfStack;
 	UniqueKernelStack nmiStack;
+	UniqueKernelStack mcStack;
 
 	bool havePcids = false;
 	bool haveSmap = false;

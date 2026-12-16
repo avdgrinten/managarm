@@ -41,7 +41,6 @@ extern "C" void faultStubPage();
 extern "C" void faultStub15();
 extern "C" void faultStubFpuException();
 extern "C" void faultStubAlignment();
-extern "C" void faultStubMachineCheck();
 extern "C" void faultStubSimdException();
 
 extern "C" char thorRtIrqStubs[];
@@ -56,6 +55,7 @@ extern "C" void thorRtPreemption();
 extern "C" void thorRtSpurious();
 
 extern "C" void nmiStub();
+extern "C" void machineCheckStub();
 
 namespace thor {
 
@@ -136,9 +136,11 @@ void setupFred() {
 	// set FRED entry point
 	common::x86::wrmsr(common::x86::kMsrFredConfig, (uint64_t)thorFredRing3Entry);
 
-	// set stack levels for #DF & #NMI
+	// set stack levels for #DF, #NMI and #MC
+	// Unlike IST stacks, FRED never resets RSP for nested events, so #MC can share the NMI stack.
 	#define FRED_STKLVL(n, lvl)  ((uint64_t)(lvl) << ((n) * 2))
-	common::x86::wrmsr(common::x86::kMsrFredStkLvl, FRED_STKLVL(8, 2) | FRED_STKLVL(2, 3));
+	common::x86::wrmsr(common::x86::kMsrFredStkLvl,
+			FRED_STKLVL(8, 2) | FRED_STKLVL(2, 3) | FRED_STKLVL(18, 3));
 	#undef FRED_STKLVL
 
 	// enable CR4.FRED (bit 32)
@@ -172,7 +174,6 @@ void setupIdt(uint32_t *table) {
 	makeIdt64IntSystemGate(table, 15, fault_selector, (void *)&faultStub15, 0);
 	makeIdt64IntSystemGate(table, 16, fault_selector, (void *)&faultStubFpuException, 0);
 	makeIdt64IntSystemGate(table, 17, fault_selector, (void *)&faultStubAlignment, 0);
-	makeIdt64IntSystemGate(table, 18, fault_selector, (void *)&faultStubMachineCheck, 0);
 	makeIdt64IntSystemGate(table, 19, fault_selector, (void *)&faultStubSimdException, 0);
 
 	int irq_selector = kSelKernelCode;
@@ -192,6 +193,9 @@ void setupIdt(uint32_t *table) {
 
 	int nmi_selector = kSelKernelCode;
 	makeIdt64IntSystemGate(table, 2, nmi_selector, (void *)&nmiStub, 3);
+	// Like NMIs, machine checks can arrive in any context (e.g., right after SWAPGS),
+	// hence the IST stack and the GS handling of machineCheckStub.
+	makeIdt64IntSystemGate(table, 18, nmi_selector, (void *)&machineCheckStub, 4);
 }
 
 bool inStub(uintptr_t ip) {
@@ -205,6 +209,34 @@ void handleSyscall(SyscallImageAccessor image);
 
 void handleDebugFault(FaultImageAccessor image) {
 	debugLogger() << "thor: Debug fault at ip: " << (void *)*image.ip() << frg::endlog;
+}
+
+void handleMachineCheck() {
+	constexpr uint32_t mcgCapMsr = 0x179;
+	constexpr uint32_t mcgStatusMsr = 0x17A;
+	// Each bank has four MSRs: CTL, STATUS, ADDR and MISC.
+	constexpr uint32_t mc0StatusMsr = 0x401;
+
+	auto cpu = getCpuData()->cpuIndex;
+	if(getGlobalCpuFeatures()->haveMca) {
+		infoLogger() << "thor [CPU " << cpu << "]: MCG_STATUS is 0x"
+				<< frg::hex_fmt(common::x86::rdmsr(mcgStatusMsr)) << frg::endlog;
+		// The legacy MSR range has room for 32 banks.
+		auto banks = frg::min(common::x86::rdmsr(mcgCapMsr) & 0xFF, UINT64_C(32));
+		for(uint32_t i = 0; i < banks; i++) {
+			auto status = common::x86::rdmsr(mc0StatusMsr + 4 * i);
+			if(!(status & (UINT64_C(1) << 63))) // VAL.
+				continue;
+			auto log = infoLogger();
+			log << "thor [CPU " << cpu << "]: MC" << i << "_STATUS is 0x" << frg::hex_fmt(status);
+			if(status & (UINT64_C(1) << 58)) // ADDRV.
+				log << ", ADDR is 0x" << frg::hex_fmt(common::x86::rdmsr(mc0StatusMsr + 4 * i + 1));
+			if(status & (UINT64_C(1) << 59)) // MISCV.
+				log << ", MISC is 0x" << frg::hex_fmt(common::x86::rdmsr(mc0StatusMsr + 4 * i + 2));
+			log << frg::endlog;
+		}
+	}
+	panicLogger() << "thor [CPU " << cpu << "]: Machine check" << frg::endlog;
 }
 
 extern "C" void onPlatformFault(FaultImageAccessor image, int number) {
@@ -720,6 +752,36 @@ extern "C" THOR_KCOV_DISABLED void onPlatformNmi(NmiImageAccessor image, uint64_
 			reinterpret_cast<uintptr_t>(gs));
 }
 
+extern "C" THOR_KCOV_DISABLED void onPlatformMachineCheck(NmiImageAccessor image,
+		uint64_t expectedGs) {
+	// As for NMIs, we might need to update GS.
+	auto gs = common::x86::rdmsr(common::x86::kMsrIndexGsBase);
+	common::x86::wrmsr(common::x86::kMsrIndexGsBase, expectedGs);
+
+	// Enter the same context as NMIs, such that logging takes its reentrant paths.
+	rcuClearQuiescent();
+	iplSave(*image.iplState());
+	iplEnterContext(ipl::maximal, *image.iplState());
+
+	auto cpuData = getCpuData();
+	auto *iseq = cpuData->iseqPtr;
+
+	interruptIseq(iseq, image);
+
+	IseqContext ownIseq;
+	cpuData->iseqPtr = &ownIseq;
+
+	infoLogger() << "thor [CPU " << cpuData->cpuIndex << "]: Machine check from CS: 0x"
+			<< frg::hex_fmt(*image.cs()) << ", IP: " << (void *)*image.ip() << frg::endlog;
+	handleMachineCheck();
+
+	cpuData->iseqPtr = iseq;
+
+	iplLeaveContext(*image.iplState());
+
+	common::x86::wrmsr(common::x86::kMsrIndexGsBase, gs);
+}
+
 extern "C" void onFredEvent(Frame* frame) {
 	uint64_t vector = (frame->ss >> 32) & 0xFF;
 	uint8_t  type   = (frame->ss >> 48) & 0xF;
@@ -736,6 +798,13 @@ extern "C" void onFredEvent(Frame* frame) {
 		assert(vector == 2);
 		uint64_t currentGs = common::x86::rdmsr(common::x86::kMsrIndexGsBase);
 		onPlatformNmi(NmiImageAccessor{frame}, currentGs);
+		return;
+	}
+
+	// #MC is a hardware exception, but it takes the NMI-like path (see setupIdt()).
+	if (type == 3 && vector == 18) {
+		uint64_t currentGs = common::x86::rdmsr(common::x86::kMsrIndexGsBase);
+		onPlatformMachineCheck(NmiImageAccessor{frame}, currentGs);
 		return;
 	}
 
