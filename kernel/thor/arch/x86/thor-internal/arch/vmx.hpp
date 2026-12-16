@@ -164,6 +164,7 @@ namespace thor::vmx {
 	constexpr uint64_t VMEXIT_IO_INSTRUCTION               = 30;
 	constexpr uint64_t VMEXIT_RDMSR                        = 31;
 	constexpr uint64_t VMEXIT_WRMSR                        = 32;
+	constexpr uint64_t VMEXIT_MCE_DURING_ENTRY             = 41;
 	constexpr uint64_t VMEXIT_EPT_VIOLATION                = 48;
 	constexpr uint64_t VMEXIT_PREEMPTION_TIMER             = 52;
 	constexpr uint64_t VMEXIT_WBINVD                       = 54;

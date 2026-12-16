@@ -23,6 +23,7 @@ constexpr uint64_t CR0_NW = UINT64_C(1) << 29;
 constexpr uint64_t CR0_CD = UINT64_C(1) << 30;
 constexpr uint64_t CR0_PG = UINT64_C(1) << 31;
 constexpr uint64_t CR4_PAE = UINT64_C(1) << 5;
+constexpr uint64_t CR4_MCE = UINT64_C(1) << 6;
 constexpr uint64_t CR4_LA57 = UINT64_C(1) << 12;
 constexpr uint64_t CR4_PCIDE = UINT64_C(1) << 17;
 constexpr uint64_t CR4_OSXSAVE = UINT64_C(1) << 18;
@@ -37,7 +38,7 @@ constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
 		| (UINT64_C(1) << 3) // DE.
 		| (UINT64_C(1) << 4) // PSE.
 		| CR4_PAE
-		| (UINT64_C(1) << 6) // MCE.
+		| CR4_MCE
 		| (UINT64_C(1) << 7) // PGE.
 		| (UINT64_C(1) << 8) // PCE.
 		| (UINT64_C(1) << 9) // OSFXSR.

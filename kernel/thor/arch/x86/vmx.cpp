@@ -3,6 +3,7 @@
 #include <thor-internal/arch/vmx.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/arch/ept.hpp>
+#include <thor-internal/arch/ints.hpp>
 #include <thor-internal/arch-generic/cpu.hpp>
 #include <thor-internal/physical.hpp>
 #include <thor-internal/cpu-data.hpp>
@@ -100,6 +101,9 @@ namespace {
 	}
 
 	uint64_t cr4Forced() {
+		// While CR4.MCE is clear, machine checks in the guest shut the CPU down instead of exiting.
+		if(thor::getGlobalCpuFeatures()->haveMce)
+			return cr4Fixed0 | CR4_MCE;
 		return cr4Fixed0;
 	}
 
@@ -117,10 +121,10 @@ namespace {
 		return (cr4 | cr4Forced()) & cr4Fixed1;
 	}
 
-	// CR4 bits whose writes exit: all bits that the guest does not own. This includes OSXSAVE,
-	// which tells us whether XCR0 needs to be switched.
+	// CR4 bits whose writes exit: all bits that the guest does not own (this includes OSXSAVE,
+	// which tells us whether XCR0 needs to be switched) and the bits that we force to 1.
 	uint64_t cr4Mask() {
-		return ~cr4GuestOwned;
+		return ~cr4GuestOwned | cr4Forced();
 	}
 
 	// CR4 bits that the guest can set; writes that set other bits raise #GP.
@@ -401,7 +405,8 @@ namespace thor::vmx {
 		// WBINVD stalls the host CPU while it flushes all caches; the guest does not need it.
 		vmwrite(PROC_BASED_VM_EXEC_CONTROLS2, adjustControls(IA32_VMX_SEC_PROCBASED_CTLS_MSR,
 				requiredSecondaryControls | WBINVD_EXITING));
-		vmwrite(EXCEPTION_BITMAP, 0);
+		// Machine checks belong to the host.
+		vmwrite(EXCEPTION_BITMAP, 1 << MC_VECTOR);
 
 		vmwrite(VM_EXIT_CONTROLS, adjustControls(
 				trueControls ? IA32_VMX_TRUE_EXIT_CTLS_MSR : MSR_IA32_VMX_EXIT_CTLS,
@@ -776,6 +781,11 @@ namespace thor::vmx {
 						? vmread(VM_EXIT_INTR_INFO) : 0;
 				if(reason == VMEXIT_EXCEPTION_OR_NMI && ((exitInterruption >> 8) & 7) == kEventNmi)
 					handleNmiExit();
+				// Exits due to machine checks consume them; VM-entry failures set bit 31 of the reason.
+				if((reason == VMEXIT_EXCEPTION_OR_NMI && (exitInterruption & 0xFF) == MC_VECTOR
+						&& ((exitInterruption >> 8) & 7) == kEventHardwareException)
+						|| (reason & 0xFFFF) == VMEXIT_MCE_DURING_ENTRY)
+					handleMachineCheck();
 				if(reason == VMEXIT_EPT_VIOLATION || reason == VMEXIT_IO_INSTRUCTION
 						|| reason == VMEXIT_CR_ACCESS) {
 					qualification = vmread(EXIT_QUALIFICATION);
