@@ -1,6 +1,7 @@
 #include <optional>
 
 #include <thor-internal/arch/svm.hpp>
+#include <thor-internal/arch/ints.hpp>
 #include <thor-internal/address-space.hpp>
 #include <thor-internal/arch-generic/cpu.hpp>
 #include <thor-internal/physical.hpp>
@@ -27,6 +28,14 @@ constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
 // ET is hardwired to one on real CPUs.
 uint64_t guestCr0(uint64_t cr0) {
 	return (cr0 | CR0_ET) & ~(CR0_CD | CR0_NW);
+}
+
+// The CR4 that the CPU runs the guest with. While CR4.MCE is clear, machine checks in the guest
+// shut the CPU down instead of exiting; as for CR0, the guest reads the bit as one.
+uint64_t guestCr4(uint64_t cr4) {
+	if(thor::getGlobalCpuFeatures()->haveMce)
+		cr4 |= CR4_MCE;
+	return cr4;
 }
 
 // CR4 bits that the guest can set; writes that set other bits raise #GP. Determined by init().
@@ -85,7 +94,7 @@ namespace thor::svm {
 
 		// The guest can make a CPU deliver #DB/#AC in an endless loop that blocks host interrupts,
 		// intercepting them breaks that loop (CVE-2015-8104, CVE-2015-5307).
-		// TODO: Handle machine checks in the host.
+		// Machine checks belong to the host.
 		vmcb->iceptExceptions = (1 << DB_VECTOR) | (1 << AC_VECTOR) | (1 << MC_VECTOR);
 
 		vmcb->iceptVmrun = 1;
@@ -155,6 +164,7 @@ namespace thor::svm {
 		// VMRUN requires the guest's EFER.SVME to be set, see storeRegs() and loadRegs().
 		vmcb->efer = EFER_SVME;
 		vmcb->cr0 = guestCr0((1 << 4) | (1 << 29) | (1 << 30)); // cr0 state at CPU reset
+		vmcb->cr4 = guestCr4(0);
 		vmcb->dr6 = 0xFFFF0FF0; // State at reset
 		vmcb->dr7 = 0x400; // State at reset
 
@@ -314,6 +324,10 @@ namespace thor::svm {
 				}
 
 				asm volatile("stgi" : : : "memory");
+				// Unlike NMIs, intercepted machine checks are not delivered to the host after STGI.
+				// Handle them on this CPU, before IRQs are enabled.
+				if(vmcb->exitcode == kSvmExitExceptionMc)
+					handleMachineCheck();
 				space->leaveGuest();
 			}
 
@@ -545,7 +559,7 @@ namespace thor::svm {
 		vmcb->cr2 = regs->cr2;
 		vmcb->cr3 = regs->cr3;
 		// The bits that we do not virtualize are dropped.
-		vmcb->cr4 = regs->cr4 & cr4Supported;
+		vmcb->cr4 = guestCr4(regs->cr4 & cr4Supported);
 
 		// VMRUN fails if EFER.SVME is clear.
 		vmcb->efer = regs->efer | EFER_SVME;
@@ -745,7 +759,7 @@ namespace thor::svm {
 			return false;
 		}
 		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
-		vmcb->cr4 = value;
+		vmcb->cr4 = guestCr4(value);
 		return true;
 	}
 

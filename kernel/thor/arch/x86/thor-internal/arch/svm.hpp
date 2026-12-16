@@ -217,6 +217,7 @@ namespace thor::svm {
 		// Exception intercepts are 0x40 plus the vector.
 		kSvmExitExceptionDb = 0x41,
 		kSvmExitExceptionAc = 0x51,
+		kSvmExitExceptionMc = 0x52,
 		kSvmExitIntr = 0x60,
 		kSvmExitNmi = 0x61,
 		kSvmExitSmi = 0x62,
