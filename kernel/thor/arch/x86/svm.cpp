@@ -686,18 +686,18 @@ namespace thor::svm {
 		return true;
 	}
 
-	uint64_t Vcpu::readGpr(unsigned index) {
-		const uint64_t *slots[16] = {
-			nullptr /* RAX is part of the VMCB. */, &gprState.rcx, &gprState.rdx, &gprState.rbx,
-			nullptr /* RSP is part of the VMCB. */, &gprState.rbp, &gprState.rsi, &gprState.rdi,
+	volatile uint64_t *Vcpu::gprSlot(unsigned index) {
+		volatile uint64_t *slots[16] = {
+			&vmcb->rax /* RAX is part of the VMCB. */, &gprState.rcx, &gprState.rdx, &gprState.rbx,
+			&vmcb->rsp /* RSP is part of the VMCB. */, &gprState.rbp, &gprState.rsi, &gprState.rdi,
 			&gprState.r8, &gprState.r9, &gprState.r10, &gprState.r11,
 			&gprState.r12, &gprState.r13, &gprState.r14, &gprState.r15,
 		};
-		if(index == 0)
-			return vmcb->rax;
-		if(index == 4)
-			return vmcb->rsp;
-		return *slots[index];
+		return slots[index];
+	}
+
+	uint64_t Vcpu::readGpr(unsigned index) {
+		return *gprSlot(index);
 	}
 
 	uint64_t Vcpu::readCrOperand() {

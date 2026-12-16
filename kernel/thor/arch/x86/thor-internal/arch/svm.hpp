@@ -295,6 +295,8 @@ namespace thor::svm {
 		uint64_t guestXcr0_{x86_virt::XCR0_X87};
 
 	private:
+		// Returns the location of the GPR with the given encoding in instructions.
+		volatile uint64_t *gprSlot(unsigned index);
 		// Returns the GPR with the given encoding in instructions.
 		uint64_t readGpr(unsigned index);
 		// Returns the value that an intercepted MOV to CRx writes.
