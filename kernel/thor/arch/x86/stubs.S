@@ -209,7 +209,6 @@ MAKE_FAULT_STUB .L_typeFaultWithCode, faultStubPage, 14
 MAKE_FAULT_STUB .L_typeFaultNoCode, faultStub15, 15
 MAKE_FAULT_STUB .L_typeFaultNoCode, faultStubFpuException, 16
 MAKE_FAULT_STUB .L_typeFaultWithCode, faultStubAlignment, 17
-MAKE_FAULT_STUB .L_typeFaultNoCode, faultStubMachineCheck, 18
 MAKE_FAULT_STUB .L_typeFaultNoCode, faultStubSimdException, 19
 
 # ---------------------------------------------------------
@@ -549,6 +548,7 @@ syscallStub:
 .endm
 
 MAKE_IST_STUB nmiStub, onPlatformNmi
+MAKE_IST_STUB machineCheckStub, onPlatformMachineCheck
 
 # ---------------------------------------------------------
 # Executor related functions

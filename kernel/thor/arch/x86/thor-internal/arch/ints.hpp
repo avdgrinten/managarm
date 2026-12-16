@@ -11,6 +11,10 @@ void setupEarlyInterruptHandlers();
 void setupIdt(uint32_t *table);
 void setupFred();
 
+// Thor cannot recover from machine checks; this logs the machine-check state and panics.
+// Also called after machine checks that cause VM exits.
+void handleMachineCheck();
+
 // Always inline as this might be called from code that disables coverage
 [[gnu::always_inline]] inline bool intsAreEnabled() {
 	uint64_t rflags;
