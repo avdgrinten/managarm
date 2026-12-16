@@ -31,7 +31,7 @@ uint64_t guestCr0(uint64_t cr0) {
 }
 
 // The CR4 that the CPU runs the guest with. While CR4.MCE is clear, machine checks in the guest
-// shut the CPU down instead of exiting; as for CR0, the guest reads the bit as one.
+// shut the CPU down instead of exiting.
 uint64_t guestCr4(uint64_t cr4) {
 	if(thor::getGlobalCpuFeatures()->haveMce)
 		cr4 |= CR4_MCE;
@@ -127,6 +127,8 @@ namespace thor::svm {
 		vmcb->iceptEferWrite = 1;
 		// SVM cannot let the guest own individual CR4 bits; hence, all writes exit.
 		vmcb->iceptCrWrites = 1 << 4;
+		// Reads exit to hide the bits that guestCr4() forces.
+		vmcb->iceptCrReads = 1 << 4;
 		// Writes to CR0 only exit if they change bits other than TS and MP.
 		vmcb->iceptCr0Writes = 1;
 		vmcb->vIntMasking = 1;
@@ -419,6 +421,12 @@ namespace thor::svm {
 				}
 				break;
 
+			case kSvmExitCr4Read:
+				writeCrOperand(guestCr4_);
+				vmcb->rip = vmcb->nextRip;
+				vmcb->irqShadow = 0;
+				break;
+
 			case kSvmExitCr4Write:
 				if(writeCr4(readCrOperand())) {
 					vmcb->rip = vmcb->nextRip;
@@ -559,7 +567,8 @@ namespace thor::svm {
 		vmcb->cr2 = regs->cr2;
 		vmcb->cr3 = regs->cr3;
 		// The bits that we do not virtualize are dropped.
-		vmcb->cr4 = guestCr4(regs->cr4 & cr4Supported);
+		guestCr4_ = regs->cr4 & cr4Supported;
+		vmcb->cr4 = guestCr4(guestCr4_);
 
 		// VMRUN fails if EFER.SVME is clear.
 		vmcb->efer = regs->efer | EFER_SVME;
@@ -623,7 +632,7 @@ namespace thor::svm {
 		regs->cr0 = vmcb->cr0;
 		regs->cr2 = vmcb->cr2;
 		regs->cr3 = vmcb->cr3;
-		regs->cr4 = vmcb->cr4;
+		regs->cr4 = guestCr4_;
 
 		// Hide EFER.SVME from the guest since it was not set by it.
 		regs->efer = vmcb->efer & ~EFER_SVME;
@@ -709,6 +718,11 @@ namespace thor::svm {
 		return value;
 	}
 
+	void Vcpu::writeCrOperand(uint64_t value) {
+		// With decode assists, EXITINFO1 holds the number of the GPR.
+		*gprSlot(vmcb->exitinfo1 & 0xF) = value;
+	}
+
 	bool Vcpu::in64BitMode() {
 		return (vmcb->efer & EFER_LMA) && (vmcb->cs.attrib & CS_ATTRIB_LONG);
 	}
@@ -747,7 +761,7 @@ namespace thor::svm {
 	}
 
 	bool Vcpu::writeCr4(uint64_t value) {
-		uint64_t old = vmcb->cr4;
+		uint64_t old = guestCr4_;
 		bool longMode = vmcb->efer & EFER_LMA;
 		// PCIDs can only be enabled in long mode while CR3[11:0] is zero.
 		bool invalidPcide = (value & CR4_PCIDE) && !(old & CR4_PCIDE)
@@ -759,6 +773,7 @@ namespace thor::svm {
 			return false;
 		}
 		// VMRUN flushes the TLB (see the TLB control of the VMCB); we do not need to flush it here.
+		guestCr4_ = value;
 		vmcb->cr4 = guestCr4(value);
 		return true;
 	}
