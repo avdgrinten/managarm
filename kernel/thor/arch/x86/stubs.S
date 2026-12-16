@@ -496,9 +496,10 @@ syscallStub:
 	swapgs
 	sysretq
 
+.macro MAKE_IST_STUB name, handler
 .section .text.stubs
-.global nmiStub
-nmiStub:
+.global \name
+\name:
 	push $0
 	push %rbp
 	push %r15
@@ -523,7 +524,7 @@ nmiStub:
 	mov 176(%rsp), %rsi
 	xor %ebp, %ebp
 	cld
-	call onPlatformNmi
+	call \handler
 
 	add $8, %rsp
 
@@ -545,6 +546,9 @@ nmiStub:
 
 	add $8, %rsp
 	iretq
+.endm
+
+MAKE_IST_STUB nmiStub, onPlatformNmi
 
 # ---------------------------------------------------------
 # Executor related functions

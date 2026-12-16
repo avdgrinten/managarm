@@ -639,6 +639,19 @@ static initgraph::Task initBootProcessorTask{&globalInitEngine, "x86.init-boot-p
 	}
 };
 
+namespace {
+	// We embed some data at the top of the NMI stack.
+	// The NMI handler needs this data to enter a consistent kernel state.
+	void embedExpectedGs(UniqueKernelStack &stack, CpuData *cpuData) {
+		struct Embedded {
+			AssemblyCpuData *expectedGs;
+			uint64_t padding;
+		} embedded{cpuData, 0};
+
+		stack.embed<Embedded>(embedded);
+	}
+}
+
 void initializeThisProcessor() {
 	auto cpuData = getCpuData();
 
@@ -651,16 +664,8 @@ void initializeThisProcessor() {
 	cpuData->idleStack = UniqueKernelStack::makeInfallible();
 
 	// if fred is supported / will be enabled do not embed data into the NMI stack
-	if(!globalCpuFeatures.haveFred) {
-		// We embed some data at the top of the NMI stack.
-		// The NMI handler needs this data to enter a consistent kernel state.
-		struct Embedded {
-			AssemblyCpuData *expectedGs;
-			uint64_t padding;
-		} embedded{cpuData, 0};
-
-		cpuData->nmiStack.embed<Embedded>(embedded);
-	}
+	if(!globalCpuFeatures.haveFred)
+		embedExpectedGs(cpuData->nmiStack, cpuData);
 
 	// Setup our IST after the did the embedding.
 	auto *tss = &cpuDescriptorTables.get().tss;
