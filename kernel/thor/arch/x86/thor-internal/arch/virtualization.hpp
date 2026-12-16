@@ -49,8 +49,11 @@ constexpr uint64_t cr4GuestOwned = (UINT64_C(1) << 0) // VME.
 		| (UINT64_C(1) << 20) // SMEP.
 		| (UINT64_C(1) << 21); // SMAP.
 
+constexpr uint8_t DB_VECTOR = 1;
 constexpr uint8_t UD_VECTOR = 6;
 constexpr uint8_t GP_VECTOR = 13;
+constexpr uint8_t AC_VECTOR = 17;
+constexpr uint8_t MC_VECTOR = 18;
 
 // Types of events that we inject or that cause exits.
 // VMX and SVM use the same encoding for these types.

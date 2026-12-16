@@ -19,10 +19,6 @@ namespace {
 
 constexpr uint64_t EFER_SVME = 1 << 12;
 
-constexpr uint8_t DB_VECTOR = 1;
-constexpr uint8_t AC_VECTOR = 17;
-constexpr uint8_t MC_VECTOR = 18;
-
 // The L bit in the attributes of the VMCB's CS.
 constexpr uint16_t CS_ATTRIB_LONG = 1 << 9;
 
