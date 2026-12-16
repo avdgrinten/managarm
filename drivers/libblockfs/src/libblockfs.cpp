@@ -200,6 +200,18 @@ struct HandlePartition {
 		}
 
 		auto &fs = *fsPtr;
+		if(fs) {
+			managarm::fs::MountResponse resp;
+			resp.set_error(managarm::fs::Errors::BUSY);
+
+			auto ser = resp.SerializeAsString();
+			auto [send_resp] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBuffer(ser.data(), ser.size())
+			);
+			HEL_CHECK(send_resp.error());
+			co_return {};
+		}
 
 		// File systems bypass the raw caches, so unwritten raw data must reach the disk first.
 		auto partitionSize = co_await partition->getSize();
