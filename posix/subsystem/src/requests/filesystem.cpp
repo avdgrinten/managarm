@@ -1834,14 +1834,19 @@ HandleRequest::operator()(managarm::posix::GetCwdRequest &&req,
 		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
 	id = preamble.id();
 	logBragiRequest(req);
-	std::string path =
-	    self->fsContext()->getWorkingDirectory().getPath(self->fsContext()->getRoot());
-
-	logRequest(logRequests, self, "GETCWD", "path={}", path);
+	auto cwd = self->fsContext()->getWorkingDirectory();
 
 	managarm::posix::GetCwdResponse resp;
-	resp.set_error(managarm::posix::Errors::SUCCESS);
+	std::string path;
+	if(cwd.first->isDetached()) {
+		resp.set_error(managarm::posix::Errors::FILE_NOT_FOUND);
+	}else{
+		path = cwd.getPath(self->fsContext()->getRoot());
+		resp.set_error(managarm::posix::Errors::SUCCESS);
+	}
 	resp.set_size(path.size());
+
+	logRequest(logRequests, self, "GETCWD", "path={}", path);
 
 	auto [send_resp, send_path] = co_await helix_ng::exchangeMsgs(
 	    conversation,
