@@ -759,6 +759,15 @@ void initializeThisProcessor() {
 		asm volatile ("mov %0, %%cr4" : : "r" (cr4));
 	}
 
+	// Enable machine-check exceptions; while CR4.MCE is clear, a machine check shuts the CPU down.
+	// The machine-check banks keep the configuration of the firmware.
+	if(getGlobalCpuFeatures()->haveMce) {
+		uint64_t cr4;
+		asm volatile ("mov %%cr4, %0" : "=r" (cr4));
+		cr4 |= uint32_t(1) << 6;
+		asm volatile ("mov %0, %%cr4" : : "r" (cr4));
+	}
+
 	// Enable the wr{fs,gs}base instructions.
 	// FIXME: does not seem to work under qemu
 //	if(!(common::x86::cpuid(common::x86::kCpuIndexStructuredExtendedFeaturesEnum)[1]
