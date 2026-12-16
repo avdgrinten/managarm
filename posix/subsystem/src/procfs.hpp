@@ -415,14 +415,14 @@ private:
 };
 
 struct CgroupNode final : RegularNode {
-	CgroupNode(Process *process);
+	explicit CgroupNode(std::weak_ptr<ThreadGroup> group);
 
 	async::result<std::expected<std::string, Error>> show(Process *) override;
 	async::result<void> store(std::string) override;
 
 	async::result<frg::expected<Error, FileStats>> getStats() override;
 private:
-	std::weak_ptr<Process> _process;
+	std::weak_ptr<ThreadGroup> _group;
 };
 
 struct FdDirectoryNode final : FsNode {

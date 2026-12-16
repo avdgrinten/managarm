@@ -36,13 +36,19 @@ struct ProcessGroup;
 struct TerminalSession;
 struct ControllingTerminalState;
 
+namespace cgroupfs {
+struct Membership;
+}
+
 typedef int ProcessId;
 
 // Never held across a co_await; signals are issued, bells are raised and procfs entries are
 // unlinked after releasing it. The exception is SIGCHLD, which is queued (without raising the
 // bell) under it, such that a parent cannot reap a child before the child's SIGCHLD is pending.
-// Lock order: processGraphMutex -> Process::taskMutex_ -> {SignalContext, ThreadGroup::signalMutex_,
-// the credentials, usage and timer mutexes of a ThreadGroup, FileContext, FsContext} -> pidMapMutex.
+// Lock order: processGraphMutex -> Process::taskMutex_ -> {SignalContext,
+// ThreadGroup::signalMutex_, the credentials, usage and timer mutexes of a ThreadGroup,
+// FileContext, FsContext} -> pidMapMutex. The cgroupfs tree mutex is a leaf lock taken after
+// processGraphMutex.
 extern std::shared_mutex processGraphMutex;
 
 // Returns the global memory object that reads as zeros.
@@ -938,6 +944,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	friend struct Process;
 	friend struct ProcessGroup;
 	friend struct ControllingTerminalState;
+	friend struct cgroupfs::Membership;
 
 	ThreadGroup(std::shared_ptr<PidHull> hull, ThreadGroup *parent);
 	~ThreadGroup();
@@ -1289,6 +1296,9 @@ private:
 	std::shared_ptr<Process> leader_;
 
 	std::shared_ptr<PidHull> hull_;
+
+	// Protected by the cgroupfs tree mutex. Retained after the last thread exits.
+	smarter::shared_ptr<FsLink, LinkRc> cgroupLink_;
 
 	std::shared_ptr<SignalContext> _signalContext;
 
