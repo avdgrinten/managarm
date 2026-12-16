@@ -85,7 +85,7 @@ consts MountCaps uint64 {
 	// all directory entry mutations originate from requests sent by the client.
 	// Allows the client to cache the directory hierarchy.
 	MC_CLIENT_EXCLUSIVE_NAMESPACE = 1,
-	// The server implements NodeTraverseLinksRequest and ObstructLinkRequest.
+	// The server implements NodeTraverseLinksRequest, ObstructLinkRequest and UnobstructLinkRequest.
 	// Without it, the client resolves paths component by component.
 	MC_TRAVERSE_LINKS = 2
 }
@@ -1593,4 +1593,10 @@ head(128):
 message DmaBufImportSyncFileReply 172 {
 head(128):
 	Errors error;
+}
+
+message UnobstructLinkRequest 179 {
+head(128):
+tail:
+	string link_name;
 }

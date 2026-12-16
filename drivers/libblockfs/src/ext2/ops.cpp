@@ -517,6 +517,7 @@ constinit protocols::fs::NodeOperations nodeOperations{
 	.chown = &chown,
 	.utimensat = &doUtimensat<FileSystem>,
 	.obstructLink = &doObstructLink<FileSystem>,
+	.unobstructLink = &doUnobstructLink<FileSystem>,
 	.traverseLinks = &doTraverseLinks<FileSystem>,
 	.getLinkOrCreate = &getLinkOrCreate,
 	.swapon = &doSwapon<FileSystem>

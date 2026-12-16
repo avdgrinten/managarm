@@ -42,6 +42,7 @@ public:
 	smarter::shared_ptr<FsLink, LinkRc> getParent() override;
 
 	async::result<frg::expected<Error>> obstruct() override;
+	async::result<frg::expected<Error>> unobstruct() override;
 
 	// Whether this link was obstructed by a mount; cached path walks must not descend past it.
 	bool isObstructed() {
@@ -96,6 +97,9 @@ public:
 	~Link();
 
 private:
+	template<typename Request>
+	async::result<frg::expected<Error>> sendObstruction();
+
 	friend struct Superblock;
 	friend struct DirectoryNode;
 
@@ -698,11 +702,9 @@ std::pair<smarter::shared_ptr<FsLink, LinkRc>, std::string> Link::getParentAndNa
 	return {_owner, _name};
 }
 
-async::result<frg::expected<Error>> Link::obstruct() {
-	// Obstructions only stop server-side traversals, which posix does not use without the cap.
-	if(!_sb->traverseLinksSupported())
-		co_return Error::illegalOperationTarget;
-	managarm::fs::ObstructLinkRequest req;
+template<typename Request>
+async::result<frg::expected<Error>> Link::sendObstruction() {
+	Request req;
 	smarter::shared_ptr<FsLink, LinkRc> owner;
 	{
 		std::lock_guard lock{_sb->mutex()};
@@ -731,7 +733,28 @@ async::result<frg::expected<Error>> Link::obstruct() {
 	recv_resp.reset();
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return resp.error() | toPosixError;
+
+	co_return frg::success_tag{};
+}
+
+async::result<frg::expected<Error>> Link::obstruct() {
+	// Obstructions only stop server-side traversals, which posix does not use without the cap.
+	if(!_sb->traverseLinksSupported())
+		co_return Error::illegalOperationTarget;
+
+	FRG_CO_TRY(co_await sendObstruction<managarm::fs::ObstructLinkRequest>());
 	_obstructed.store(true, std::memory_order_release);
+
+	co_return frg::success_tag{};
+}
+
+async::result<frg::expected<Error>> Link::unobstruct() {
+	if(!_sb->traverseLinksSupported())
+		co_return Error::illegalOperationTarget;
+
+	FRG_CO_TRY(co_await sendObstruction<managarm::fs::UnobstructLinkRequest>());
+	_obstructed.store(false, std::memory_order_release);
+
 	co_return frg::success_tag{};
 }
 

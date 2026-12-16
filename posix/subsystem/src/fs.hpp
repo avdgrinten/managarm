@@ -112,6 +112,7 @@ public:
 	virtual smarter::shared_ptr<FsNode> getTarget() = 0;
 
 	virtual async::result<frg::expected<Error>> obstruct();
+	virtual async::result<frg::expected<Error>> unobstruct();
 
 	smarter::shared_ptr<FsNode> getParentNode() {
 		auto parent = getParent();

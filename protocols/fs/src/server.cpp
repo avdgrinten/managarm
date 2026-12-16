@@ -2235,6 +2235,32 @@ struct HandleNodeRequest {
 	}
 
 	async::result<std::expected<void, DispatchError>>
+	operator()(managarm::fs::UnobstructLinkRequest &&req, helix::BorrowedDescriptor conversation,
+			bragi::preamble preamble, std::shared_ptr<void> node,
+			const NodeOperations *node_ops) {
+		id = preamble.id();
+
+		auto tailRes = co_await dispatchTail(req, conversation, preamble);
+		if(!tailRes)
+			co_return std::unexpected(tailRes.error());
+		logBragiRequest(req);
+
+		co_await node_ops->unobstructLink(node, req.link_name());
+
+		managarm::fs::SvrResponse resp;
+		resp.set_error(managarm::fs::Errors::SUCCESS);
+
+		auto ser = resp.SerializeAsString();
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::sendBuffer(ser.data(), ser.size())
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiSerializedReply(ser);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>>
 	operator()(managarm::fs::GetLinkOrCreateRequest &&req, helix::BorrowedDescriptor conversation,
 			bragi::preamble preamble, std::shared_ptr<void> node,
 			const NodeOperations *node_ops) {
@@ -2407,6 +2433,7 @@ async::detached serveNode(helix::UniqueLane lane, std::shared_ptr<void> node,
 			managarm::fs::NodeOpenRequest,
 			managarm::fs::ChownRequest,
 			managarm::fs::ObstructLinkRequest,
+			managarm::fs::UnobstructLinkRequest,
 			managarm::fs::GetLinkOrCreateRequest,
 			managarm::fs::SwaponRequest
 		>(lane, HandleNodeRequest{}, node, node_ops);
