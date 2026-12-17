@@ -13,8 +13,9 @@ namespace {
 	constexpr bool logCleanup = false;
 
 	template<typename Node>
-	std::expected<frg::unique_ptr<Node, KernelAlloc>, Error> allocateNode() {
-		auto memory = FRG_TRY(kernelAlloc->tryAllocate(sizeof(Node)));
+	frg::unique_ptr<Node, KernelAlloc> allocateNode() {
+		static_assert(sizeof(Node) <= Allocator::maxInfallibleSize);
+		auto memory = kernelAlloc->allocate(sizeof(Node));
 		return frg::unique_ptr<Node, KernelAlloc>{*kernelAlloc, new (memory) Node{}};
 	}
 }
@@ -216,9 +217,9 @@ std::expected<void, Error> Universe::attachDescriptors_(std::span<AnyDescriptor>
 
 		// A missing mid node implies that the leaf below it is also missing.
 		if(backing == Backing::needsMid)
-			mid = FRG_TRY(allocateNode<Mid>());
+			mid = allocateNode<Mid>();
 		if(!leaf)
-			leaf = FRG_TRY(allocateNode<Leaf>());
+			leaf = allocateNode<Leaf>();
 	}
 }
 
