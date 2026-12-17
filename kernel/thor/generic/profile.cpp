@@ -89,9 +89,12 @@ void initializeProfile() {
 	for (size_t c = 0; c < getCpuCount(); ++c) {
 		spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(),
 				[] (CpuData *cpu) -> coroutine<void> {
-			co_await cpuStateEvent().async_wait_if([&] {
-				return cpu->cpuState.load(std::memory_order_acquire) != CpuState::online;
-			});
+			// cpuStateEvent() is raised when any CPU changes its state.
+			while(cpu->cpuState.load(std::memory_order_acquire) != CpuState::online) {
+				co_await cpuStateEvent().async_wait_if([&] {
+					return cpu->cpuState.load(std::memory_order_acquire) != CpuState::online;
+				});
+			}
 			spawnOnWorkQueue(*kernelAlloc, cpu->generalWorkQueue, copyProfileRing());
 		}(getCpuData(c)));
 	}
