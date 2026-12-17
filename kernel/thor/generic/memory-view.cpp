@@ -2923,8 +2923,10 @@ ManagedSpace::initializePage(ManagedPage *page, FetchFlags flags, PhysicalAddr &
 	}
 
 	auto index = page->cachePage.identity;
-	if(readaheadFrames)
+	if(readaheadFrames) {
 		readaheadFrames->missing = 0;
+		readaheadFrames->lacksNodes = false;
+	}
 
 	if(page->physical == PhysicalAddr(-1)) {
 		if(freshPhysical == PhysicalAddr(-1)) {
@@ -2953,7 +2955,7 @@ ManagedSpace::initializePage(ManagedPage *page, FetchFlags flags, PhysicalAddr &
 	}
 
 	// Perform readahead.
-	// It is best effort: pages that the caller provides no frames for are skipped.
+	// It is best effort: pages that the caller provides no frames or nodes for are skipped.
 	if(readahead) {
 		assert(!isSwapSpace);
 		auto &physicals = readaheadFrames->physicals;
@@ -2964,6 +2966,7 @@ ManagedSpace::initializePage(ManagedPage *page, FetchFlags flags, PhysicalAddr &
 			auto pit = findOrInsertPage(readaheadFrames->nodes, index + i);
 			if(!pit) {
 				// Once the page can be inserted, it needs a frame as well.
+				readaheadFrames->lacksNodes = true;
 				++readaheadFrames->missing;
 				continue;
 			}
@@ -3856,8 +3859,8 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 
 		if(fetchMonitor) {
 			ManagedSpace::_raiseManagement(pendingManagement);
-			// Readahead that lacked frames is retried once, after the page's own request went out.
-			if(!readaheadFrames.missing || retriedReadahead) {
+			// Readahead that lacked frames or nodes is retried once, after the page's own request went out.
+			if((!readaheadFrames.missing && !readaheadFrames.lacksNodes) || retriedReadahead) {
 				if(!co_await fetchMonitor->event.wait(ct))
 					co_return Error::cancelled;
 				co_return kPageSize - misalign;
@@ -3896,8 +3899,12 @@ FrontalMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 			readaheadPhysicals[numReadaheadPhysicals++] = *readaheadOutcome;
 		}
 
-		// Without new frames, another pass would not request any more readahead.
-		if(fetchMonitor && numReadaheadPhysicals == numUnattached) {
+		// Readahead nodes do not wait for memory either. Even if this fails, it clears the nodes
+		// that the next pass would otherwise refill() (and block for).
+		bool gotNodes = readaheadFrames.lacksNodes && pageNodes.try_refill();
+
+		// Without new frames or nodes, another pass would not perform any more readahead.
+		if(fetchMonitor && numReadaheadPhysicals == numUnattached && !gotNodes) {
 			if(!co_await fetchMonitor->event.wait(ct))
 				co_return Error::cancelled;
 			co_return kPageSize - misalign;

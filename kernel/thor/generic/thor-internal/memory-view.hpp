@@ -1155,6 +1155,8 @@ struct ManagedSpace : CacheBundle {
 		PageTree::magazine &nodes;
 		// Set by initializePage() to the number of frames that readahead needs beyond physicals.
 		size_t missing = 0;
+		// Set by initializePage() if readahead skipped pages that it could not insert with nodes.
+		bool lacksNodes = false;
 	};
 
 	// Requests the initialization of a missing page via the manage protocol.
