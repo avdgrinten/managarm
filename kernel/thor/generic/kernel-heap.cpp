@@ -347,7 +347,7 @@ void *HeapSlabPolicy::map(size_t length, size_t align) {
 	auto &magazine = ctx ? ctx->heapMagazine : scratch;
 	if(magazine.pages.size() < numPages) {
 		// Contexts without an ExecutorContext cannot sleep, so they use the emergency class.
-		// Other contexts try to allocate here and let refillAndAllocate_() deal with failure.
+		// Other contexts try to allocate here and let refillAndAllocate_() (or try_allocate()) deal with failure.
 		auto cls = ctx ? AllocationClass::kernel : AllocationClass::emergency;
 		auto deficit = numPages - magazine.pages.size();
 		auto pages = physicalAllocator->tryAllocateChain({cls, currentContextFloor()},
@@ -436,6 +436,11 @@ bool refillHeapMagazine() {
 	if(auto refilled = magazine.refill(); !refilled)
 		panicLogger() << "thor: Out of memory for the kernel heap" << frg::endlog;
 	return true;
+}
+
+void abandonHeapMagazineRefill() {
+	if(auto ctx = currentExecutorContext(); ctx)
+		ctx->heapMagazine.wanted = 0;
 }
 
 void panicHeapAllocationFailed(size_t size) {

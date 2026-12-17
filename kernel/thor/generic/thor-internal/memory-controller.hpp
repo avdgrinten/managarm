@@ -89,18 +89,14 @@ struct AccountAllocator {
 		return p;
 	}
 
-	// Like Allocator::tryAllocate().
-	std::expected<void *, Error> tryAllocate(size_t size) const {
+	// Like Allocator::try_allocate().
+	void *try_allocate(size_t size) const {
 		if(!account_)
-			return kernelAlloc->tryAllocate(size);
-		{
-			Allocator::Guard guard;
-			if(auto p = account_->kernelPoolFor(getCpuData())->allocate(size); p) [[likely]]
-				return p;
-		}
-		auto p = refillAndAllocate_(size);
-		if(!p)
-			return std::unexpected{Error::noMemory};
+			return kernelAlloc->try_allocate(size);
+		Allocator::Guard guard;
+		auto p = account_->kernelPoolFor(getCpuData())->allocate(size);
+		if(!p) [[unlikely]]
+			abandonHeapMagazineRefill();
 		return p;
 	}
 
