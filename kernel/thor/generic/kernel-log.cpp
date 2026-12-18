@@ -8,6 +8,7 @@
 #include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/reentrancy.hpp>
+#include <thor-internal/schedule.hpp>
 #include <thor-internal/timer.hpp>
 
 namespace thor {
@@ -231,6 +232,11 @@ namespace {
 
 			// Wake waitForLog() even if records keep arriving.
 			drainedEvent.raise();
+
+			// Wakeups on the current CPU do not cause IPIs. As we may not block for a long time,
+			// we have to check for preemption explicitly.
+			StatelessIrqLock irqLock;
+			localScheduler.get().checkPreemption(ipl::passive);
 		}
 	}
 
