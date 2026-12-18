@@ -16,6 +16,8 @@ struct PL011 {
 	void disable();
 
 	void write(char c);
+	// Returns false if the UART is not ready to transmit.
+	bool tryWrite(char c);
 
 private:
 	uintptr_t base_;

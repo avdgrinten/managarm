@@ -13,6 +13,8 @@ struct Samsung {
 	uintptr_t base() const { return base_; }
 
 	void write(char c);
+	// Returns false if the UART is not ready to transmit.
+	bool tryWrite(char c);
 
 private:
 	uintptr_t base_;

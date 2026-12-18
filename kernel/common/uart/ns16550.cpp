@@ -53,10 +53,18 @@ Ns16550<Space>::Ns16550(Space regs) : regs_{regs} {
 
 template <typename Space>
 void Ns16550<Space>::write(char c) {
-	while (!(regs_.load(lineStatus) & txReady)) {
+	while (!tryWrite(c)) {
 		// Do nothing until the UART is ready to transmit.
 	}
+}
+
+template <typename Space>
+bool Ns16550<Space>::tryWrite(char c) {
+	if (!(regs_.load(lineStatus) & txReady))
+		return false;
+
 	regs_.store(data, c);
+	return true;
 }
 
 template struct Ns16550<arch::io_space>;

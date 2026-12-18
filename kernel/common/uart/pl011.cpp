@@ -59,10 +59,16 @@ void PL011::init(uint64_t baud) {
 void PL011::disable() { space_.store(pl011_reg::control, pl011_control::uart_en(false)); }
 
 void PL011::write(char c) {
-	while (space_.load(pl011_reg::status) & pl011_status::tx_full)
+	while (!tryWrite(c))
 		;
+}
+
+bool PL011::tryWrite(char c) {
+	if (space_.load(pl011_reg::status) & pl011_status::tx_full)
+		return false;
 
 	space_.store(pl011_reg::data, c);
+	return true;
 }
 
 } // namespace common::uart

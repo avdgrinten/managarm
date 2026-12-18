@@ -13,6 +13,8 @@ struct Ns16550 {
 	Ns16550 &operator=(const Ns16550 &) = delete;
 
 	void write(char c);
+	// Returns false if the UART is not ready to transmit.
+	bool tryWrite(char c);
 
 private:
 	Space regs_;
