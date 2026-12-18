@@ -113,6 +113,7 @@ public:
 	uint32_t getCursorWidth();
 	uint32_t getCursorHeight();
 	bool getAddFb2ModifiersSupport();
+	bool getSyncobjSupport();
 
 	helix::UniqueDescriptor _posixLane;
 private:
@@ -162,9 +163,12 @@ private:
 
 	std::map<helix_ng::Credentials, std::shared_ptr<drm_core::BufferObject>> _exportedBufferObjects;
 	std::map<helix_ng::Credentials, SyncFile *> _syncFiles;
+	std::map<helix_ng::Credentials, SyncobjFile *> _syncobjFiles;
 
 protected:
 	bool fb2ModifiersSupport = false;
+	// Whether the driver attaches fences to syncobjs (like Linux' DRIVER_SYNCOBJ{,_TIMELINE}).
+	bool syncobjSupport = false;
 
 public:
 	void registerBufferObject(std::shared_ptr<drm_core::BufferObject> obj, helix_ng::Credentials creds);
@@ -178,6 +182,11 @@ public:
 	void unregisterSyncFile(helix_ng::Credentials creds);
 	// Returns the SyncFile that is served on the lane with the given credentials, if any.
 	SyncFile *findSyncFile(helix_ng::Credentials creds);
+
+	void registerSyncobjFile(SyncobjFile *file, helix_ng::Credentials creds);
+	void unregisterSyncobjFile(helix_ng::Credentials creds);
+	// Returns the SyncobjFile that is served on the lane with the given credentials, if any.
+	SyncobjFile *findSyncobjFile(helix_ng::Credentials creds);
 
 	id_allocator<uint32_t> allocator;
 

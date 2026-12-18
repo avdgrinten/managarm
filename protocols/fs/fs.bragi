@@ -1376,6 +1376,123 @@ head(128):
 	uint32 prime_handle;
 }
 
+message DrmIoctlSyncobjCreateRequest 180 {
+head(128):
+	uint32 flags;
+}
+
+message DrmIoctlSyncobjCreateReply 181 {
+head(128):
+	Errors error;
+	uint32 handle;
+}
+
+message DrmIoctlSyncobjDestroyRequest 182 {
+head(128):
+	uint32 handle;
+}
+
+message DrmIoctlSyncobjDestroyReply 183 {
+head(128):
+	Errors error;
+}
+
+// The request is accompanied by the credentials of the calling thread (to install the new fd).
+message DrmIoctlSyncobjHandleToFdRequest 184 {
+head(128):
+	uint32 handle;
+	uint32 flags;
+}
+
+message DrmIoctlSyncobjHandleToFdReply 185 {
+head(128):
+	Errors error;
+	int32 fd;
+}
+
+// The request is accompanied by the credentials of the lane that serves the fd
+// (a syncobj fd or, with DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE, a sync_file fd).
+message DrmIoctlSyncobjFdToHandleRequest 186 {
+head(128):
+	uint32 handle;
+	uint32 flags;
+}
+
+message DrmIoctlSyncobjFdToHandleReply 187 {
+head(128):
+	Errors error;
+	uint32 handle;
+}
+
+// Implements both DRM_IOCTL_SYNCOBJ_WAIT (with empty points) and DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT.
+message DrmIoctlSyncobjWaitRequest 188 {
+head(128):
+	uint32 flags;
+	int64 timeout_nsec;
+tail:
+	uint32[] handles;
+	uint64[] points;
+}
+
+message DrmIoctlSyncobjWaitReply 189 {
+head(128):
+	Errors error;
+	// Set if the wait timed out (and error is SUCCESS).
+	uint8 timed_out;
+	uint32 first_signaled;
+}
+
+message DrmIoctlSyncobjResetRequest 190 {
+head(128):
+tail:
+	uint32[] handles;
+}
+
+message DrmIoctlSyncobjResetReply 191 {
+head(128):
+	Errors error;
+}
+
+// Implements both DRM_IOCTL_SYNCOBJ_SIGNAL (with empty points) and DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL.
+message DrmIoctlSyncobjSignalRequest 192 {
+head(128):
+tail:
+	uint32[] handles;
+	uint64[] points;
+}
+
+message DrmIoctlSyncobjSignalReply 193 {
+head(128):
+	Errors error;
+}
+
+// The reply is followed by a buffer that contains one uint64 point per handle.
+message DrmIoctlSyncobjQueryRequest 194 {
+head(128):
+	uint32 flags;
+tail:
+	uint32[] handles;
+}
+
+message DrmIoctlSyncobjQueryReply 195 {
+head(128):
+	Errors error;
+}
+
+message DrmIoctlSyncobjTransferRequest 196 {
+head(128):
+	uint32 src_handle;
+	uint32 dst_handle;
+	uint64 src_point;
+	uint64 dst_point;
+	uint32 flags;
+}
+
+message DrmIoctlSyncobjTransferReply 197 {
+head(128):
+	Errors error;
+}
+
 // Driver ioctls of virtio-gpu (DRM_IOCTL_VIRTGPU_*). These are only sent on fds
 // with posix::fdPersonalityDrmVirtgpu.
 
@@ -1450,8 +1567,9 @@ head(128):
 	uint64 offset;
 }
 
-// The request is followed by a buffer of `size` bytes containing the command stream
-// and a buffer of `num_bo_handles` uint32 BO handles.
+// The request is followed by a buffer of `size` bytes containing the command stream,
+// a buffer of `num_bo_handles` uint32 BO handles and buffers of `num_in_syncobjs` and
+// `num_out_syncobjs` struct drm_virtgpu_execbuffer_syncobj.
 message DrmVirtgpuExecbufferRequest 159 {
 head(128):
 	uint32 flags;

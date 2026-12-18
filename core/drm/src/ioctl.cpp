@@ -205,6 +205,9 @@ struct drm_core::File::HandleIoctl {
 			resp.set_value(DRM_PRIME_CAP_IMPORT | DRM_PRIME_CAP_EXPORT);
 			if (logDrmRequests)
 				std::println("\tCAP_PRIME supported");
+		} else if (req.capability() == DRM_CAP_SYNCOBJ
+				|| req.capability() == DRM_CAP_SYNCOBJ_TIMELINE) {
+			resp.set_value(self->_device->getSyncobjSupport());
 		} else if (req.capability() == DRM_CAP_ADDFB2_MODIFIERS) {
 			resp.set_value(self->_device->getAddFb2ModifiersSupport());
 			if (logDrmRequests)
@@ -1723,6 +1726,407 @@ struct drm_core::File::HandleIoctl {
 		logBragiReply(resp);
 			co_return {};
 	}
+
+	// Resolves all handles. Returns std::nullopt if any of them does not refer to a syncobj.
+	static std::optional<std::vector<std::shared_ptr<drm_core::Syncobj>>>
+	resolveSyncobjHandles(drm_core::File *self, const std::vector<uint32_t> &handles) {
+		std::vector<std::shared_ptr<drm_core::Syncobj>> syncobjs;
+		for (auto handle : handles) {
+			auto syncobj = self->resolveSyncobjHandle(handle);
+			if (!syncobj)
+				return std::nullopt;
+			syncobjs.push_back(std::move(syncobj));
+		}
+		return syncobjs;
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjCreateRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjCreateReply resp;
+
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if (req.flags() & ~DRM_SYNCOBJ_CREATE_SIGNALED) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		} else {
+			auto syncobj = std::make_shared<drm_core::Syncobj>();
+			if (req.flags() & DRM_SYNCOBJ_CREATE_SIGNALED)
+				syncobj->replaceFences({});
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+			resp.set_handle(self->createSyncobjHandle(std::move(syncobj)));
+		}
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjDestroyRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjDestroyReply resp;
+
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if (self->_syncobjs.erase(req.handle())) {
+			self->_syncobjAllocator.free(req.handle());
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		} else {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		}
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjHandleToFdRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+
+		auto [proc_creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
+		HEL_CHECK(proc_creds.error());
+
+		if (!self->_device->getSyncobjSupport()) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED);
+			co_return {};
+		}
+		if (req.flags() & ~DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			co_return {};
+		}
+
+		auto syncobj = self->resolveSyncobjHandle(req.handle());
+		if (!syncobj) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND);
+			co_return {};
+		}
+
+		std::expected<int, managarm::fs::Errors> fd;
+		if (req.flags() & DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) {
+			auto fences = syncobj->findFences(0);
+			if (!fences) {
+				co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+						managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
+			fd = co_await drm_core::createSyncFile(self->_device, std::move(*fences),
+					proc_creds.credentials());
+		} else {
+			fd = co_await drm_core::createSyncobjFile(self->_device, std::move(syncobj),
+					proc_creds.credentials());
+		}
+		if (!fd) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation, fd.error());
+			co_return {};
+		}
+
+		managarm::fs::DrmIoctlSyncobjHandleToFdReply resp;
+		resp.set_error(managarm::fs::Errors::SUCCESS);
+		resp.set_fd(*fd);
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjFdToHandleRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjFdToHandleReply resp;
+
+		auto [creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
+		HEL_CHECK(creds.error());
+
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if (req.flags() & ~DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		} else if (req.flags() & DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE) {
+			// Like on Linux, this replaces the fences of an existing syncobj.
+			auto syncobj = self->resolveSyncobjHandle(req.handle());
+			// Fails for sync_files of other devices (like SYNC_IOC_MERGE).
+			auto file = self->_device->findSyncFile(creds.credentials());
+			if (!syncobj) {
+				resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+			} else if (!file) {
+				resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			} else {
+				syncobj->replaceFences(file->fences());
+				resp.set_error(managarm::fs::Errors::SUCCESS);
+				resp.set_handle(req.handle());
+			}
+		} else {
+			auto file = self->_device->findSyncobjFile(creds.credentials());
+			if (!file) {
+				resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			} else {
+				resp.set_error(managarm::fs::Errors::SUCCESS);
+				resp.set_handle(self->createSyncobjHandle(file->syncobj()));
+			}
+		}
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjWaitRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble preamble,
+		drm_core::File *self
+	) {
+		auto tail = co_await dispatchTail(req, conversation, preamble);
+		if (!tail)
+			co_return std::unexpected{tail.error()};
+		logBragiRequest(req);
+
+		constexpr uint32_t supportedFlags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL
+				| DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE
+				| DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE;
+
+		auto &handles = req.handles();
+		auto &points = req.points();
+		if (!self->_device->getSyncobjSupport()) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED);
+			co_return {};
+		}
+		if ((req.flags() & ~supportedFlags)
+				|| (!points.empty() && points.size() != handles.size())) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			co_return {};
+		}
+
+		auto syncobjs = resolveSyncobjHandles(self, handles);
+		if (!syncobjs) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND);
+			co_return {};
+		}
+
+		std::vector<drm_core::SyncobjWait> waits;
+		for (size_t i = 0; i < handles.size(); ++i) {
+			uint64_t point = points.empty() ? 0 : points[i];
+			// Like on Linux, all fences must be submitted unless we are asked to wait for that.
+			if (!(req.flags() & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)
+					&& !(*syncobjs)[i]->findFences(point)) {
+				co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+						managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				co_return {};
+			}
+			waits.push_back({std::move((*syncobjs)[i]), point});
+		}
+
+		// Deadline hints (DRM_SYNCOBJ_WAIT_FLAGS_WAIT_DEADLINE) are ignored, like for sync_files.
+		auto deadline = static_cast<uint64_t>(std::max(req.timeout_nsec(), int64_t{0}));
+		auto first = co_await drm_core::waitSyncobjs(std::move(waits),
+				req.flags() & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
+				req.flags() & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE, deadline);
+
+		managarm::fs::DrmIoctlSyncobjWaitReply resp;
+		resp.set_error(managarm::fs::Errors::SUCCESS);
+		resp.set_timed_out(!first);
+		resp.set_first_signaled(first.value_or(0));
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjResetRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble preamble,
+		drm_core::File *self
+	) {
+		auto tail = co_await dispatchTail(req, conversation, preamble);
+		if (!tail)
+			co_return std::unexpected{tail.error()};
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjResetReply resp;
+
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if (req.handles().empty()) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		} else if (auto syncobjs = resolveSyncobjHandles(self, req.handles()); !syncobjs) {
+			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+		} else {
+			for (auto &syncobj : *syncobjs)
+				syncobj->reset();
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjSignalRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble preamble,
+		drm_core::File *self
+	) {
+		auto tail = co_await dispatchTail(req, conversation, preamble);
+		if (!tail)
+			co_return std::unexpected{tail.error()};
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjSignalReply resp;
+
+		auto &points = req.points();
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if (req.handles().empty()
+				|| (!points.empty() && points.size() != req.handles().size())) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		} else if (auto syncobjs = resolveSyncobjHandles(self, req.handles()); !syncobjs) {
+			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+		} else {
+			// Like on Linux, TIMELINE_SIGNAL appends a point even for point 0.
+			for (size_t i = 0; i < syncobjs->size(); ++i) {
+				if (points.empty())
+					(*syncobjs)[i]->replaceFences({});
+				else
+					(*syncobjs)[i]->addPoint(points[i], {});
+			}
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjQueryRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble preamble,
+		drm_core::File *self
+	) {
+		auto tail = co_await dispatchTail(req, conversation, preamble);
+		if (!tail)
+			co_return std::unexpected{tail.error()};
+		logBragiRequest(req);
+		managarm::fs::DrmIoctlSyncobjQueryReply resp;
+
+		std::vector<uint64_t> points;
+		if (!self->_device->getSyncobjSupport()) {
+			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
+		} else if ((req.flags() & ~DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED) || req.handles().empty()) {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		} else if (auto syncobjs = resolveSyncobjHandles(self, req.handles()); !syncobjs) {
+			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
+		} else {
+			for (auto &syncobj : *syncobjs)
+				points.push_back(syncobj->query(req.flags() & DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED));
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}
+
+		auto [send_resp, send_points] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
+			helix_ng::sendBuffer(points.data(), points.size() * sizeof(uint64_t))
+		);
+		HEL_CHECK(send_resp.error());
+		HEL_CHECK(send_points.error());
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmIoctlSyncobjTransferRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+
+		if (!self->_device->getSyncobjSupport()) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED);
+			co_return {};
+		}
+		if (req.flags() & ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			co_return {};
+		}
+
+		auto src = self->resolveSyncobjHandle(req.src_handle());
+		auto dst = self->resolveSyncobjHandle(req.dst_handle());
+		if (!src || !dst) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND);
+			co_return {};
+		}
+
+		auto fences = src->findFences(req.src_point());
+		while (!fences && (req.flags() & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)) {
+			co_await src->waitSubmitted(req.src_point());
+			fences = src->findFences(req.src_point());
+		}
+		if (!fences) {
+			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			co_return {};
+		}
+
+		dst->submit(req.dst_point(), std::move(*fences));
+
+		managarm::fs::DrmIoctlSyncobjTransferReply resp;
+		resp.set_error(managarm::fs::Errors::SUCCESS);
+
+		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(send_resp.error());
+		logBragiReply(resp);
+		co_return {};
+	}
 };
 
 namespace {
@@ -1772,7 +2176,16 @@ using CoreIoctlRequests = IoctlRequests<
 	managarm::fs::DrmIoctlAtomicRequest,
 	managarm::fs::DrmIoctlPrimeHandleToFdRequest,
 	managarm::fs::DrmIoctlPrimeFdToHandleRequest,
-	managarm::fs::DrmIoctlGemCloseRequest
+	managarm::fs::DrmIoctlGemCloseRequest,
+	managarm::fs::DrmIoctlSyncobjCreateRequest,
+	managarm::fs::DrmIoctlSyncobjDestroyRequest,
+	managarm::fs::DrmIoctlSyncobjHandleToFdRequest,
+	managarm::fs::DrmIoctlSyncobjFdToHandleRequest,
+	managarm::fs::DrmIoctlSyncobjWaitRequest,
+	managarm::fs::DrmIoctlSyncobjResetRequest,
+	managarm::fs::DrmIoctlSyncobjSignalRequest,
+	managarm::fs::DrmIoctlSyncobjQueryRequest,
+	managarm::fs::DrmIoctlSyncobjTransferRequest
 >;
 
 } // namespace

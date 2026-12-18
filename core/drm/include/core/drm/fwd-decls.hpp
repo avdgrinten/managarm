@@ -21,4 +21,6 @@ namespace drm_core {
 	struct File;
 	struct Fence;
 	struct SyncFile;
+	struct Syncobj;
+	struct SyncobjFile;
 }

@@ -21,6 +21,7 @@
 #include "device.hpp"
 #include "range-allocator.hpp"
 #include "property.hpp"
+#include "syncobj.hpp"
 
 #include <libdrm/drm.h>
 #include <libdrm/drm_mode.h>
@@ -84,6 +85,9 @@ struct File {
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t>
 	importBufferObject(helix_ng::Credentials creds);
 
+	uint32_t createSyncobjHandle(std::shared_ptr<Syncobj> syncobj);
+	std::shared_ptr<Syncobj> resolveSyncobjHandle(uint32_t handle);
+
 	/**
 	 * Add an @p event to the queue of pending events to be read by userspace.
 	 *
@@ -125,6 +129,9 @@ private:
 	std::unordered_map<uint32_t, std::shared_ptr<BufferObject>> _buffers;
 	// id allocator for mapping BufferObjects
 	id_allocator<uint32_t> _allocator;
+
+	std::unordered_map<uint32_t, std::shared_ptr<Syncobj>> _syncobjs;
+	id_allocator<uint32_t> _syncobjAllocator;
 
 	// Event queuing structures.
 	bool _isBlocking = true;
@@ -193,6 +200,27 @@ private:
 // processCredentials. Returns the fd.
 async::result<std::expected<int, managarm::fs::Errors>> createSyncFile(std::shared_ptr<Device> device,
 		std::vector<std::shared_ptr<Fence>> fences, helix_ng::Credentials processCredentials);
+
+// The fd of a Syncobj (that DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD exports to share it across Files).
+struct SyncobjFile {
+	SyncobjFile(std::shared_ptr<Device> device, std::shared_ptr<Syncobj> syncobj,
+			helix_ng::Credentials creds);
+	~SyncobjFile();
+
+	const std::shared_ptr<Syncobj> &syncobj() {
+		return _syncobj;
+	}
+
+private:
+	std::shared_ptr<Device> _device;
+	std::shared_ptr<Syncobj> _syncobj;
+	helix_ng::Credentials _creds;
+};
+
+// Creates a SyncobjFile for syncobj and installs it as a new fd into the process identified by
+// processCredentials. Returns the fd.
+async::result<std::expected<int, managarm::fs::Errors>> createSyncobjFile(std::shared_ptr<Device> device,
+		std::shared_ptr<Syncobj> syncobj, helix_ng::Credentials processCredentials);
 
 struct Configuration {
 	virtual ~Configuration() = default;
