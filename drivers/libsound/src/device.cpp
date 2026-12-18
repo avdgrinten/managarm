@@ -315,6 +315,8 @@ struct DeviceFile {
 			updatePosition();
 	}
 
+	void releaseStream();
+
 	void periodCallback();
 
 	async::result<frg::expected<protocols::fs::Error, size_t>> writeFrames(const std::vector<uint8_t> &data);
@@ -454,6 +456,18 @@ void DeviceFile::notifyPollTransition() {
 	lastPollStatus = pollStatus;
 	++eventSequence;
 	eventBell.raise();
+}
+
+void DeviceFile::releaseStream() {
+	if (auto stream = device->attachedStream) {
+		auto status = stream->pause();
+		assert(status);
+		stream->isPaused = true;
+		status = stream->stop();
+		assert(status);
+		stream->isReady = false;
+		device->attachedStream = nullptr;
+	}
 }
 
 async::result<frg::expected<protocols::fs::Error, size_t>> DeviceFile::writeFrames(const std::vector<uint8_t> &data) {
@@ -1180,15 +1194,7 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 		resp.set_result(0);
 
-		if (auto stream = self->device->attachedStream) {
-			auto status = stream->pause();
-			assert(status);
-			stream->isPaused = true;
-			status = stream->stop();
-			assert(status);
-			stream->isReady = false;
-			self->device->attachedStream = nullptr;
-		}
+		self->releaseStream();
 
 		self->status->state = SNDRV_PCM_STATE_OPEN;
 		self->notifyPollTransition();
