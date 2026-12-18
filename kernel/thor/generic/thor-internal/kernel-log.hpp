@@ -6,6 +6,18 @@
 
 namespace thor {
 
+// LogHandlers access their hardware through this class.
+struct LogPermit {
+	// Runs f, which must be a short hardware access, e.g., it must not poll until a device is ready.
+	// Returns false if the LogHandler should return to its caller without accessing the hardware again.
+	template<typename F>
+	requires std::invocable<F>
+	bool access(F f) {
+		f();
+		return true;
+	}
+};
+
 void postLogRecord(frg::string_view record, bool expedited);
 void flushLogHandler(LogHandler *handler);
 // Emits the records that remain in the log ring.

@@ -64,8 +64,9 @@ namespace {
 
 	bool emitLogFromRing() {
 		return dispatchLogFromRing([] (frg::string_view record) {
+			LogPermit permit;
 			for (const auto &it : globalLogList)
-				it->emit(record);
+				it->emit(permit, record);
 		});
 	}
 
@@ -77,8 +78,9 @@ namespace {
 	}
 
 	void flushLogHandlers() {
+		LogPermit permit;
 		for (const auto &it : globalLogList)
-			it->flush();
+			it->flush(permit);
 	}
 
 	void flushUrgentLogHandlers() {
@@ -224,7 +226,8 @@ void flushLogHandler(LogHandler *handler) {
 	StatelessIrqLock irqLock;
 	auto emitLock = frg::guard(&emitMutex);
 
-	handler->flush();
+	LogPermit permit;
+	handler->flush(permit);
 }
 
 coroutine<void> waitForLog(uint64_t deqPtr) {

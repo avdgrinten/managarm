@@ -40,11 +40,13 @@ constinit frg::intrusive_rcu_list<
 > globalLogList;
 
 void LogHandler::emitUrgent(frg::string_view record) {
-	emit(record);
+	LogPermit permit;
+	emit(permit, record);
 }
 
 void LogHandler::flushUrgent() {
-	flush();
+	LogPermit permit;
+	flush(permit);
 }
 
 void enableLogHandler(LogHandler *sink) {

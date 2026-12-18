@@ -3,6 +3,7 @@
 #include <eir/interface.hpp>
 #include <thor-internal/arch/debug.hpp>
 #include <thor-internal/elf-notes.hpp>
+#include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 #include <uart/uart.hpp>
 
@@ -43,37 +44,46 @@ static initgraph::Task registerBootUartTask{&globalInitEngine, "arm.register-boo
 	}
 };
 
-void UartLogHandler::emit(frg::string_view record) {
+void UartLogHandler::emit(LogPermit &permit, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	print(msg);
+	print(permit, msg);
 }
 
 void UartLogHandler::emitUrgent(frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	print("URGENT: ", false);
-	print(msg);
+	LogPermit permit;
+	print(permit, "URGENT: ", false);
+	print(permit, msg);
 }
 
-void UartLogHandler::print(frg::string_view line, bool printNL) {
-	// Output is lost while the UART is suspended.
-	if (isSuspended())
-		return;
+void UartLogHandler::print(LogPermit &permit, frg::string_view line, bool printNL) {
 	std::visit(
 	    frg::overloaded{
 	        [](std::monostate) { __builtin_trap(); },
 	        [&](auto &inner) {
+		        auto write = [&](char c) {
+			        bool done = false;
+			        while (!done) {
+				        // Output is lost while the UART is suspended.
+				        auto granted =
+				            permit.access([&] { done = isSuspended() || inner.tryWrite(c); });
+				        if (!granted)
+					        return;
+			        }
+		        };
+
 		        for (size_t i = 0; i < line.size(); ++i) {
 			        auto c = line[i];
 			        if (c == '\n') {
-				        inner.write('\r');
-				        inner.write('\n');
+				        write('\r');
+				        write('\n');
 			        } else {
-				        inner.write(c);
+				        write(c);
 			        }
 		        }
 		        if (printNL) {
-			        inner.write('\r');
-			        inner.write('\n');
+			        write('\r');
+			        write('\n');
 		        }
 	        }
 	    },

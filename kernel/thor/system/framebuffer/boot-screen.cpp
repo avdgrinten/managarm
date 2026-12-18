@@ -100,16 +100,17 @@ BootScreen::BootScreen(TextDisplay *display)
 	_height = _display->getHeight();
 }
 
-void BootScreen::emit(frg::string_view) {
+void BootScreen::emit(LogPermit &, frg::string_view) {
 	// postLogRecord() posted the record to the log ring already; redraw() renders from there.
 }
 
-void BootScreen::flush() {
-	redrawUntilStable();
+void BootScreen::flush(LogPermit &permit) {
+	redrawUntilStable(permit);
 }
 
 void BootScreen::flushUrgent() {
-	redrawUntilStable();
+	LogPermit permit;
+	redrawUntilStable(permit);
 	_urgentGen.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -136,11 +137,12 @@ void BootScreen::showPanic() {
 	}
 
 	// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
+	LogPermit permit;
 	auto topPtr = _topPtr.load(std::memory_order_relaxed);
-	redraw(topPtr);
+	redraw(permit, topPtr);
 }
 
-void BootScreen::redrawUntilStable() {
+void BootScreen::redrawUntilStable(LogPermit &permit) {
 	uint64_t expectedTopPtr;
 	uint64_t topPtr;
 	while(true) {
@@ -150,7 +152,8 @@ void BootScreen::redrawUntilStable() {
 
 		expectedTopPtr = _topPtr.load(std::memory_order_relaxed);
 		topPtr = expectedTopPtr;
-		redraw(topPtr);
+		if(!redraw(permit, topPtr))
+			return;
 
 		// A nested flushUrgent() may have rendered records that this redraw() did not account for.
 		// Redraw again if this happens such that we don't draw stale logs over new logs.
@@ -165,7 +168,7 @@ void BootScreen::redrawUntilStable() {
 
 // Note: this function must be reentrancy-safe.
 //       It only operates on local state and the global log ring (which can be read lock-free).
-void BootScreen::redraw(uint64_t &topPtr) {
+bool BootScreen::redraw(LogPermit &permit, uint64_t &topPtr) {
 	char buffer[logLineLength];
 
 	// Read this only once: showPanic() may change it while other CPUs are redrawing.
@@ -193,14 +196,18 @@ void BootScreen::redraw(uint64_t &topPtr) {
 		if(!success)
 			break;
 
-		renderLine(reservedRows + y, {buffer, size});
+		if(!permit.access([&] { renderLine(reservedRows + y, {buffer, size}); }))
+			return false;
 		ptr = nextPtr;
 		y++;
 	}
 
 	// Clear the rows that no record is rendered to.
-	for(y += reservedRows; y < _height; y++)
-		_display->setBlanks(0, y, _width, -1);
+	for(y += reservedRows; y < _height; y++) {
+		if(!permit.access([&] { _display->setBlanks(0, y, _width, -1); }))
+			return false;
+	}
+	return true;
 }
 
 size_t BootScreen::countRecords(uint64_t &topPtr) {

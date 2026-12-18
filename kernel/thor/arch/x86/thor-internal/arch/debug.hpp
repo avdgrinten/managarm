@@ -56,7 +56,7 @@ struct PIOLogHandler final : LogHandler, KernelDevice {
 	constexpr PIOLogHandler()
 	: KernelDevice{"boot-serial"} { }
 
-	void emit(frg::string_view record) override;
+	void emit(LogPermit &permit, frg::string_view record) override;
 	void emitUrgent(frg::string_view record) override;
 
 private:
@@ -69,6 +69,7 @@ private:
 		void flushSerial();
 
 		PIOLogHandler *handler;
+		LogPermit *permit;
 		size_t serialBufferIndex{0};
 		std::array<uint8_t, 16> serialBuffer{};
 	};

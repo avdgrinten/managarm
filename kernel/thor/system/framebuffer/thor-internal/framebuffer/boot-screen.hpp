@@ -41,8 +41,8 @@ struct BootScreen final : public LogHandler {
 
 	BootScreen(TextDisplay *display);
 
-	void emit(frg::string_view record) override;
-	void flush() override;
+	void emit(LogPermit &permit, frg::string_view record) override;
+	void flush(LogPermit &permit) override;
 	void flushUrgent() override;
 
 	// Draws the panic banner above the tail of the log ring.
@@ -51,10 +51,11 @@ struct BootScreen final : public LogHandler {
 
 private:
 	// Redraws until no nested flushUrgent() interfered.
-	void redrawUntilStable();
+	void redrawUntilStable(LogPermit &permit);
 	// Renders the tail of the log ring starting at topPtr.
 	// Updates topPtr to the advanced top pointer.
-	void redraw(uint64_t &topPtr);
+	// Returns false if the permit did not allow to finish the redraw.
+	bool redraw(LogPermit &permit, uint64_t &topPtr);
 	size_t countRecords(uint64_t &topPtr);
 	void renderLine(size_t y, frg::string_view record);
 

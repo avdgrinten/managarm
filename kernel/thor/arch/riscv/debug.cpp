@@ -1,6 +1,7 @@
 #include <arch/mem_space.hpp>
 #include <arch/register.hpp>
 #include <thor-internal/arch/debug.hpp>
+#include <thor-internal/kernel-log.hpp>
 
 namespace thor {
 
@@ -8,11 +9,11 @@ constinit FirmwareLogHandler firmwareLogHandler;
 
 void setupDebugging() { enableLogHandler(&firmwareLogHandler); }
 
-void FirmwareLogHandler::emit(frg::string_view record) {
+void FirmwareLogHandler::emit(LogPermit &permit, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
 	for (size_t i = 0; i < msg.size(); ++i)
-		printChar(msg[i]);
-	printChar('\n');
+		printChar(permit, msg[i]);
+	printChar(permit, '\n');
 }
 
 void FirmwareLogHandler::sbiCall1(int ext, int func, SbiWord arg0) {
@@ -25,10 +26,10 @@ void FirmwareLogHandler::sbiCall1(int ext, int func, SbiWord arg0) {
 		__builtin_trap();
 }
 
-void FirmwareLogHandler::printChar(char c) {
+void FirmwareLogHandler::printChar(LogPermit &permit, char c) {
 	// This firmware call is technically deprecated, but is still
 	// almost always supported
-	sbiCall1(1, 0, c);
+	permit.access([&] { sbiCall1(1, 0, c); });
 }
 
 } // namespace thor

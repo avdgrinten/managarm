@@ -53,6 +53,8 @@ inline frg::tuple<LogMetadata, frg::string_view> destructureLogRecord(frg::strin
 	return {md, msg};
 }
 
+struct LogPermit;
+
 // Synchronous logging sink.
 //
 // Thread safety
@@ -72,13 +74,13 @@ struct LogHandler {
 	//
 	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
-	virtual void emit(frg::string_view record) = 0;
+	virtual void emit(LogPermit &permit, frg::string_view record) = 0;
 
 	// Called after a batch of emit() calls to allow the handler to flush/redraw.
 	//
 	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
-	virtual void flush() {}
+	virtual void flush(LogPermit &) {}
 
 	// Like emit() for logs urgent messages.
 	// The default implementation calls emit().
