@@ -98,7 +98,6 @@ BootScreen::BootScreen(TextDisplay *display)
 : _display{display} {
 	_width = _display->getWidth();
 	_height = _display->getHeight();
-	takesUrgentLogs = true;
 }
 
 void BootScreen::emit(frg::string_view) {

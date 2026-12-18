@@ -54,9 +54,7 @@ namespace thor {
 
 struct PIOLogHandler final : LogHandler, KernelDevice {
 	constexpr PIOLogHandler()
-	: KernelDevice{"boot-serial"} {
-		takesUrgentLogs = true;
-	}
+	: KernelDevice{"boot-serial"} { }
 
 	void emit(frg::string_view record) override;
 	void emitUrgent(frg::string_view record) override;

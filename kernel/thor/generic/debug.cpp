@@ -40,14 +40,10 @@ constinit frg::intrusive_rcu_list<
 > globalLogList;
 
 void LogHandler::emitUrgent(frg::string_view record) {
-	if (!takesUrgentLogs)
-		panic();
 	emit(record);
 }
 
 void LogHandler::flushUrgent() {
-	if (!takesUrgentLogs)
-		panic();
 	flush();
 }
 

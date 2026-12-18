@@ -8,7 +8,7 @@ namespace thor {
 
 void postLogRecord(frg::string_view record, bool expedited);
 void flushLogHandler(LogHandler *handler);
-// Emits the records that remain in the log ring to the handlers that take urgent logs.
+// Emits the records that remain in the log ring.
 // This is called on panic after other CPUs were halted (potentially while they held the
 // logging mutexes), hence it does not take locks.
 void emitLogOnPanic();
