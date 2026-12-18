@@ -1,6 +1,7 @@
 #include <frg/eternal.hpp>
 #include <thor-internal/arch-generic/asid.hpp>
 #include <thor-internal/cpu-state.hpp>
+#include <thor-internal/kernel-log.hpp>
 
 namespace thor {
 
@@ -28,6 +29,10 @@ void setCpuState(CpuData *cpuData, CpuState state) {
 
 		// We cannot raise before we hit online since the IRQ controllers needed to send IPIs are not up yet.
 		cpuStateEvent().raise();
+
+		// The same applies to the log drain fiber. Logs that we emitted synchronously
+		// before we came online may have interrupted it.
+		wakeLogDrain();
 	}
 }
 

@@ -32,16 +32,61 @@ namespace {
 	// or, for expedited logs, in postLogRecord().
 	// ----------------------------------------------------------------------------------
 
-	// Protects against concurrent calls to log handlers.
+	// Protects against concurrent synchronous calls to log handlers.
+	// The drain fiber does not take this mutex, see LogPermit.
 	constinit ReentrancySafeSpinlock emitMutex;
 
-	// Protected by emitMutex but may be used from reentrant contexts.
+	// Advanced both by the drain fiber and by synchronous emission (including reentrant contexts).
 	constinit std::atomic<uint64_t> emitSeq{0};
 
-	// Assumption: !intsAreEnabled().
-	// Assumption: emitMutex is taken.
+	// Number of contexts that are currently emitting logs synchronously.
+	constinit std::atomic<unsigned int> syncEmitters{0};
+
+	// Incremented whenever synchronous emission starts.
+	// This revokes the LogPermit of the drain fiber.
+	constinit std::atomic<uint64_t> syncGeneration{0};
+
+	// Index of the CPU on which the drain fiber is within LogPermit::access() (or -1).
+	constinit std::atomic<int> drainAccessCpu{-1};
+
+	// Set while the drain fiber emits a record, i.e., handlers may be in the middle of a line.
+	// Cleared by the context that emits synchronously if the drain fiber is interrupted.
+	constinit std::atomic<bool> drainMidRecord{false};
+
+	// Keeps the drain fiber from accessing the hardware behind the LogHandlers.
+	struct SyncEmissionScope {
+		SyncEmissionScope() {
+			syncEmitters.fetch_add(1, std::memory_order_relaxed);
+			syncGeneration.fetch_add(1, std::memory_order_release);
+			// Pairs with the fence in LogPermit::beginDrainAccess_():
+			// either the drain fiber observes the new generation or we observe its access.
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+
+			// Accesses are short. However, the drain fiber may have been interrupted during an access.
+			// Hence, this wait must be bounded; see LogPermit. If we hit the bound, the output of that
+			// single access can end up within our output.
+			// This counts iterations since the clock may not be usable in this context.
+			auto self = getCpuData()->cpuIndex;
+			for (size_t i = 0; i < (size_t{1} << 16); ++i) {
+				auto cpu = drainAccessCpu.load(std::memory_order_acquire);
+				if (cpu == -1 || cpu == self)
+					break;
+				frg::detail::loophint();
+			}
+		}
+
+		SyncEmissionScope(const SyncEmissionScope &) = delete;
+
+		~SyncEmissionScope() {
+			syncEmitters.fetch_sub(1, std::memory_order_release);
+		}
+
+		SyncEmissionScope &operator= (const SyncEmissionScope &) = delete;
+	};
+
+	// fn returns whether the record was fully emitted.
 	template<typename F>
-	requires std::invocable<F, frg::string_view>
+	requires std::predicate<F, frg::string_view>
 	bool dispatchLogFromRing(F fn) {
 		auto seq = emitSeq.load(std::memory_order_relaxed);
 		char buffer[logLineLength];
@@ -53,20 +98,25 @@ namespace {
 		if (actualSize < sizeof(LogMetadata))
 			panic();
 		frg::string_view record{buffer, actualSize};
-		fn(record);
+		if (!fn(record))
+			return false;
 
-		// Do a CAS since a reentrant context may have emitted more logs in the meantime.
+		// Do a CAS since another context may have emitted more logs in the meantime.
 		emitSeq.compare_exchange_strong(
 			seq, nextPtr, std::memory_order_relaxed, std::memory_order_relaxed
 		);
 		return true;
 	}
 
-	bool emitLogFromRing() {
-		return dispatchLogFromRing([] (frg::string_view record) {
-			LogPermit permit;
-			for (const auto &it : globalLogList)
-				it->emit(permit, record);
+	void emitRecord(LogPermit &permit, frg::string_view record) {
+		for (const auto &it : globalLogList)
+			it->emit(permit, record);
+	}
+
+	bool emitLogFromRing(LogPermit &permit) {
+		return dispatchLogFromRing([&] (frg::string_view record) {
+			emitRecord(permit, record);
+			return true;
 		});
 	}
 
@@ -74,11 +124,11 @@ namespace {
 		return dispatchLogFromRing([] (frg::string_view record) {
 			for (const auto &it : globalLogList)
 				it->emitUrgent(record);
+			return true;
 		});
 	}
 
-	void flushLogHandlers() {
-		LogPermit permit;
+	void flushLogHandlers(LogPermit &permit) {
 		for (const auto &it : globalLogList)
 			it->flush(permit);
 	}
@@ -88,11 +138,40 @@ namespace {
 			it->flushUrgent();
 	}
 
+	// Emits all records in the log ring and flushes the LogHandlers.
+	// Assumption: !intsAreEnabled().
+	void emitLogSynchronously() {
+		SyncEmissionScope syncScope;
+
+		// We are emitting all remaining events here anyway (without releasing the lock),
+		// so flushing in between records offers little advantages. Simply flush at the end.
+		bool reentrant{emitMutex.owner() == getCpuData()};
+		if (!reentrant) {
+			auto emitLock = frg::guard(&emitMutex);
+			LogPermit permit;
+
+			// Terminate the line that we interrupted by emitting an empty record.
+			// The interrupted record is still in the log ring and will be emitted again.
+			if (drainMidRecord.exchange(false, std::memory_order_relaxed)) {
+				LogMetadata md{.severity = Severity::info};
+				emitRecord(permit, {reinterpret_cast<const char *>(&md), sizeof(LogMetadata)});
+			}
+
+			while (emitLogFromRing(permit))
+				;
+			flushLogHandlers(permit);
+		} else {
+			while (emitUrgentLogFromRing())
+				;
+			flushUrgentLogHandlers();
+		}
+	}
+
 	// ----------------------------------------------------------------------------------
 	// Log draining fiber.
 	// ----------------------------------------------------------------------------------
 
-	// Raised whenever new log records are published.
+	// Raised whenever new log records are published and after logs were emitted synchronously.
 	constinit SelfIntEvent drainEvent;
 
 	// Raised by the drain fiber after each pass over the log ring.
@@ -105,49 +184,69 @@ namespace {
 	// Set by thor.sync-log. The drain fiber still runs to wake up waitForLog() consumers.
 	constinit std::atomic<bool> syncLog{false};
 
+	// Set if the drain fiber needs to flush the LogHandlers even if there are no new records.
+	constinit std::atomic<bool> flushPending{false};
+
+	// Whether the current CPU can raise drainEvent.
+	bool canWakeDrain() {
+		return drainOnline.load(std::memory_order_relaxed)
+				&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	}
+
+	// Returns false if the log ring is empty or if the permit was revoked.
+	bool drainLogFromRing(LogPermit &permit) {
+		return dispatchLogFromRing([&] (frg::string_view record) {
+			drainMidRecord.store(true, std::memory_order_relaxed);
+			emitRecord(permit, record);
+			if (!permit.isValid())
+				return false;
+			drainMidRecord.store(false, std::memory_order_relaxed);
+			return true;
+		});
+	}
+
+	// Emits all records in the log ring and flushes the LogHandlers.
+	void drainLog() {
+		while (true) {
+			// On failure, drainEvent will be raised again once synchronous emission is done.
+			auto permit = LogPermit::tryAcquireForDrain();
+			if (!permit)
+				return;
+
+			// Flush every few records.
+			// Without this, the screen may not be updated for extended periods of time
+			// while the system is emitting a lot of logs.
+			int sinceFlush = 0;
+			while (sinceFlush < recordsBeforeFlush && drainLogFromRing(*permit))
+				++sinceFlush;
+
+			if (flushPending.exchange(false, std::memory_order_relaxed) || sinceFlush) {
+				flushLogHandlers(*permit);
+				if (!permit->isValid())
+					flushPending.store(true, std::memory_order_relaxed);
+			}
+
+			if (sinceFlush < recordsBeforeFlush && permit->isValid())
+				return;
+
+			// Wake waitForLog() even if records keep arriving.
+			drainedEvent.raise();
+		}
+	}
+
 	void runLogDrain() {
 		drainOnline.store(true, std::memory_order_relaxed);
 
 		while(true) {
 			KernelFiber::asyncBlockCurrent(drainEvent.wait());
 
-			int sinceFlush = 0;
-			bool mustWake = false;
-			while(true) {
-				// Wake waitForLog() even if records keep arriving, but not while holding emitMutex.
-				if (mustWake) {
-					drainedEvent.raise();
-					mustWake = false;
-				}
+			while (drainEvent.clear()) {
+				// With thor.sync-log, postLogRecord() emits all records.
+				if (!syncLog.load(std::memory_order_relaxed))
+					drainLog();
 
-				StatelessIrqLock irqLock;
-				auto emitLock = frg::guard(&emitMutex);
-
-				if (emitLogFromRing()) {
-					// Flush every few records.
-					// Without this, the screen may not be updated for extended periods of time
-					// while the system is emitting a lot of logs.
-					++sinceFlush;
-					if (sinceFlush >= recordsBeforeFlush) {
-						flushLogHandlers();
-						sinceFlush = 0;
-						mustWake = true;
-					}
-					continue;
-				} else {
-					// Flush before we sleep again in the even above.
-					if (sinceFlush) {
-						flushLogHandlers();
-						sinceFlush = 0;
-					}
-					mustWake = true;
-				}
-
-				if (!drainEvent.clear())
-					break;
+				drainedEvent.raise();
 			}
-
-			drainedEvent.raise();
 		}
 	}
 
@@ -171,6 +270,36 @@ namespace {
 	};
 } // anonymous namespace
 
+frg::optional<LogPermit> LogPermit::tryAcquireForDrain() {
+	// Load the generation first: synchronous emission that starts after this load revokes the permit.
+	auto generation = syncGeneration.load(std::memory_order_acquire);
+	if (syncEmitters.load(std::memory_order_acquire))
+		return frg::null_opt;
+	return LogPermit{generation};
+}
+
+bool LogPermit::isValid() const {
+	return !drainGeneration_ || syncGeneration.load(std::memory_order_acquire) == *drainGeneration_;
+}
+
+bool LogPermit::beginDrainAccess_() {
+	drainAccessCpu.store(getCpuData()->cpuIndex, std::memory_order_relaxed);
+	// Pairs with the fence in SyncEmissionScope.
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+	if (!isValid()) {
+		drainAccessCpu.store(-1, std::memory_order_release);
+		return false;
+	}
+	return true;
+}
+
+void LogPermit::endDrainAccess_() {
+	// Accesses must be visible before the check whether the permit is still valid.
+	// In particular, this flushes write-combining buffers.
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+	drainAccessCpu.store(-1, std::memory_order_release);
+}
+
 void postLogRecord(frg::string_view record, bool expedited) {
 	RobustIrqLock irqLock;
 
@@ -187,47 +316,48 @@ void postLogRecord(frg::string_view record, bool expedited) {
 		logRing.enqueue(record.data(), record.size());
 	}
 
+	// For expedited logs, we call into log handlers synchronously.
+	auto useThreaded = canWakeDrain();
+	if (!useThreaded || expedited || syncLog.load(std::memory_order_relaxed))
+		emitLogSynchronously();
+
 	// We always wake up the logging thread.
-	auto useThreaded = drainOnline.load(std::memory_order_relaxed)
-			&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	// Do this last since the drain fiber cannot emit logs during synchronous emission.
 	if (useThreaded)
 		drainEvent.raise();
-
-	// For expedited logs, we call into log handlers synchronously.
-	if (!useThreaded || expedited || syncLog.load(std::memory_order_relaxed)) {
-		// We are emitting all remaining events here anyway (without releasing the lock),
-		// so flushing in between records offers little advantages. Simply flush at the end.
-		bool reentrant{emitMutex.owner() == getCpuData()};
-		if (!reentrant) {
-			auto emitLock = frg::guard(&emitMutex);
-
-			while (true) {
-				if (!emitLogFromRing())
-					break;
-			}
-			flushLogHandlers();
-		} else {
-			while (true) {
-				if (!emitUrgentLogFromRing())
-					break;
-			}
-			flushUrgentLogHandlers();
-		}
-	}
 }
 
 void emitLogOnPanic() {
+	SyncEmissionScope syncScope;
 	while(emitUrgentLogFromRing())
 		;
 	flushUrgentLogHandlers();
 }
 
 void flushLogHandler(LogHandler *handler) {
-	StatelessIrqLock irqLock;
-	auto emitLock = frg::guard(&emitMutex);
+	if (drainOnline.load(std::memory_order_relaxed) && !syncLog.load(std::memory_order_relaxed)) {
+		flushPending.store(true, std::memory_order_relaxed);
+		wakeLogDrain();
+		return;
+	}
 
-	LogPermit permit;
-	handler->flush(permit);
+	{
+		StatelessIrqLock irqLock;
+		SyncEmissionScope syncScope;
+		auto emitLock = frg::guard(&emitMutex);
+
+		LogPermit permit;
+		handler->flush(permit);
+	}
+
+	// As in postLogRecord(), the drain fiber cannot emit logs during synchronous emission.
+	wakeLogDrain();
+}
+
+void wakeLogDrain() {
+	RobustIrqLock irqLock;
+	if (canWakeDrain())
+		drainEvent.raise();
 }
 
 coroutine<void> waitForLog(uint64_t deqPtr) {

@@ -65,21 +65,28 @@ struct LogPermit;
 // Logging sinks that make use of extensive kernel infrastructure should perform their work
 // on a kernel thread instead.
 //
+// The log drain fiber calls emit() and flush() with IRQs enabled. While it does so, other contexts
+// (on the same CPU or on other CPUs) can call into the same handler to emit logs synchronously.
+// This revokes the LogPermit of the drain fiber. Hence, handlers must do all hardware accesses
+// within LogPermit::access() and they must keep the state of individual calls on the stack.
+//
 // Log messages
 // ---
 // Note that log messages are _not_ null-terminated, the handler has to respect the length.
 // Also note that the message does not end with a newline.
 struct LogHandler {
 	// Writes a log message to this handler.
+	// If the permit is revoked, the same message is emitted again later.
 	//
-	// This is called with the global logging mutex held.
-	// Calls to emit() and flush() are serialized.
+	// Calls to emit() and flush() are serialized, except that synchronous emission
+	// does not wait for calls by the log drain fiber to return.
 	virtual void emit(LogPermit &permit, frg::string_view record) = 0;
 
 	// Called after a batch of emit() calls to allow the handler to flush/redraw.
+	// If the permit is revoked, flush() is called again later.
 	//
-	// This is called with the global logging mutex held.
-	// Calls to emit() and flush() are serialized.
+	// Calls to emit() and flush() are serialized, except that synchronous emission
+	// does not wait for calls by the log drain fiber to return.
 	virtual void flush(LogPermit &) {}
 
 	// Like emit() for logs urgent messages.
@@ -101,6 +108,8 @@ struct LogHandler {
 	frg::intrusive_rcu_list_hook<LogHandler> hook;
 
 protected:
+	// Handlers must not be destroyed while they are in the globalLogList or afterwards:
+	// the log drain fiber iterates over the list outside of RCU critical sections.
 	~LogHandler() = default;
 };
 

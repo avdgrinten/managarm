@@ -147,6 +147,7 @@ void BootScreen::redrawUntilStable(LogPermit &permit) {
 	uint64_t topPtr;
 	while(true) {
 		// Note: atomic_signal_fence() is enough since we only need to protect against reentrancy on the same CPU.
+		//       Flushes on other CPUs revoke our permit instead.
 		auto gen = _urgentGen.load(std::memory_order_relaxed);
 		std::atomic_signal_fence(std::memory_order_seq_cst);
 
