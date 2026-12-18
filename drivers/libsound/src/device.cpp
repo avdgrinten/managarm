@@ -2,10 +2,12 @@
 #include "rules.hpp"
 
 #include <arch/dma_pool.hpp>
+#include <async/mutex.hpp>
 #include <async/recurring-event.hpp>
 #include <bragi/helpers-all.hpp>
 #include <bragi/helpers-std.hpp>
 #include <core/process-data.hpp>
+#include <frg/mutex.hpp>
 #include <protocols/fs/server.hpp>
 #include <protocols/mbus/client.hpp>
 
@@ -128,6 +130,20 @@ struct DeviceFile {
 
 	static helix::UniqueLane serve(smarter::shared_ptr<DeviceFile> file);
 
+	static async::result<smarter::shared_ptr<DeviceFile>> create(sound::Device *device, bool nonBlock) {
+		auto file = smarter::make_shared<DeviceFile>(device, nonBlock);
+
+		auto statusResult = co_await helix_ng::installMemoryIndirection(file->memory,
+				SNDRV_PCM_MMAP_OFFSET_STATUS, file->statusControlMemory, 0, file->statusMapping.size());
+		HEL_CHECK(statusResult.error());
+		auto controlResult = co_await helix_ng::installMemoryIndirection(file->memory,
+				SNDRV_PCM_MMAP_OFFSET_CONTROL, file->statusControlMemory, file->statusMapping.size(),
+				file->controlMapping.size());
+		HEL_CHECK(controlResult.error());
+
+		co_return file;
+	}
+
 	DeviceFile(sound::Device *device, bool non_block) : device{device}, nonBlock{non_block} {
 		auto pageSize = getpagesize();
 
@@ -135,13 +151,14 @@ struct DeviceFile {
 		size_t controlSize = (sizeof(snd_pcm_mmap_control) + pageSize - 1) & ~(pageSize - 1);
 
 		HelHandle handle;
-		HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), SNDRV_PCM_MMAP_OFFSET_CONTROL_NEW + controlSize, kHelAllocOnDemand, nullptr, &handle));
-
+		HEL_CHECK(helCreateIndirectMemory(SNDRV_PCM_MMAP_OFFSET_CONTROL_NEW + controlSize, &handle));
 		memory = helix::UniqueDescriptor{handle};
 
-		bufferMapping = device->card->pool->realm()->importMemory(memory, 0, SNDRV_PCM_MMAP_OFFSET_STATUS_OLD);
-		statusMapping = helix::Mapping{memory, SNDRV_PCM_MMAP_OFFSET_STATUS, statusSize};
-		controlMapping = helix::Mapping{memory, SNDRV_PCM_MMAP_OFFSET_CONTROL, controlSize};
+		HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), statusSize + controlSize, 0, nullptr, &handle));
+		statusControlMemory = helix::UniqueDescriptor{handle};
+
+		statusMapping = helix::Mapping(statusControlMemory, 0, statusSize);
+		controlMapping = helix::Mapping(statusControlMemory, statusSize, controlSize);
 
 		status = static_cast<snd_pcm_mmap_status *>(statusMapping.get());
 		control = static_cast<snd_pcm_mmap_control *>(controlMapping.get());
@@ -317,13 +334,22 @@ struct DeviceFile {
 
 	void releaseStream();
 
+	async::result<void> allocateBuffer(size_t size);
+	async::result<void> freeBuffer();
+
 	void periodCallback();
 
 	async::result<frg::expected<protocols::fs::Error, size_t>> writeFrames(const std::vector<uint8_t> &data);
 
 	sound::Device *device;
+	// Indirect memory object that clients mmap(); the data area is only backed after HW_PARAMS.
 	helix::UniqueDescriptor memory;
+	helix::UniqueDescriptor statusControlMemory;
+	helix::UniqueDescriptor bufferMemory;
+	size_t bufferMemorySize{};
 	arch::imported_dma_buffer bufferMapping;
+	// Serializes HW_PARAMS, HW_FREE and PREPARE, which suspend while they replace the buffer or stream.
+	async::mutex setupMutex;
 	helix::Mapping statusMapping;
 	helix::Mapping controlMapping;
 	snd_pcm_mmap_status *status;
@@ -468,6 +494,38 @@ void DeviceFile::releaseStream() {
 		stream->isReady = false;
 		device->attachedStream = nullptr;
 	}
+}
+
+async::result<void> DeviceFile::allocateBuffer(size_t size) {
+	assert(!bufferMemorySize);
+	size_t pageSize = getpagesize();
+	size = (size + pageSize - 1) & ~(pageSize - 1);
+
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), size, 0, nullptr, &handle));
+	bufferMemory = helix::UniqueDescriptor{handle};
+	bufferMemorySize = size;
+
+	// Import the backing memory rather than the indirect object, which cannot be locked.
+	bufferMapping = device->card->pool->realm()->importMemory(bufferMemory, 0, size);
+
+	auto result = co_await helix_ng::installMemoryIndirection(memory,
+			SNDRV_PCM_MMAP_OFFSET_DATA, bufferMemory, 0, size);
+	HEL_CHECK(result.error());
+}
+
+async::result<void> DeviceFile::freeBuffer() {
+	if (!bufferMemorySize)
+		co_return;
+
+	// Existing client mappings of the data area fault from now on.
+	auto result = co_await helix_ng::removeMemoryIndirection(memory,
+			SNDRV_PCM_MMAP_OFFSET_DATA, bufferMemorySize);
+	HEL_CHECK(result.error());
+
+	bufferMapping = {};
+	bufferMemory = {};
+	bufferMemorySize = 0;
 }
 
 async::result<frg::expected<protocols::fs::Error, size_t>> DeviceFile::writeFrames(const std::vector<uint8_t> &data) {
@@ -746,11 +804,25 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 
 		fillHwParamsInfo(params);
 
+		co_await self->setupMutex.async_lock();
+		frg::unique_lock setupLock{frg::adopt_lock, self->setupMutex};
+
 		self->hwParams = params.values;
 		self->bufferSizeFrames = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_BUFFER_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
 		self->periodSizeFrames = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_PERIOD_SIZE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
 		self->frameSize = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_FRAME_BITS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min / 8;
 		self->sampleRate = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_RATE - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+
+		// The stream refers to the old buffer, hence it must be stopped before the buffer is freed.
+		self->releaseStream();
+		co_await self->freeBuffer();
+
+		auto bufferBytes = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_BUFFER_BYTES - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
+		if (bufferBytes)
+			co_await self->allocateBuffer(bufferBytes);
+
+		self->status->state = SNDRV_PCM_STATE_SETUP;
+		self->notifyPollTransition();
 
 		managarm::fs::GenericIoctlReply resp;
 
@@ -944,10 +1016,15 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			std::println(std::cout, "libsound: pcm prepare");
 		}
 
-		auto canPrepare = self->status->state == SNDRV_PCM_STATE_OPEN
-				|| self->status->state == SNDRV_PCM_STATE_SETUP
-				|| self->status->state == SNDRV_PCM_STATE_PREPARED
-				|| self->status->state == SNDRV_PCM_STATE_XRUN;
+		co_await self->setupMutex.async_lock();
+		frg::unique_lock setupLock{frg::adopt_lock, self->setupMutex};
+
+		// HW_FREE frees the buffer but leaves the hardware parameters in place.
+		auto canPrepare = self->bufferMemorySize
+				&& (self->status->state == SNDRV_PCM_STATE_OPEN
+					|| self->status->state == SNDRV_PCM_STATE_SETUP
+					|| self->status->state == SNDRV_PCM_STATE_PREPARED
+					|| self->status->state == SNDRV_PCM_STATE_XRUN);
 
 		if (canPrepare) {
 			auto &fmtBits = self->hwParams.masks[SNDRV_PCM_HW_PARAM_FORMAT].bits;
@@ -1194,7 +1271,11 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 		resp.set_result(0);
 
+		co_await self->setupMutex.async_lock();
+		frg::unique_lock setupLock{frg::adopt_lock, self->setupMutex};
+
 		self->releaseStream();
+		co_await self->freeBuffer();
 
 		self->status->state = SNDRV_PCM_STATE_OPEN;
 		self->notifyPollTransition();
@@ -1279,7 +1360,7 @@ async::detached serveDevice(sound::Device *device,
 		req.ParseFromArray(recv_req.data(), recv_req.length());
 		recv_req.reset();
 		if (req.req_type() == managarm::fs::CntReqType::DEV_OPEN) {
-			auto file = smarter::make_shared<DeviceFile>(device,
+			auto file = co_await DeviceFile::create(device,
 					req.flags() & managarm::fs::OpenFlags::OF_NONBLOCK);
 			auto remote_lane = DeviceFile::serve(file);
 
