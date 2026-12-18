@@ -1718,3 +1718,12 @@ head(128):
 tail:
 	string link_name;
 }
+
+message UnmountRequest 198 {
+head(128):
+}
+
+message UnmountResponse 199 {
+head(128):
+	Errors error;
+}
