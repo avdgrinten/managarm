@@ -1280,7 +1280,7 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 	memcpy(&sf.ucontext.uc_sigmask, &rawProcessMask, sizeof(rawProcessMask));
 
 	if (!(handling.handler.flags & signalReentrant))
-		rawHandlerMask |= (1 << (item->signalNumber - 1));
+		rawHandlerMask |= (UINT64_C(1) << (item->signalNumber - 1));
 
 	process->setSignalMask(rawHandlerMask);
 
