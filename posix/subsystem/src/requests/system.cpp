@@ -236,6 +236,10 @@ HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
 		auto e = co_await view->getOrigin()->getTarget()->superblock()->synchronize(protocols::fs::SynchronizeFlags::none);
 		if(e != Error::success)
 			std::cout << "posix: Failed to synchronize superblock on unmount" << std::endl;
+
+		auto released = view->superblockReleased();
+		view = nullptr;
+		co_await released->wait();
 	}
 
 	logRequest(logRequests, self, "UNMOUNT", "succeeded");

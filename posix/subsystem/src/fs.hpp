@@ -143,10 +143,8 @@ private:
 };
 
 struct FsSuperblock {
-protected:
-	~FsSuperblock() = default;
+	virtual ~FsSuperblock() = default;
 
-public:
 	virtual async::result<Error> synchronize(protocols::fs::SynchronizeFlags flags);
 
 	virtual FutureMaybe<smarter::shared_ptr<FsNode>> createRegular(Process *) = 0;
@@ -156,6 +154,8 @@ public:
 	virtual async::result<frg::expected<Error, FsStats>> getFsStats() = 0;
 	virtual std::string getFsType() = 0;
 	virtual dev_t deviceNumber() = 0;
+
+	virtual async::result<bool> inactive() { co_return false; }
 };
 
 FsSuperblock *getAnonymousSuperblock();

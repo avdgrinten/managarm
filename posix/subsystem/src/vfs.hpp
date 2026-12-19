@@ -9,6 +9,7 @@
 #include <atomic>
 
 #include <async/mutex.hpp>
+#include <async/oneshot-event.hpp>
 #include <async/result.hpp>
 #include <hel.h>
 #include <sys/mount.h>
@@ -83,6 +84,8 @@ struct MountView : std::enable_shared_from_this<MountView> {
 		deviceLink_{std::move(deviceLink)}
 	{ }
 
+	~MountView();
+
 	uint64_t mountId() const {
 		return mountId_;
 	}
@@ -136,6 +139,10 @@ struct MountView : std::enable_shared_from_this<MountView> {
 
 	async::result<std::expected<void, Error>> unmount(uint64_t flags);
 
+	std::shared_ptr<async::oneshot_event> superblockReleased() const {
+		return superblockReleased_;
+	}
+
 	std::shared_ptr<MountView> getMount(smarter::shared_ptr<FsLink, LinkRc> link) const;
 
 	struct Compare {
@@ -172,6 +179,7 @@ private:
 	smarter::shared_ptr<FsLink, LinkRc> _anchor;
 	smarter::shared_ptr<FsLink, LinkRc> _origin;
 	ViewPath deviceLink_;
+	std::shared_ptr<async::oneshot_event> superblockReleased_ = std::make_shared<async::oneshot_event>();
 	mutable std::shared_mutex _mutex;
 	// Protected by _mutex.
 	std::set<std::shared_ptr<MountView>, Compare> _mounts;
