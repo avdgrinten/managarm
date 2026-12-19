@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -458,6 +459,12 @@ struct std::formatter<SignalHandler> : std::formatter<string_view> {
 		);
 	}
 };
+
+// The bit of signal sn in a 64-bit signal set.
+constexpr uint64_t signalBit(int sn) {
+	assert(sn >= 1 && sn <= 64);
+	return UINT64_C(1) << (sn - 1);
+}
 
 struct SignalItem {
 	int signalNumber;

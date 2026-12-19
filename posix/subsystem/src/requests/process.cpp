@@ -554,7 +554,7 @@ HandleRequest::operator()(managarm::posix::SigactionRequest &&req,
 		// This function does *not* drop delayedSignals (if we did, we would cause spurious EINTR).
 
 		for (auto &thread : self->threadGroup()->threads())
-			while (auto item = thread->tryFetchSignal(UINT64_C(1) << (signo - 1)))
+			while (auto item = thread->tryFetchSignal(signalBit(signo)))
 				delete item;
 	};
 

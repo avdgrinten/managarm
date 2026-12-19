@@ -1004,7 +1004,7 @@ void SignalQueue::issueSignal(int sn, SignalInfo info, uint64_t seq) {
 
 	slots_[sn - 1].raiseSeq = seq;
 	slots_[sn - 1].asyncQueue.push_back(item);
-	activeSet_ |= (UINT64_C(1) << (sn - 1));
+	activeSet_ |= signalBit(sn);
 }
 
 void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
@@ -1076,9 +1076,9 @@ Process::pollSignal(uint64_t in_seq, uint64_t mask, async::cancellation_token ca
 	uint64_t edges = 0;
 	for(int sn = 1; sn <= 64; sn++) {
 		if (signalQueue.slots_[sn - 1].raiseSeq > in_seq)
-			edges |= UINT64_C(1) << (sn - 1);
+			edges |= signalBit(sn);
 		else if (tg->signalQueue().slots_[sn - 1].raiseSeq > in_seq)
-			edges |= UINT64_C(1) << (sn - 1);
+			edges |= signalBit(sn);
 	}
 
 	co_return PollSignalResult{tg->currentSignalSeq_, edges & mask};
@@ -1092,7 +1092,7 @@ CheckSignalResult Process::checkSignal() {
 SignalItem * Process::tryFetchSignal(uint64_t mask) {
 	std::lock_guard lock{threadGroup()->signalMutex_};
 	for(int sn = 1; sn <= 64; sn++) {
-		if(!(mask & (UINT64_C(1) << (sn - 1))))
+		if(!(mask & signalBit(sn)))
 			continue;
 
 		// is there a pending signal on the thread queue?
@@ -1100,7 +1100,7 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			auto item = signalQueue.slots_[sn - 1].asyncQueue.front();
 			signalQueue.slots_[sn - 1].asyncQueue.pop_front();
 			if(signalQueue.slots_[sn - 1].asyncQueue.empty())
-				signalQueue.activeSet_ &= ~(UINT64_C(1) << (sn - 1));
+				signalQueue.activeSet_ &= ~signalBit(sn);
 			return item;
 		}
 
@@ -1109,7 +1109,7 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			auto item = threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.front();
 			threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.pop_front();
 			if(threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.empty())
-				threadGroup()->signalQueue_.activeSet_ &= ~(UINT64_C(1) << (sn - 1));
+				threadGroup()->signalQueue_.activeSet_ &= ~signalBit(sn);
 			return item;
 		}
 	}
@@ -1280,7 +1280,7 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 	memcpy(&sf.ucontext.uc_sigmask, &rawProcessMask, sizeof(rawProcessMask));
 
 	if (!(handling.handler.flags & signalReentrant))
-		rawHandlerMask |= (UINT64_C(1) << (item->signalNumber - 1));
+		rawHandlerMask |= signalBit(item->signalNumber);
 
 	process->setSignalMask(rawHandlerMask);
 
@@ -3138,7 +3138,7 @@ Error ControllingTerminalState::setForegroundGroupOf(Process *process, pid_t pgi
 	auto sigttouHandler = process->threadGroup()->signalContext()->getHandler(SIGTTOU);
 	if (ownGroup == session->foregroundGroup_
 			|| sigttouHandler.disposition == SignalDisposition::ignore
-			|| (process->signalMask() & (1 << (SIGTTOU - 1)))) {
+			|| (process->signalMask() & signalBit(SIGTTOU))) {
 		// POSIX: If the calling thread is blocking SIGTTOU signals or the process is
 		// ignoring SIGTTOU signals, the process shall be allowed to perform
 		// the operation.
