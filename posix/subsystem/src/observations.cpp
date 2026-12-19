@@ -46,14 +46,22 @@ async::result<bool> handlePendingSignalsFromObservation(Process *self) {
 	if constexpr (logSignals)
 		std::println("posix: checking if we should raise pending signals; delayedSignal={}", bool(self->delayedSignal));
 
-	if (self->delayedSignal) {
-		// A delayedSignal is handled by superSigRaise before calling into this function.
-		// For other observations, if there is a delayedSignal, we cannot accept other signals
-		// until the delayedSignal has been handled.
-		co_return true;
-	}
-
 	while (true) {
+		// Signals that arrive while the group is stopped stay pending until it is continued.
+		co_await self->parkWhileStopped();
+		// Resuming from a supercall does not handle the latched interrupt, so terminate here.
+		if (self->forceTermination) {
+			co_await self->terminate();
+			co_return false;
+		}
+
+		if (self->delayedSignal) {
+			// A delayedSignal is handled by superSigRaise before calling into this function.
+			// For other observations, if there is a delayedSignal, we cannot accept other signals
+			// until the delayedSignal has been handled.
+			co_return true;
+		}
+
 		auto active =
 		    co_await self->fetchSignal(~self->signalMask(), true);
 		if constexpr (logSignals)
@@ -65,6 +73,14 @@ async::result<bool> handlePendingSignalsFromObservation(Process *self) {
 		auto handling = self->threadGroup()->signalContext()->acceptSignal(active, self);
 		if constexpr (logSignals)
 			std::println("posix: signal={} handling={}", active->signalNumber, handling);
+
+		if (handling.stopped) {
+			// Like ignored signals, stops are not observable by the thread, hence the global signal
+			// flag does not apply.
+			self->threadGroup()->initiateStop(active, self);
+			delete active;
+			continue;
+		}
 
 		if (handling.ignored) {
 			co_await self->threadGroup()->signalContext()->raiseContext(active, self, handling);
@@ -362,6 +378,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			co_await self->terminate(&lastInGroup);
 			if (lastInGroup)
 				co_await self->threadGroup()->terminateGroup(TerminationByExit{static_cast<int>(code & 0xFF)});
+			else
+				self->threadGroup()->checkStopComplete();
 		}else if(observe.observation() == kHelObserveSuperCall + posix::superSigMask) {
 			if(logRequests)
 				std::cout << "posix: SIG_MASK supercall" << std::endl;
@@ -628,9 +646,12 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			if (seq == self->enteredSignalSeq()) {
 				auto check = self->checkSignal();
 
-				if (!std::get<1>(check))
+				if (!std::get<1>(check)) {
+					self->beginStoppableWait();
 					co_await self->pollSignal(std::get<0>(check), ~self->signalMask(),
 							self->terminationRequested);
+					co_await self->endStoppableWait();
+				}
 			}
 
 			// Resuming from a supercall does not handle the latched interrupt, so terminate here.
@@ -676,7 +697,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			uintptr_t gprs[kHelNumGprs];
 			HEL_CHECK(helLoadRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 
-			auto mask = gprs[kHelRegArg0];
+			auto mask = gprs[kHelRegArg0] & ~unblockableSignals;
 			auto timeout = gprs[kHelRegArg1];
 			auto infoPtr = gprs[kHelRegArg2];
 
@@ -702,6 +723,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			} else if(timeout) {
 				std::unique_ptr<SignalItem> item;
 
+				self->beginStoppableWait();
 				co_await async::race_and_cancel(
 					async::lambda([&](async::cancellation_token c) -> async::result<void> {
 						if(timeout != UINT64_MAX) {
@@ -717,6 +739,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 						co_await async::suspend_indefinitely(c, self->terminationRequested);
 					})
 				);
+				co_await self->endStoppableWait();
 
 				if(item) {
 					if(infoPtr) {

@@ -1004,24 +1004,97 @@ void SignalQueue::issueSignal(int sn, SignalInfo info, uint64_t seq) {
 
 	slots_[sn - 1].raiseSeq = seq;
 	slots_[sn - 1].asyncQueue.push_back(item);
-	activeSet_ |= (UINT64_C(1) << (sn - 1));
+	activeSet_ |= signalBit(sn);
+}
+
+void SignalQueue::discardSignals(uint64_t mask) {
+	for(int sn = 1; sn <= 64; sn++) {
+		if(!(mask & signalBit(sn)))
+			continue;
+		while(!slots_[sn - 1].asyncQueue.empty())
+			delete slots_[sn - 1].asyncQueue.pop_front();
+	}
+	activeSet_ &= ~mask;
+}
+
+void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
+	auto bit = signalBit(sn);
+
+	if (!(bit & (stopSignals | signalBit(SIGCONT) | signalBit(SIGKILL)))) {
+		{
+			std::lock_guard lock{signalMutex_};
+			queue.issueSignal(sn, info, ++currentSignalSeq_);
+		}
+		queue.signalBell_.raise();
+		return;
+	}
+
+	// Stop signals and SIGCONT discard each other when they are generated, and SIGCONT continues
+	// the group even if it is blocked or ignored. SIGKILL has to reach a stopped group as well.
+	bool continued = false;
+	std::shared_ptr<ThreadGroup> parent;
+	{
+		std::unique_lock graphLock{processGraphMutex};
+		{
+			std::lock_guard lock{signalMutex_};
+
+			auto discard = [&](uint64_t mask) {
+				signalQueue_.discardSignals(mask);
+				for (auto &thread : threads_)
+					thread->signalQueue.discardSignals(mask);
+			};
+
+			if (bit & stopSignals) {
+				discard(signalBit(SIGCONT));
+			} else {
+				if (sn == SIGCONT)
+					discard(stopSignals);
+				stopCancelSeq_++;
+				continued = std::exchange(stopSigno_, 0);
+			}
+
+			queue.issueSignal(sn, info, ++currentSignalSeq_);
+		}
+
+		if (continued) {
+			// A stop that the parent never saw is not reported as continued either.
+			if (sn == SIGCONT && stopReported_)
+				parent = reportStopStateChangeLocked_(ContinuedBySignal{});
+			stopReported_ = false;
+		}
+	}
+	queue.signalBell_.raise();
+	if (continued)
+		stopBell_.raise();
+	if (parent) {
+		parent->raiseNotifyBell();
+		parent->signalQueue_.signalBell_.raise();
+	}
 }
 
 void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
-	{
-		std::lock_guard lock{signalMutex_};
-		signalQueue_.issueSignal(sn, info, ++currentSignalSeq_);
-	}
-	signalQueue_.signalBell_.raise();
+	issueSignal_(signalQueue_, sn, info);
 }
 
 void Process::issueThreadSignal(int sn, SignalInfo info) {
-	auto tg = threadGroup();
+	threadGroup()->issueSignal_(signalQueue, sn, info);
+}
+
+void ThreadGroup::initiateStop(SignalItem *item, Process *initiator) {
 	{
-		std::lock_guard lock{tg->signalMutex_};
-		signalQueue.issueSignal(sn, info, ++tg->currentSignalSeq_);
+		std::lock_guard lock{signalMutex_};
+		if (item->stopCancelSeq != stopCancelSeq_)
+			return;
+		if (stopSigno_)
+			return;
+		stopSigno_ = item->signalNumber;
 	}
-	signalQueue.signalBell_.raise();
+
+	// The other threads stop when they handle the interrupt.
+	for (auto &thread : threads()) {
+		if (thread.get() != initiator)
+			thread->interruptThread();
+	}
 }
 
 async::result<PollSignalResult>
@@ -1076,9 +1149,9 @@ Process::pollSignal(uint64_t in_seq, uint64_t mask, async::cancellation_token ca
 	uint64_t edges = 0;
 	for(int sn = 1; sn <= 64; sn++) {
 		if (signalQueue.slots_[sn - 1].raiseSeq > in_seq)
-			edges |= UINT64_C(1) << (sn - 1);
+			edges |= signalBit(sn);
 		else if (tg->signalQueue().slots_[sn - 1].raiseSeq > in_seq)
-			edges |= UINT64_C(1) << (sn - 1);
+			edges |= signalBit(sn);
 	}
 
 	co_return PollSignalResult{tg->currentSignalSeq_, edges & mask};
@@ -1092,7 +1165,7 @@ CheckSignalResult Process::checkSignal() {
 SignalItem * Process::tryFetchSignal(uint64_t mask) {
 	std::lock_guard lock{threadGroup()->signalMutex_};
 	for(int sn = 1; sn <= 64; sn++) {
-		if(!(mask & (UINT64_C(1) << (sn - 1))))
+		if(!(mask & signalBit(sn)))
 			continue;
 
 		// is there a pending signal on the thread queue?
@@ -1100,7 +1173,9 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			auto item = signalQueue.slots_[sn - 1].asyncQueue.front();
 			signalQueue.slots_[sn - 1].asyncQueue.pop_front();
 			if(signalQueue.slots_[sn - 1].asyncQueue.empty())
-				signalQueue.activeSet_ &= ~(UINT64_C(1) << (sn - 1));
+				signalQueue.activeSet_ &= ~signalBit(sn);
+			// Lets a SIGCONT that is generated from now on cancel the stop.
+			item->stopCancelSeq = threadGroup()->stopCancelSeq_;
 			return item;
 		}
 
@@ -1109,7 +1184,9 @@ SignalItem * Process::tryFetchSignal(uint64_t mask) {
 			auto item = threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.front();
 			threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.pop_front();
 			if(threadGroup()->signalQueue_.slots_[sn - 1].asyncQueue.empty())
-				threadGroup()->signalQueue_.activeSet_ &= ~(UINT64_C(1) << (sn - 1));
+				threadGroup()->signalQueue_.activeSet_ &= ~signalBit(sn);
+			// Lets a SIGCONT that is generated from now on cancel the stop.
+			item->stopCancelSeq = threadGroup()->stopCancelSeq_;
 			return item;
 		}
 	}
@@ -1198,10 +1275,16 @@ SignalContext::SignalHandling SignalContext::acceptSignal(SignalItem *item, Proc
 	// Handle default dispositions properly
 	if(handler.disposition == SignalDisposition::none) {
 		switch (item->signalNumber) {
-			// TODO: Handle SIGTSTP, SIGSTOP and SIGCONT
+			case SIGSTOP:
+			case SIGTSTP:
+			case SIGTTIN:
+			case SIGTTOU:
+				result.stopped = true;
+				break;
 			case SIGCHLD:
 			case SIGURG:
 			case SIGWINCH:
+			case SIGCONT:
 				// Ignore the signal.
 				result.ignored = true;
 				break;
@@ -1280,7 +1363,7 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 	memcpy(&sf.ucontext.uc_sigmask, &rawProcessMask, sizeof(rawProcessMask));
 
 	if (!(handling.handler.flags & signalReentrant))
-		rawHandlerMask |= (1 << (item->signalNumber - 1));
+		rawHandlerMask |= signalBit(item->signalNumber);
 
 	process->setSignalMask(rawHandlerMask);
 
@@ -1589,6 +1672,12 @@ std::shared_ptr<ProcessGroup> Process::pgPointer() {
 	return threadGroup()->pgPointer();
 }
 
+void Process::interruptThread() {
+	std::lock_guard lock{taskMutex_};
+	if(_threadDescriptor)
+		HEL_CHECK(helInterruptThread(_threadDescriptor.getHandle()));
+}
+
 void Process::killThread() {
 	std::lock_guard lock{taskMutex_};
 	if(_threadDescriptor)
@@ -1611,6 +1700,9 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 
 void Process::startServe() {
 	detachServe(shared_from_this(), _currentGeneration);
+	// initiateStop() may have missed a thread that was cloned into a stopping group.
+	if (threadGroup()->isStopped())
+		interruptThread();
 }
 
 void Process::cancelPosixRequest(uint64_t cancelId) {
@@ -1638,6 +1730,49 @@ bool Process::checkOrRequestSignalRaise() {
 				<< gsf << " of global signal flag" "\e[39m" << std::endl;
 	}
 	return false;
+}
+
+async::result<void> Process::parkWhileStopped() {
+	if (!threadGroup()->isStopped())
+		co_return;
+	beginStoppableWait();
+	co_await endStoppableWait();
+}
+
+void Process::beginStoppableWait() {
+	{
+		std::unique_lock lock{processGraphMutex};
+		inStoppableWait_ = true;
+	}
+	// The stop may only have been waiting for this thread.
+	tgPointer_->checkStopComplete();
+}
+
+async::result<void> Process::endStoppableWait() {
+	auto tg = threadGroup();
+	while (true) {
+		{
+			// Decided under the lock that checkStopComplete() holds: otherwise, the thread
+			// could return to userspace while a stop that counted it is reported.
+			std::unique_lock lock{processGraphMutex};
+			if (forceTermination || !tg->isStopped()) {
+				inStoppableWait_ = false;
+				co_return;
+			}
+		}
+
+		co_await async::race_and_cancel(
+			[&](async::cancellation_token c) {
+				return async::transform(
+					tg->stopBell_.async_wait_if([&] { return tg->isStopped(); }, c),
+					[](auto) {}
+				);
+			},
+			[&](async::cancellation_token c) {
+				return async::suspend_indefinitely(c, terminationRequested);
+			}
+		);
+	}
 }
 
 void Process::dumpRegisters() {
@@ -2260,11 +2395,11 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 
 async::result<frg::expected<Error, Process::WaitResult>>
 Process::wait(int pid, WaitFlags flags, async::cancellation_token ct) {
-	if(!(flags & waitExited)) {
-		std::cout << "posix: Unsupported arguments for flags passed to process::wait, waitExited must be set" << std::endl;
+	if(!(flags & (waitExited | waitStopped | waitContinued))) {
+		std::cout << "posix: Unsupported arguments for flags passed to process::wait, no state change is requested" << std::endl;
 		co_return Error::illegalArguments;
 	}
-	if(flags & ~(waitNonBlocking | waitExited | waitLeaveZombie)) {
+	if(flags & ~(waitNonBlocking | waitExited | waitLeaveZombie | waitStopped | waitContinued)) {
 		std::cout << "posix: Unsupported arguments for flags passed to process::wait, unknown flags are set" << std::endl;
 		co_return Error::illegalArguments;
 	}
@@ -2339,7 +2474,7 @@ Process::wait(int pid, WaitFlags flags, async::cancellation_token ct) {
 				result = WaitResult{
 					.pid = (*it)->pid(),
 					.uid = (*it)->uid(),
-					.state = (*it)->_state,
+					.state = std::visit([](auto state) -> WaitState { return state; }, (*it)->_state),
 					.stats = (*it)->selfUsage(),
 				};
 
@@ -2351,6 +2486,37 @@ Process::wait(int pid, WaitFlags flags, async::cancellation_token ct) {
 				}
 
 				break;
+			}
+
+			// Stops and continues are not queued: only the latest one of each child is reported.
+			if(!result && (flags & (waitStopped | waitContinued))) {
+				for(auto &child : threadGroup()->_children) {
+					if(!std::holds_alternative<std::monostate>(child->_state))
+						continue;
+					if(!notificationMatch(child.get()))
+						continue;
+					if(std::holds_alternative<StoppedBySignal>(child->stopStateChange_)
+							&& !(flags & waitStopped))
+						continue;
+					if(std::holds_alternative<ContinuedBySignal>(child->stopStateChange_)
+							&& !(flags & waitContinued))
+						continue;
+					if(std::holds_alternative<std::monostate>(child->stopStateChange_))
+						continue;
+
+					result = WaitResult{
+						.pid = child->pid(),
+						.uid = child->uid(),
+						.state = std::visit([](auto event) -> WaitState { return event; },
+								child->stopStateChange_),
+						.stats = child->selfUsage(),
+					};
+
+					if(!(flags & waitLeaveZombie))
+						child->stopStateChange_ = std::monostate{};
+
+					break;
+				}
 			}
 		}
 		if(retired)
@@ -2631,8 +2797,11 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 		std::unique_lock lock{processGraphMutex};
 		// Only the first terminate() call goes through.
 		firstCall = std::holds_alternative<std::monostate>(_state);
-		if (firstCall)
+		if (firstCall) {
 			_state = std::move(state);
+			stopStateChange_ = std::monostate{};
+			stopReported_ = false;
+		}
 	}
 	if (!firstCall)
 		co_return;
@@ -2713,22 +2882,18 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 				parent_->_notifyQueue.push_back(this);
 
 				// Queue SIGCHLD before the parent can reap us; the bell is raised after unlocking.
-				ChildSignal info;
-				info.pid = hull_->getPid();
-				info.utime = selfUsage().userTime;
-
+				int code = 0;
+				int status = 0;
 				if(std::get_if<TerminationByExit>(&_state)) {
-					info.status = std::get<TerminationByExit>(_state).code;
-					info.code = CLD_EXITED;
+					status = std::get<TerminationByExit>(_state).code;
+					code = CLD_EXITED;
 				} else if(std::get_if<TerminationBySignal>(&_state)) {
-					info.status = std::get<TerminationBySignal>(_state).signo;
-					info.code = dumpable_ ? CLD_DUMPED : CLD_KILLED;
+					status = std::get<TerminationBySignal>(_state).signo;
+					code = dumpable_ ? CLD_DUMPED : CLD_KILLED;
 				} else {
 					std::println("posix: unhandled SIGCHLD reason");
 				}
-
-				std::lock_guard signalLock{parent_->signalMutex_};
-				parent_->signalQueue_.issueSignal(SIGCHLD, info, ++parent_->currentSignalSeq_);
+				queueSigchldLocked_(code, status);
 			} else {
 				retired = retireLocked_(this);
 			}
@@ -2756,6 +2921,62 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 		parent->signalQueue_.signalBell_.raise();
 	} else {
 		finishRetire_(std::move(*retired));
+	}
+}
+
+void ThreadGroup::queueSigchldLocked_(int code, int status) {
+	ChildSignal info;
+	info.code = code;
+	info.pid = hull_->getPid();
+	info.uid = uid();
+	info.status = status;
+	info.utime = selfUsage().userTime;
+
+	std::lock_guard signalLock{parent_->signalMutex_};
+	parent_->signalQueue_.issueSignal(SIGCHLD, info, ++parent_->currentSignalSeq_);
+}
+
+std::shared_ptr<ThreadGroup> ThreadGroup::reportStopStateChangeLocked_(StopStateChange event) {
+	stopStateChange_ = event;
+	if (!parent_)
+		return nullptr;
+
+	auto sigchldHandling = parent_->signalContext()->getHandler(SIGCHLD);
+	if (sigchldHandling.disposition != SignalDisposition::ignore
+			&& !(sigchldHandling.flags & signalNoChildStopped)) {
+		if (auto stopped = std::get_if<StoppedBySignal>(&event); stopped) {
+			queueSigchldLocked_(CLD_STOPPED, stopped->signo);
+		} else {
+			assert(std::holds_alternative<ContinuedBySignal>(event));
+			queueSigchldLocked_(CLD_CONTINUED, SIGCONT);
+		}
+	}
+	return parent_->shared_from_this();
+}
+
+void ThreadGroup::checkStopComplete() {
+	std::shared_ptr<ThreadGroup> parent;
+	{
+		std::unique_lock lock{processGraphMutex};
+		if (stopReported_ || !std::holds_alternative<std::monostate>(_state))
+			return;
+		if (threads_.empty() || !std::ranges::all_of(threads_, &Process::inStoppableWait_))
+			return;
+
+		int signo;
+		{
+			std::lock_guard signalLock{signalMutex_};
+			signo = stopSigno_;
+		}
+		if (!signo)
+			return;
+
+		stopReported_ = true;
+		parent = reportStopStateChangeLocked_(StoppedBySignal{signo});
+	}
+	if (parent) {
+		parent->raiseNotifyBell();
+		parent->signalQueue_.signalBell_.raise();
 	}
 }
 
@@ -3138,7 +3359,7 @@ Error ControllingTerminalState::setForegroundGroupOf(Process *process, pid_t pgi
 	auto sigttouHandler = process->threadGroup()->signalContext()->getHandler(SIGTTOU);
 	if (ownGroup == session->foregroundGroup_
 			|| sigttouHandler.disposition == SignalDisposition::ignore
-			|| (process->signalMask() & (1 << (SIGTTOU - 1)))) {
+			|| (process->signalMask() & signalBit(SIGTTOU))) {
 		// POSIX: If the calling thread is blocking SIGTTOU signals or the process is
 		// ignoring SIGTTOU signals, the process shall be allowed to perform
 		// the operation.

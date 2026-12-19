@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cassert>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -382,6 +383,7 @@ inline constexpr SignalFlags signalOnce = (1 << 1);
 inline constexpr SignalFlags signalReentrant = (1 << 2);
 inline constexpr SignalFlags signalOnStack = (1 << 3);
 inline constexpr SignalFlags signalNoChildWait = (1 << 4);
+inline constexpr SignalFlags signalNoChildStopped = (1 << 5);
 
 struct SignalFlagsView {
 	SignalFlags flags;
@@ -402,6 +404,8 @@ struct std::formatter<SignalFlagsView> : std::formatter<string_view> {
 			joined += "signalOnStack|";
 		if (f.flags & signalNoChildWait)
 			joined += "signalNoChildWait|";
+		if (f.flags & signalNoChildStopped)
+			joined += "signalNoChildStopped|";
 		if (joined.empty())
 			joined = "none|";
 
@@ -459,11 +463,26 @@ struct std::formatter<SignalHandler> : std::formatter<string_view> {
 	}
 };
 
+// The bit of signal sn in a 64-bit signal set.
+constexpr uint64_t signalBit(int sn) {
+	assert(sn >= 1 && sn <= 64);
+	return UINT64_C(1) << (sn - 1);
+}
+
 struct SignalItem {
 	int signalNumber;
 	SignalInfo info;
+	// ThreadGroup::stopCancelSeq_ at the time the item was dequeued.
+	uint64_t stopCancelSeq = 0;
 	frg::default_list_hook<SignalItem> hook_;
 };
+
+// SIGKILL and SIGSTOP can neither be blocked nor be caught or ignored.
+inline constexpr uint64_t unblockableSignals = signalBit(SIGKILL) | signalBit(SIGSTOP);
+
+// Signals whose default action is to stop the process.
+inline constexpr uint64_t stopSignals
+		= signalBit(SIGSTOP) | signalBit(SIGTSTP) | signalBit(SIGTTIN) | signalBit(SIGTTOU);
 
 using PollSignalResult = std::tuple<uint64_t, uint64_t>;
 using CheckSignalResult = std::tuple<uint64_t, uint64_t>;
@@ -508,6 +527,9 @@ private:
 	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
 	void issueSignal(int sn, SignalInfo info, uint64_t seq);
 
+	// Must be called with the ThreadGroup's signalMutex_ held.
+	void discardSignals(uint64_t mask);
+
 	// Protected by the ThreadGroup's signalMutex_.
 	SignalSlot slots_[64];
 	async::recurring_event signalBell_;
@@ -532,6 +554,7 @@ struct SignalContext {
 
 	struct SignalHandling {
 		bool killed = false;
+		bool stopped = false;
 		bool ignored = false;
 		SignalHandler handler;
 	};
@@ -564,8 +587,9 @@ struct std::formatter<SignalContext::SignalHandling> : std::formatter<string_vie
 	auto format(const SignalContext::SignalHandling &sh, format_context &ctx) const {
 		return std::format_to(
 		    ctx.out(),
-		    "SignalHandling(killed={}, ignored={}, handler={})",
+		    "SignalHandling(killed={}, stopped={}, ignored={}, handler={})",
 		    sh.killed,
+		    sh.stopped,
 		    sh.ignored,
 		    sh.handler
 		);
@@ -591,10 +615,34 @@ using TerminationState = std::variant<
 	TerminationBySignal
 >;
 
+struct StoppedBySignal {
+	int signo;
+};
+
+struct ContinuedBySignal { };
+
+// Stop or continue of a thread group that its parent has not consumed by wait() yet.
+using StopStateChange = std::variant<
+	std::monostate,
+	StoppedBySignal,
+	ContinuedBySignal
+>;
+
+// State change that wait() reports.
+using WaitState = std::variant<
+	std::monostate,
+	TerminationByExit,
+	TerminationBySignal,
+	StoppedBySignal,
+	ContinuedBySignal
+>;
+
 using WaitFlags = uint32_t;
 inline constexpr WaitFlags waitNonBlocking = 1;
 inline constexpr WaitFlags waitLeaveZombie = 2;
 inline constexpr WaitFlags waitExited = 4;
+inline constexpr WaitFlags waitStopped = 8;
+inline constexpr WaitFlags waitContinued = 16;
 
 struct ResourceUsage {
 	uint64_t userTime;
@@ -707,12 +755,13 @@ public:
 	// Only for the thread's own serve tree, which is the only writer of the descriptor, and for the
 	// caller of fork() and clone() until it calls startServe() (the new thread has no serve tree
 	// before that).
-	// Other callers use killThread(), setAffinity() and getAffinity().
+	// Other callers use interruptThread(), killThread(), setAffinity() and getAffinity().
 	helix::BorrowedDescriptor threadDescriptor() {
 		return _threadDescriptor;
 	}
 
 	// These do nothing and return kHelErrThreadTerminated once the thread terminated.
+	void interruptThread();
 	void killThread();
 	HelError setAffinity(uint8_t *mask, size_t size);
 	HelError getAffinity(uint8_t *mask, size_t size, size_t *actualSize);
@@ -737,7 +786,7 @@ public:
 	std::shared_ptr<ProcessGroup> pgPointer();
 
 	void setSignalMask(uint64_t mask) {
-		_signalMask.store(mask, std::memory_order_relaxed);
+		_signalMask.store(mask & ~unblockableSignals, std::memory_order_relaxed);
 	}
 
 	uint64_t signalMask() {
@@ -781,6 +830,22 @@ public:
 	// Preconditon: the thread has to be stopped!
 	bool checkOrRequestSignalRaise();
 
+	// Waits while the group is stopped; returns early if the thread is forced to terminate.
+	// Threads stop here when they handle the interrupt from initiateStop().
+	// This MUST only be called from the Process's observation loop.
+	async::result<void> parkWhileStopped();
+
+	// Brackets an unbounded wait that the observation loop performs.
+	// The thread is then halted in observation handling, so helInterrupThread() from initiateStop()
+	// stays latched until the next resume and the thread would never reach parkWhileStopped().
+	// Between the two calls, the thread counts as stopped:
+	// it cannot run user code without passing endStoppableWait(), which waits while the group is stopped.
+	// Waits that helInterruptThread() does end (in the kernel, or for POSIX requests)
+	// and bounded supercall work do not need this; the thread stops through the interrupt observation.
+	// These MUST only be called from the Process's observation loop.
+	void beginStoppableWait();
+	async::result<void> endStoppableWait();
+
 	void dumpRegisters();
 
 	// Called when a process is terminated.
@@ -793,7 +858,7 @@ public:
 	struct WaitResult {
 		int pid = 0;
 		uid_t uid = 0;
-		TerminationState state = std::monostate{};
+		WaitState state = std::monostate{};
 		ResourceUsage stats = {};
 	};
 
@@ -908,6 +973,11 @@ private:
 
 	std::shared_ptr<ThreadGroup> tgPointer_;
 	frg::default_list_hook<Process> tgHook_;
+
+	// Set while the thread cannot return to userspace without passing endStoppableWait();
+	// checkStopComplete() counts such threads as stopped.
+	// Protected by processGraphMutex.
+	bool inStoppableWait_ = false;
 
 	helix::UniqueDescriptor _threadPageMemory;
 	helix::Mapping _threadPageMapping;
@@ -1191,6 +1261,19 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 
 	void issueThreadGroupSignal(int sn, SignalInfo info);
 
+	// Stops the group on behalf of a thread that dequeued a stop signal whose action is to stop.
+	// Does nothing if SIGCONT or SIGKILL was generated since the signal was dequeued.
+	void initiateStop(SignalItem *item, Process *initiator);
+
+	bool isStopped() {
+		std::lock_guard lock{signalMutex_};
+		return stopSigno_;
+	}
+
+	// Reports the stop to the parent once all threads of the group are stopped. Called whenever
+	// a thread stops or exits; not for exits that terminate the group.
+	void checkStopComplete();
+
 	void setParentDeathSignal(std::optional<int> sig) {
 		parentDeathSignal_ = sig.value_or(0);
 	}
@@ -1288,6 +1371,18 @@ private:
 	static Retired retireLocked_(ThreadGroup *group);
 	static void finishRetire_(Retired retired);
 
+	// Issues a signal to the queue of the group or to the queue of one of its threads.
+	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
+
+	// Queues SIGCHLD for the parent, which must exist; the caller raises the parent's signal bell.
+	// Callers must hold processGraphMutex.
+	void queueSigchldLocked_(int code, int status);
+
+	// Records a stop or continue for wait() and queues SIGCHLD unless the parent opted out.
+	// Returns the parent (if any); the caller raises its notify and signal bells after unlocking.
+	// Callers must hold processGraphMutex exclusively.
+	std::shared_ptr<ThreadGroup> reportStopStateChangeLocked_(StopStateChange event);
+
 	// Protected by processGraphMutex.
 	ThreadGroup *parent_;
 	// The leading thread is kept alive until the thread group is terminated, as we need to expose
@@ -1373,6 +1468,11 @@ private:
 	async::recurring_event notifyTypeChange_;
 	// Protected by processGraphMutex.
 	TerminationState _state;
+	// Protected by processGraphMutex.
+	StopStateChange stopStateChange_;
+	// Whether the stop that is in effect was reported to the parent.
+	// Protected by processGraphMutex.
+	bool stopReported_ = false;
 
 	// Protected by processGraphMutex.
 	std::vector<std::shared_ptr<ThreadGroup>> _children;
@@ -1399,6 +1499,15 @@ private:
 	uint64_t currentSignalSeq_ = 1;
 	// ThreadGroup-wide signal queue for signals with no thread to accept them.
 	SignalQueue signalQueue_;
+	// Incremented when SIGCONT or SIGKILL is generated, which cancels the stops of signals that
+	// were dequeued before.
+	// Protected by signalMutex_.
+	uint64_t stopCancelSeq_ = 0;
+	// Signal that stopped the group; zero if the group is not stopped.
+	// Protected by signalMutex_.
+	int stopSigno_ = 0;
+	// Raised after stopSigno_ is cleared.
+	async::recurring_event stopBell_;
 	// Zero if no signal is requested.
 	std::atomic<int> parentDeathSignal_ = 0;
 

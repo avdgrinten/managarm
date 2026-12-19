@@ -33,6 +33,7 @@ src = [
 	'src/pthread-timeouts.cpp',
 	'src/split-mappings.cpp',
 	'src/uid-gid.cpp',
+	'src/stop-continue.cpp',
 ]
 
 deps = [cli11_dep, frigg]
