@@ -719,8 +719,11 @@ public:
 					co_return Error::fileClosed;
 				sequence = _currentSeq;
 
-				// For now making sockets always writable is sufficient.
-				edges = EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
+				// Listening sockets cannot be written to; otherwise, for now
+				// making sockets always writable is sufficient.
+				edges = 0;
+				if (!listen_)
+					edges |= EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
 				if (socktype_ == SOCK_STREAM || socktype_ == SOCK_SEQPACKET) {
 					if (_hupSeq > past_seq)
 						edges |= EPOLLHUP | EPOLLIN | EPOLLRDNORM;
@@ -753,7 +756,9 @@ public:
 	async::result<frg::expected<Error, PollStatusResult>>
 	pollStatus(Process *) override {
 		std::lock_guard lock{unSocketMutex};
-		int events = EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
+		int events = 0;
+		if(!listen_)
+			events |= EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
 		if(socktype_ == SOCK_STREAM || socktype_ == SOCK_SEQPACKET) {
 			if(_currentState == State::remoteShutDown)
 				events |= EPOLLHUP | EPOLLIN | EPOLLRDNORM;
