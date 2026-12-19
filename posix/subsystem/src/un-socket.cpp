@@ -12,6 +12,7 @@
 #include <print>
 
 #include <asm-generic/socket.h>
+#include <linux/sockios.h>
 #include <async/recurring-event.hpp>
 #include <core/clock.hpp>
 #include <core/dispatch.hpp>
@@ -1217,6 +1218,12 @@ public:
 						auto packet = &self->_recvQueue.front();
 						resp.set_fionread_count(packet->buffer.size() - packet->offset);
 					}
+					break;
+				}
+				case SIOCATMARK: {
+					// Unix sockets do not support out-of-band data, so we are never at the mark.
+					resp.set_error(managarm::fs::Errors::SUCCESS);
+					resp.set_result(0);
 					break;
 				}
 				default: {
