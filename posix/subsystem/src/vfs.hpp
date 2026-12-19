@@ -54,6 +54,15 @@ struct ViewPath : public ViewPathPair {
 	ViewPath(std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link)
 	: ViewPathPair(mount, link) {}
 
+	ViewPath(const ViewPath &) = default;
+	ViewPath(ViewPath &&) = default;
+
+	ViewPath &operator=(ViewPath other) {
+		second = std::move(other.second);
+		first = std::move(other.first);
+		return *this;
+	}
+
 	// smarter::shared_ptr does not compare, hence std::pair's operator== does not apply.
 	bool operator== (const ViewPath &other) const {
 		return first == other.first && second.get() == other.second.get();
