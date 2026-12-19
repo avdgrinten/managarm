@@ -558,7 +558,7 @@ public:
 	// (pipes, sockets, eventfd, memfd, ...) pass a link without a VFS path and a null mount.
 	File(FileKind kind, StructName struct_name, std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link,
 			DefaultOps default_ops = 0)
-	: _link{std::move(link)}, kind_{kind}, _structName{struct_name}, _mount{std::move(mount)},
+	: _mount{std::move(mount)}, _link{std::move(link)}, kind_{kind}, _structName{struct_name},
 			_defaultOps{default_ops}, _isOpen{true} {
 		assert(_link);
 	}
@@ -739,6 +739,10 @@ public:
 
 	virtual async::result<protocols::fs::Error> flock(int flags);
 
+private:
+	const std::shared_ptr<MountView> _mount;
+	MountWriteHold writeHold_;
+
 protected:
 	const smarter::shared_ptr<FsLink, LinkRc> _link;
 
@@ -747,8 +751,6 @@ private:
 	smarter::weak_ptr<File> _weakPtr;
 	FileKind kind_;
 	StructName _structName;
-	const std::shared_ptr<MountView> _mount;
-	MountWriteHold writeHold_;
 
 	DefaultOps _defaultOps;
 
