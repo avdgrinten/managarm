@@ -647,6 +647,8 @@ public:
 
 	async::result<protocols::fs::Error> listen() override {
 		std::lock_guard lock{unSocketMutex};
+		if(_currentState == State::connected || _currentState == State::remoteShutDown)
+			co_return protocols::fs::Error::illegalArguments;
 		if(_nameType == NameType::unnamed)
 			co_return protocols::fs::Error::destAddrRequired;
 		listen_ = true;
