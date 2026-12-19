@@ -661,6 +661,8 @@ public:
 			std::optional<timeval> timeout;
 			{
 				std::lock_guard lock{unSocketMutex};
+				if(!listen_)
+					co_return Error::illegalArguments;
 				if(_acceptQueue.empty() && nonBlock_) {
 					if(logSockets)
 						std::cout << "posix: UNIX socket would block on accept" << std::endl;
