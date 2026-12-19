@@ -281,6 +281,37 @@ struct HandlePartition {
 	}
 
 	async::result<std::expected<void, DispatchError>>
+	operator()(managarm::fs::UnmountRequest &&, helix::BorrowedDescriptor conversation, bragi::preamble,
+			gpt::Partition *partition, raw::RawFs *rawFs, std::unique_ptr<BaseFileSystem> *fsPtr) {
+		auto &fs = *fsPtr;
+		managarm::fs::UnmountResponse resp;
+
+		if(fs) {
+			auto error = co_await fs->synchronize(protocols::fs::SynchronizeFlags::none);
+			if(error == protocols::fs::Error::notSupported)
+				error = protocols::fs::Error::none;
+
+			resp.set_error(error | protocols::fs::toFsError);
+
+			auto partitionSize = co_await partition->getSize();
+			co_await rawFs->disk->invalidate(partition->startLba() * partition->sectorSize, partitionSize);
+			co_await rawFs->invalidate(0, partitionSize);
+
+			// TODO: Once detached coroutines can be stopped, properly free this stuff.
+			(void)fs.release();
+		}else {
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+		}
+
+		auto [sendResp] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		HEL_CHECK(sendResp.error());
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>>
 	operator()(managarm::fs::SwaponRequest &&, helix::BorrowedDescriptor conversation, bragi::preamble,
 			gpt::Partition *partition, raw::RawFs *, std::unique_ptr<BaseFileSystem> *) {
 		struct PartitionSwapTarget : SwapTarget {
@@ -761,6 +792,7 @@ async::detached servePartition(helix::UniqueLane lane, gpt::Partition *partition
 			managarm::fs::SynchronizeRequest,
 			managarm::fs::CntRequest,
 			managarm::fs::MountRequest,
+			managarm::fs::UnmountRequest,
 			managarm::fs::RenameRequest,
 			managarm::fs::GetFsStatsRequest,
 			managarm::fs::GenericIoctlRequest,
