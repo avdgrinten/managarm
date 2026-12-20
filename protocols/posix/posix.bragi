@@ -1391,3 +1391,41 @@ message SynchronizeResponse 246 {
 head(128):
     Errors error;
 }
+
+message UnameRequest 255 {
+head(128):
+}
+
+message UnameResponse 256 {
+head(128):
+	Errors error;
+tail:
+	string sysname;
+	string nodename;
+	string release;
+	string version;
+	string machine;
+	string domainname;
+}
+
+message SetHostnameRequest 257 {
+head(128):
+tail:
+	string name;
+}
+
+message SetHostnameResponse 258 {
+head(128):
+	Errors error;
+}
+
+message SetDomainnameRequest 259 {
+head(128):
+tail:
+	string name;
+}
+
+message SetDomainnameResponse 260 {
+head(128):
+	Errors error;
+}
