@@ -1232,6 +1232,46 @@ namespace posix {
 					panicLogger() << "thor: Failed to access server registers" << frg::endlog;
 				if(auto e = Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(info.thread)); e != Error::success)
 					panicLogger() << "thor: Failed to resume server" << frg::endlog;
+			}else if(interrupt == kIntrSuperCall + ::protocols::svrctl::superGetInitrdData) {
+				uintptr_t dataAddr;
+				size_t dataSize;
+				auto readOutcome = info.thread->accessRegisters([&](Executor *executor) {
+					dataAddr = *executor->arg0();
+					dataSize = *executor->arg1();
+				});
+				if(!readOutcome)
+					panicLogger() << "thor: Failed to access server registers" << frg::endlog;
+
+				auto handleOutcome = info.thread->getUniverse()->attachDescriptor(
+					AnyDescriptor::make<DescriptorType::memoryView>(
+						initrdImage->memory, kHelRightRead | kHelRightAssign
+					)
+				);
+				if(!handleOutcome)
+					panicLogger() << "thor: Failed to attach initrd memory" << frg::endlog;
+
+				::protocols::svrctl::ManagarmInitrdData data = {
+					.memory = *handleOutcome,
+					.offset = initrdImage->offset,
+					.size = initrdImage->size,
+				};
+
+				auto outcome = co_await info.thread->getAddressSpace()->writeSpace(
+					dataAddr,
+					&data,
+					frg::min(dataSize, sizeof(::protocols::svrctl::ManagarmInitrdData))
+				);
+				auto writeOutcome = info.thread->accessRegisters([&](Executor *executor) {
+					if(!outcome) {
+						*executor->result0() = kHelErrFault;
+					}else{
+						*executor->result0() = kHelErrNone;
+					}
+				});
+				if(!writeOutcome)
+					panicLogger() << "thor: Failed to access server registers" << frg::endlog;
+				if(auto e = Thread::resumeOther(smarter::rc_policy_downcast<smarter::default_rc_policy>(info.thread)); e != Error::success)
+					panicLogger() << "thor: Failed to resume server" << frg::endlog;
 			}else if(interrupt == kIntrSuperCall + ::posix::superSigMask) { // sigprocmask.
 				auto accessOutcome = info.thread->accessRegisters([&](Executor *executor) {
 					*executor->result0() = kHelErrNone;

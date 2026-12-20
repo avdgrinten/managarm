@@ -42,6 +42,7 @@ static constexpr bool logEverySyscall = false;
 bool debugToSerial = false;
 bool debugToBochs = false;
 
+frg::manual_box<InitrdImage> initrdImage;
 MfsDirectory *mfsRoot;
 
 void setupDebugging();
@@ -219,6 +220,12 @@ extern "C" void thorMain() {
 			auto initrdMisalign = initrdBase & (kPageSize - 1);
 			initrdBase &= ~(kPageSize - 1);
 			initrdLength += initrdMisalign;
+
+			auto initrdMemory = HardwareMemory::create(initrdBase,
+				frg::align_up(initrdLength, kPageSize), CachingMode::null);
+			if(!initrdMemory)
+				panicLogger() << "thor: Failed to create initrd memory" << frg::endlog;
+			initrdImage.initialize(std::move(*initrdMemory), initrdMisalign, initrdNote->length);
 
 			auto base = static_cast<const char *>(KernelVirtualMemory::global().allocate(
 					initrdLength));
