@@ -1321,10 +1321,8 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 				}
 				std::cout << "posix: Thread " << process->tid() << " killed as the result of signal "
 				<< item->signalNumber << std::endl;
-				if(debugFaults) {
-					launchGdbServer(process);
-					co_await async::suspend_indefinitely(async::cancellation_token{});
-				}
+				if(debugFaults)
+					co_await runGdbServer(process, process->terminationRequested);
 				break;
 			default:
 				std::cout << "posix: Thread " << process->tid() << " killed as the result of signal "
