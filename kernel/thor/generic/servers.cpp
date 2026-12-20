@@ -305,10 +305,6 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 
 	if(size_t n = frg::string_view(exec_info.interpreter).find_first('\0'); n != size_t(-1))
 		exec_info.interpreter.resize(n);
-	auto rtdl_module = resolveModule(exec_info.interpreter);
-	assert(rtdl_module && rtdl_module->type == MfsType::regular);
-	ImageInfo interp_info = co_await loadModuleImage(*hierarchyOutcome, space, 0x40000000,
-			static_cast<MfsRegular *>(rtdl_module)->getMemory());
 
 	// allocate and map memory for the user mode stack
 	size_t stack_size = 0x10000;
@@ -394,12 +390,20 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 			tail_area.data(), tail_area.size(), fetchNone, {});
 	assert(copyPtrsOutcome);
 
-	// create a thread for the module
 	AbiParameters params;
-	params.ip = (uintptr_t)interp_info.entryIp;
 	params.sp = mapResult.value() + tail_disp;
 	params.argument = 0;
+	if(!exec_info.interpreter.empty()) {
+		auto rtdl_module = resolveModule(exec_info.interpreter);
+		assert(rtdl_module && rtdl_module->type == MfsType::regular);
+		ImageInfo interp_info = co_await loadModuleImage(*hierarchyOutcome, space, 0x40000000,
+				static_cast<MfsRegular *>(rtdl_module)->getMemory());
+		params.ip = (uintptr_t)interp_info.entryIp;
+	} else {
+		params.ip = (uintptr_t)exec_info.entryIp;
+	}
 
+	// create a thread for the module
 	auto threadOutcome = Thread::create(*hierarchyOutcome,
 			smarter::rc_policy_downcast<smarter::default_rc_policy>(universe), std::move(space),
 			params);
