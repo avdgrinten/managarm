@@ -8,6 +8,14 @@
 
 namespace thor {
 
+struct InitrdImage {
+	smarter::shared_ptr<MemoryView> memory;
+	size_t offset; // offset of the cpio within the memory view
+	size_t size; // exact length of the cpio data
+};
+
+extern frg::manual_box<InitrdImage> initrdImage;
+
 enum class MfsType {
 	null,
 	directory,

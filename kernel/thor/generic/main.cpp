@@ -42,6 +42,7 @@ static constexpr bool logEverySyscall = false;
 bool debugToSerial = false;
 bool debugToBochs = false;
 
+frg::manual_box<InitrdImage> initrdImage;
 MfsDirectory *mfsRoot;
 
 void setupDebugging();
@@ -220,6 +221,12 @@ extern "C" void thorMain() {
 			initrdBase &= ~(kPageSize - 1);
 			initrdLength += initrdMisalign;
 
+			auto initrdMemory = HardwareMemory::create(initrdBase,
+				frg::align_up(initrdLength, kPageSize), CachingMode::null);
+			if(!initrdMemory)
+				panicLogger() << "thor: Failed to create initrd memory" << frg::endlog;
+			initrdImage.initialize(std::move(*initrdMemory), initrdMisalign, initrdNote->length);
+
 			auto base = static_cast<const char *>(KernelVirtualMemory::global().allocate(
 					initrdLength));
 			for(size_t pg = 0; pg < initrdLength; pg += kPageSize)
@@ -352,6 +359,7 @@ extern "C" void thorMain() {
 		infoLogger() << "thor: Launching user space." << frg::endlog;
 		KernelFiber::asyncBlockCurrent(runMbus());
 		initializeKernletCtl();
+		KernelFiber::asyncBlockCurrent(runServerFromInitrd("usr/lib/managarm/server/freya.bin"));
 		KernelFiber::asyncBlockCurrent(runServerFromInitrd("usr/lib/managarm/server/sif.bin"));
 		KernelFiber::asyncBlockCurrent(runServerFromInitrd("usr/lib/managarm/server/swapserver.bin"));
 		KernelFiber::asyncBlockCurrent(runServerFromInitrd("usr/lib/managarm/server/dmalog.bin"));

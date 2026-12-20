@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["freya"]
 members = [
     "sif",
     "posix/devserver",
