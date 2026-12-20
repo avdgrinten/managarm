@@ -1067,7 +1067,15 @@ void SignalQueue::discardSignals(uint64_t mask) {
 void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 	auto bit = signalBit(sn);
 
-	if (!(bit & (stopSignals | signalBit(SIGCONT) | signalBit(SIGKILL)))) {
+	// SIGKILL cannot be caught, blocked or ignored, so nothing has to dequeue it.
+	if (sn == SIGKILL) {
+		// Like Linux, never kill init.
+		if (pid() != 1)
+			killGroup();
+		return;
+	}
+
+	if (!(bit & (stopSignals | signalBit(SIGCONT)))) {
 		{
 			std::lock_guard lock{signalMutex_};
 			queue.issueSignal(sn, info, ++currentSignalSeq_);
@@ -1077,7 +1085,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 	}
 
 	// Stop signals and SIGCONT discard each other when they are generated, and SIGCONT continues
-	// the group even if it is blocked or ignored. SIGKILL has to reach a stopped group as well.
+	// the group even if it is blocked or ignored.
 	bool continued = false;
 	std::shared_ptr<ThreadGroup> parent;
 	{
@@ -1094,8 +1102,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 			if (bit & stopSignals) {
 				discard(signalBit(SIGCONT));
 			} else {
-				if (sn == SIGCONT)
-					discard(stopSignals);
+				discard(stopSignals);
 				stopCancelSeq_++;
 				continued = std::exchange(stopSigno_, 0);
 			}
@@ -1105,7 +1112,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 
 		if (continued) {
 			// A stop that the parent never saw is not reported as continued either.
-			if (sn == SIGCONT && stopReported_)
+			if (stopReported_)
 				parent = reportStopStateChangeLocked_(ContinuedBySignal{});
 			stopReported_ = false;
 		}
@@ -1117,6 +1124,15 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 		parent->raiseNotifyBell();
 		parent->signalQueue_.signalBell_.raise();
 	}
+}
+
+void ThreadGroup::killGroup() {
+	if (!requestTermination(TerminationBySignal{SIGKILL}))
+		return;
+
+	async::detach([] (std::shared_ptr<ThreadGroup> self) -> async::result<void> {
+		co_await self->completeTermination();
+	}(shared_from_this()));
 }
 
 void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
@@ -1749,7 +1765,7 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 }
 
 void Process::startServe() {
-	// terminateGroup() may have killed the thread that exec() replaced.
+	// requestTermination() may have killed the thread that exec() replaced.
 	if (forceTermination)
 		killThread();
 	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
