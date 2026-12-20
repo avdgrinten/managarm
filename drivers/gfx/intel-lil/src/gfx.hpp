@@ -1,6 +1,9 @@
 #pragma once
 
+#include <variant>
+
 #include <arch/dma_pool.hpp>
+#include <async/mutex.hpp>
 #include <core/drm/core.hpp>
 #include <protocols/hw/client.hpp>
 
@@ -34,11 +37,16 @@ private:
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {
+		// The pages of a buffer come from the DMA pool on GPUs with an aperture, through which
+		// clients map them; on GPUs without one, they are a memory object of their own, which
+		// clients map directly.
+		using Pages = std::variant<arch::dma_buffer, arch::imported_dma_buffer>;
+
 		BufferObject(
 		    GfxDevice *device,
 		    GpuAddr gpu_addr,
-		    arch::dma_buffer allocationHandle,
-		    helix::UniqueDescriptor apertureHandle,
+		    Pages pages,
+		    helix::UniqueDescriptor memory,
 		    uint32_t width,
 		    uint32_t height,
 		    size_t size
@@ -50,12 +58,15 @@ public:
 		std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() override;
 
 		GpuAddr getAddress();
+		// Makes the CPU's writes to the buffer visible to the display engine.
+		void flushForScanout();
 	private:
 		GfxDevice *_device;
 		GpuAddr _gpuAddr;
 		size_t _size;
-		arch::dma_buffer allocationHandle_;
-		helix::UniqueDescriptor apertureHandle_;
+		// What clients map: a slice of the aperture, or the memory object of pages_.
+		helix::UniqueDescriptor memory_;
+		Pages pages_;
 	};
 
 	struct FrameBuffer final : drm_core::FrameBuffer {
@@ -113,6 +124,7 @@ public:
 	struct Configuration : drm_core::Configuration {
 		Configuration(GfxDevice *device)
 		: _device(device) { };
+		~Configuration() override;
 
 		bool capture(std::vector<drm_core::Assignment> assignment, std::unique_ptr<drm_core::AtomicState> &state) override;
 		void dispose() override;
@@ -122,11 +134,16 @@ public:
 		async::detached _doCommit(std::unique_ptr<drm_core::AtomicState> state);
 
 		GfxDevice *_device;
+		// Cleared on destruction: a commit outlives its configuration unless a client waits for it.
+		std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	};
 
 private:
 	// The connector that the CRTC drives.
 	Connector *connectorOf(LilCrtc *crtc);
+
+	// Commits apply one after the other, each once the previous one's flips have taken effect.
+	async::mutex commitMutex_;
 
 	std::vector<std::shared_ptr<Plane>> planes_;
 	std::vector<std::shared_ptr<Crtc>> crtcs_;

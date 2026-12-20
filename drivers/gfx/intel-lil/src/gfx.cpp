@@ -1,11 +1,16 @@
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <print>
 #include <span>
 #include <unordered_set>
 
+#include <arch/cache.hpp>
 #include <arch/dma_structs.hpp>
+#include <core/process-data.hpp>
 #include <frg/bitops.hpp>
+#include <frg/mutex.hpp>
+#include <helix/timer.hpp>
 #include <lil/imports.h>
 #include <lil/intel.h>
 #include <protocols/svrctl/server.hpp>
@@ -18,6 +23,11 @@ namespace {
 // The connection states of libdrm's drmModeConnection.
 constexpr uint32_t connectorConnected = 1;
 constexpr uint32_t connectorDisconnected = 2;
+
+// How often and how long a commit polls for its flips to take effect, in nanoseconds. The timeout is
+// longer than a frame at the lowest refresh rate of a panel.
+constexpr uint64_t flipPollInterval = 500'000;
+constexpr uint64_t flipTimeout = 100'000'000;
 
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
@@ -76,18 +86,6 @@ const char *lilErrorName(LilError err) {
 
 } // namespace
 
-void convertLilModeInfo(LilModeInfo &r, const drm_mode_modeinfo &drm) {
-	r.clock = drm.clock;
-	r.hactive = drm.hdisplay;
-	r.hsyncStart = drm.hsync_start;
-	r.hsyncEnd = drm.hsync_end;
-	r.htotal = drm.htotal;
-	r.vactive = drm.vdisplay;
-	r.vsyncStart = drm.vsync_start;
-	r.vsyncEnd = drm.vsync_end;
-	r.vtotal = drm.vtotal;
-}
-
 bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	return lil.clock == drm.clock && lil.hactive == drm.hdisplay
 	       && lil.hsyncStart == drm.hsync_start && lil.hsyncEnd == drm.hsync_end
@@ -95,6 +93,24 @@ bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	       && lil.vsyncStart == drm.vsync_start && lil.vsyncEnd == drm.vsync_end
 	       && lil.vtotal == drm.vtotal;
 }
+
+namespace {
+
+// The connector's mode with the timings of drm_mode; lil's mode carries more than the timings in the
+// DRM mode, such as sync polarities.
+std::optional<LilModeInfo>
+lilModeOf(LilGpu *gpu, LilConnector *con, const drm_mode_modeinfo &drm_mode) {
+	auto info = con->get_connector_info(gpu, con);
+	auto modes = std::span{info.modes, info.num_modes};
+	auto mode = std::ranges::find_if(modes, [&](const LilModeInfo &m) { return m == drm_mode; });
+	std::optional<LilModeInfo> result;
+	if (mode != modes.end())
+		result = *mode;
+	lil_free(info.modes);
+	return result;
+}
+
+} // namespace
 
 GfxDevice::GfxDevice(
     protocols::hw::Device hw_device,
@@ -113,17 +129,6 @@ GfxDevice::GfxDevice(
 async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() {
 	std::vector<drm_core::Assignment> assignments;
 
-	apertureHandle_ = co_await _hwDevice.accessBar(2);
-
-	// Dumb buffers are accessed through the aperture, so they can use as much of the GPU address
-	// space as the aperture covers.
-	auto pci_info = co_await _hwDevice.getPciInfo();
-	size_t aperture_size = pci_info.barInfo[2].length;
-	assert(aperture_size >= kHelPageSize);
-	auto aperture_order = static_cast<unsigned int>(std::bit_width(aperture_size) - 1);
-	_vramAllocator = range_allocator{aperture_order, 12};
-	std::println("gfx/intel-lil: {} MiB of GPU address space for buffers", aperture_size >> 20);
-
 	auto sd = protocols::svrctl::getServerData();
 	std::array<uintptr_t, 2> ports = { 0x3C4, 0x3C5 };
 	HelHandle handle;
@@ -134,6 +139,25 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	auto success = lil_init_gpu(&_gpu, &_hwDevice, _pchDevId);
 	assert(success);
 	std::println("gfx/intel-lil: GPU init done");
+
+	size_t buffer_space;
+	if (_gpu->vram) {
+		// Dumb buffers are accessed through the aperture, so they can use as much of the GPU
+		// address space as the aperture covers.
+		apertureHandle_ = co_await _hwDevice.accessBar(2);
+		auto pci_info = co_await _hwDevice.getPciInfo();
+		buffer_space = pci_info.barInfo[2].length;
+	} else {
+		// Without an aperture, buffers can use the GPU address space that the GTT covers, up to
+		// the range that xe leaves to the GuC.
+		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, 0xFEE0'0000);
+	}
+	assert(buffer_space >= kHelPageSize);
+	auto buffer_order = static_cast<unsigned int>(std::bit_width(buffer_space) - 1);
+	_vramAllocator = range_allocator{buffer_order, 12};
+	std::println(
+	    "gfx/intel-lil: {} MiB of GPU address space for buffers", (size_t{1} << buffer_order) >> 20
+	);
 
 	gttScratch_ = arch::dma_buffer{&_pool, 0x1000};
 	co_await dmaSpace_.ensure_mapped(gttScratch_);
@@ -262,6 +286,28 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	size_t mappingSize = frg::align_up(size, kHelPageSize);
 
 	auto gpuVa = _vramAllocator.allocate(size);
+
+	if (!_gpu->vram) {
+		HelHandle memoryHandle;
+		HEL_CHECK(helAllocateMemory(
+		    core::getProcessHierarchy(), mappingSize, 0, nullptr, &memoryHandle
+		));
+		helix::UniqueDescriptor memory{memoryHandle};
+		auto pages = _dmaRealm.importMemory(helix::BorrowedDescriptor{memory}, 0, mappingSize);
+
+		async::run(dmaSpace_.ensure_mapped(pages.view()), helix::currentDispatcher);
+		size_t page = 0;
+		dmaSpace_.for_iova_ranges_of(pages.view(), [&](uintptr_t iova, size_t length) {
+			for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
+				_gpu->vmem_map(_gpu, iova + off, gpuVa + page);
+		});
+
+		auto buffer = createBufferObject<GfxDevice::BufferObject>(
+		    this, gpuVa, std::move(pages), std::move(memory), width, height, size
+		);
+		return std::make_pair(std::move(buffer), pitch);
+	}
+
 	auto dmaBuffer = arch::dma_buffer{&_pool, mappingSize, 0x1000};
 
 	async::run(dmaSpace_.ensure_mapped(dmaBuffer), helix::currentDispatcher);
@@ -333,6 +379,8 @@ bool GfxDevice::Configuration::capture(
 		assign.property->writeToState(assign, state);
 	}
 
+	auto gpu = _device->_gpu;
+
 	// Every CRTC that is active after this commit, with its mode. CRTCs that the commit does not
 	// touch keep their current state.
 	std::vector<LilCrtc *> lil_crtcs;
@@ -366,14 +414,28 @@ bool GfxDevice::Configuration::capture(
 			}
 		}
 
-		LilModeInfo lil_mode{};
-		convertLilModeInfo(lil_mode, *drm_mode);
+		if (!gpu->check_modeset)
+			continue;
+		// CRTCs whose mode stays keep lil's mode from their last modeset.
 		lil_crtcs.push_back(crtc->_lil);
-		lil_modes.push_back(lil_mode);
+		if (!touched || !(crtc_state->modeChanged || crtc_state->activeChanged)) {
+			lil_modes.push_back(crtc->_lil->current_mode);
+			continue;
+		}
+		auto lil_mode = lilModeOf(gpu, crtc->_lil->connector, *drm_mode);
+		if (!lil_mode) {
+			std::println(
+			    "gfx/intel-lil: rejecting mode {}x{} at {} kHz, which lil does not report",
+			    drm_mode->hdisplay,
+			    drm_mode->vdisplay,
+			    drm_mode->clock
+			);
+			return false;
+		}
+		lil_modes.push_back(*lil_mode);
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
-	auto gpu = _device->_gpu;
 	if (gpu->check_modeset) {
 		auto err = gpu->check_modeset(gpu, lil_crtcs.size(), lil_crtcs.data(), lil_modes.data());
 		if (err != LIL_SUCCESS) {
@@ -391,12 +453,21 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 	_doCommit(std::move(state));
 }
 
+GfxDevice::Configuration::~Configuration() { *alive_ = false; }
+
 async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
-	auto gpu = _device->_gpu;
+	// Only complete() may touch the configuration after the first suspension.
+	auto device = _device;
+	auto alive = alive_;
+	auto gpu = device->_gpu;
+
+	co_await device->commitMutex_.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, device->commitMutex_};
 
 	auto update_surface = [&](GfxDevice::Plane *plane, GfxDevice::FrameBuffer *fb) {
 		if (!fb || !fb->getBufferObject())
 			return;
+		fb->getBufferObject()->flushForScanout();
 		LilPlane *lil_plane = plane->_lil;
 		if (!lil_plane->update_surface(
 		        gpu, lil_plane, fb->getBufferObject()->getAddress(), fb->getPitch()
@@ -440,12 +511,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				continue;
 			}
 
-			// lil's mode carries more than the timings in the DRM mode, such as sync polarities.
-			auto info = con->get_connector_info(gpu, con);
-			auto modes = std::span{info.modes, info.num_modes};
-			auto mode =
-			    std::ranges::find_if(modes, [&](const LilModeInfo &m) { return m == *drm_mode; });
-			if (mode == modes.end()) {
+			auto mode = lilModeOf(gpu, con, *drm_mode);
+			if (!mode) {
 				std::println(
 				    "gfx/intel-lil: Connector ID {} no longer supports {}x{} at {} kHz",
 				    con->id,
@@ -453,11 +520,9 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				    drm_mode->vdisplay,
 				    drm_mode->clock
 				);
-				lil_free(info.modes);
 				continue;
 			}
 			lil_crtc->current_mode = *mode;
-			lil_free(info.modes);
 
 			lil_plane->enabled = true;
 			if (fb)
@@ -491,6 +556,24 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		if (updated_planes.contains(plane.get()))
 			continue;
 		update_surface(plane.get(), static_cast<GfxDevice::FrameBuffer *>(plane_state->fb.get()));
+		updated_planes.insert(plane.get());
+	}
+
+	// Clients reuse the buffers of the previous state once the commit completes, so it completes
+	// once the planes have stopped scanning them out.
+	for (auto plane : updated_planes) {
+		LilPlane *lil_plane = plane->_lil;
+		if (!lil_plane->update_pending)
+			continue;
+		uint64_t waited = 0;
+		while (lil_plane->update_pending(gpu, lil_plane)) {
+			if (waited >= flipTimeout) {
+				std::println("gfx/intel-lil: plane {} did not latch its new surface", plane->id());
+				break;
+			}
+			co_await helix::sleepFor(flipPollInterval);
+			waited += flipPollInterval;
+		}
 	}
 
 	for (auto [_, plane_state] : state->plane_states()) {
@@ -505,7 +588,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		connector_state->connector->setDrmState(connector_state);
 	}
 
-	complete();
+	if (*alive)
+		complete();
 
 	co_return;
 }
@@ -599,7 +683,7 @@ GfxDevice::FrameBuffer::FrameBuffer(
   _height{height},
   _pitch{pitch} {}
 
-void GfxDevice::FrameBuffer::notifyDirty() {}
+void GfxDevice::FrameBuffer::notifyDirty() { _bo->flushForScanout(); }
 
 uint32_t GfxDevice::FrameBuffer::getWidth() { return _width; }
 
@@ -612,8 +696,8 @@ GfxDevice::BufferObject *GfxDevice::FrameBuffer::getBufferObject() { return _bo.
 GfxDevice::BufferObject::BufferObject(
     GfxDevice *device,
     GpuAddr gpu_addr,
-    arch::dma_buffer allocationHandle,
-    helix::UniqueDescriptor apertureHandle,
+    Pages pages,
+    helix::UniqueDescriptor memory,
     uint32_t width,
     uint32_t height,
     size_t size
@@ -622,8 +706,8 @@ GfxDevice::BufferObject::BufferObject(
   _device{device},
   _gpuAddr{gpu_addr},
   _size{size},
-  allocationHandle_{std::move(allocationHandle)},
-  apertureHandle_{std::move(apertureHandle)} {
+  memory_{std::move(memory)},
+  pages_{std::move(pages)} {
 	_size = (_size + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
 }
 
@@ -638,6 +722,14 @@ GfxDevice::BufferObject::~BufferObject() {
 
 GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr; }
 
+void GfxDevice::BufferObject::flushForScanout() {
+	if (!_device->_gpu->scanout_needs_flush)
+		return;
+	// Only buffers with their own memory are mapped cacheable; the aperture is write-combining.
+	if (auto pages = std::get_if<arch::imported_dma_buffer>(&pages_))
+		arch::cache_writeback(reinterpret_cast<uintptr_t>(pages->view().data()), _size);
+}
+
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {
 	return this->shared_from_this();
 }
@@ -645,5 +737,5 @@ std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObj
 size_t GfxDevice::BufferObject::getSize() { return _size; }
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
-	return std::make_pair(helix::BorrowedDescriptor{apertureHandle_}, 0);
+	return std::make_pair(helix::BorrowedDescriptor{memory_}, 0);
 }
