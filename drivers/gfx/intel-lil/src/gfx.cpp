@@ -4,6 +4,7 @@
 #include <span>
 #include <unordered_set>
 
+#include <arch/cache.hpp>
 #include <arch/dma_structs.hpp>
 #include <core/process-data.hpp>
 #include <frg/bitops.hpp>
@@ -428,6 +429,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	auto update_surface = [&](GfxDevice::Plane *plane, GfxDevice::FrameBuffer *fb) {
 		if (!fb || !fb->getBufferObject())
 			return;
+		fb->getBufferObject()->flushForScanout();
 		LilPlane *lil_plane = plane->_lil;
 		if (!lil_plane->update_surface(
 		        gpu, lil_plane, fb->getBufferObject()->getAddress(), fb->getPitch()
@@ -630,7 +632,7 @@ GfxDevice::FrameBuffer::FrameBuffer(
   _height{height},
   _pitch{pitch} {}
 
-void GfxDevice::FrameBuffer::notifyDirty() {}
+void GfxDevice::FrameBuffer::notifyDirty() { _bo->flushForScanout(); }
 
 uint32_t GfxDevice::FrameBuffer::getWidth() { return _width; }
 
@@ -668,6 +670,14 @@ GfxDevice::BufferObject::~BufferObject() {
 }
 
 GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr; }
+
+void GfxDevice::BufferObject::flushForScanout() {
+	if (!_device->_gpu->scanout_needs_flush)
+		return;
+	// Only buffers with their own memory are mapped cacheable; the aperture is write-combining.
+	if (auto pages = std::get_if<arch::imported_dma_buffer>(&pages_))
+		arch::cache_writeback(reinterpret_cast<uintptr_t>(pages->view().data()), _size);
+}
 
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {
 	return this->shared_from_this();

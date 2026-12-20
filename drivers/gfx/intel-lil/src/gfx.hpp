@@ -57,6 +57,8 @@ public:
 		std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() override;
 
 		GpuAddr getAddress();
+		// Makes the CPU's writes to the buffer visible to the display engine.
+		void flushForScanout();
 	private:
 		GfxDevice *_device;
 		GpuAddr _gpuAddr;
