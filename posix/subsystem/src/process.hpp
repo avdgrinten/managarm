@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <string>
 #include <sys/signalfd.h>
 #include <unordered_map>
 #include <utility>
@@ -235,6 +236,27 @@ private:
 	ViewPath _workDir;
 	// Protected by _mutex.
 	mode_t _umask = 0022;
+};
+
+struct UtsContext {
+	static constexpr size_t maxNameLength = 64;
+
+	static std::shared_ptr<UtsContext> create();
+	static std::shared_ptr<UtsContext> clone(std::shared_ptr<UtsContext> original);
+
+	std::string getHostname();
+	std::string getDomainname();
+
+	void setHostname(std::string name);
+	void setDomainname(std::string name);
+
+private:
+	// Leaf lock.
+	std::mutex _mutex;
+	// Protected by _mutex.
+	std::string _hostname = "";
+	// Protected by _mutex.
+	std::string _domainname = "(none)";
 };
 
 struct FileDescriptor {
@@ -786,6 +808,10 @@ public:
 		std::lock_guard lock{taskMutex_};
 		return _fileContext;
 	}
+	std::shared_ptr<UtsContext> utsContext() {
+		std::lock_guard lock{taskMutex_};
+		return _utsContext;
+	}
 	ThreadGroup *threadGroup() { return tgPointer_.get(); }
 	std::shared_ptr<ProcessGroup> pgPointer();
 
@@ -967,6 +993,8 @@ private:
 	std::shared_ptr<FsContext> _fsContext;
 	// Protected by taskMutex_.
 	std::shared_ptr<FileContext> _fileContext;
+	// Protected by taskMutex_.
+	std::shared_ptr<UtsContext> _utsContext;
 	// Only accessed by the thread's own serve tree.
 	std::shared_ptr<ClientFileTable> _clientFileTable;
 
