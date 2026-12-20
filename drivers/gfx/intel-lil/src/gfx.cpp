@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <bit>
+#include <optional>
 #include <print>
 #include <span>
 #include <unordered_set>
@@ -97,6 +98,24 @@ bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	       && lil.vsyncStart == drm.vsync_start && lil.vsyncEnd == drm.vsync_end
 	       && lil.vtotal == drm.vtotal;
 }
+
+namespace {
+
+// The connector's mode with the timings of drm_mode; lil's mode carries more than the timings in the
+// DRM mode, such as sync polarities.
+std::optional<LilModeInfo>
+lilModeOf(LilGpu *gpu, LilConnector *con, const drm_mode_modeinfo &drm_mode) {
+	auto info = con->get_connector_info(gpu, con);
+	auto modes = std::span{info.modes, info.num_modes};
+	auto mode = std::ranges::find_if(modes, [&](const LilModeInfo &m) { return m == drm_mode; });
+	std::optional<LilModeInfo> result;
+	if (mode != modes.end())
+		result = *mode;
+	lil_free(info.modes);
+	return result;
+}
+
+} // namespace
 
 GfxDevice::GfxDevice(
     protocols::hw::Device hw_device,
@@ -473,12 +492,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				continue;
 			}
 
-			// lil's mode carries more than the timings in the DRM mode, such as sync polarities.
-			auto info = con->get_connector_info(gpu, con);
-			auto modes = std::span{info.modes, info.num_modes};
-			auto mode =
-			    std::ranges::find_if(modes, [&](const LilModeInfo &m) { return m == *drm_mode; });
-			if (mode == modes.end()) {
+			auto mode = lilModeOf(gpu, con, *drm_mode);
+			if (!mode) {
 				std::println(
 				    "gfx/intel-lil: Connector ID {} no longer supports {}x{} at {} kHz",
 				    con->id,
@@ -486,11 +501,9 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				    drm_mode->vdisplay,
 				    drm_mode->clock
 				);
-				lil_free(info.modes);
 				continue;
 			}
 			lil_crtc->current_mode = *mode;
-			lil_free(info.modes);
 
 			lil_plane->enabled = true;
 			if (fb)
