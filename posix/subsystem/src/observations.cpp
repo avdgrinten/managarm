@@ -222,7 +222,6 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			HEL_CHECK(helStoreRegisters(new_thread, kHelRegsGeneral, &gprs));
 
 			HEL_CHECK(helResume(thread.getHandle()));
-			HEL_CHECK(helResume(new_thread));
 			child->startServe();
 		}else if(observe.observation() == kHelObserveSuperCall + posix::superClone) {
 			if(logRequests)
@@ -246,12 +245,10 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				co_await self->terminate();
 				break;
 			}
-			HelHandle newThread = kHelNullHandle;
 
 			gprs[kHelRegError] = kHelErrNone;
 
 			if (cloneResult) {
-				newThread = cloneResult.value()->threadDescriptor().getHandle();
 				gprs[kHelRegOut0] = static_cast<uintptr_t>(managarm::posix::Errors::SUCCESS);
 				gprs[kHelRegOut1] = cloneResult.value()->tid();
 			} else {
@@ -260,10 +257,8 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			HEL_CHECK(helStoreRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 
 			HEL_CHECK(helResume(thread.getHandle()));
-			if (newThread != kHelNullHandle) {
-				HEL_CHECK(helResume(newThread));
+			if (cloneResult)
 				cloneResult.value()->startServe();
-			}
 		}else if(observe.observation() == kHelObserveSuperCall + posix::superExecve) {
 			if(logRequests)
 				std::cout << "posix: execve supercall" << std::endl;
