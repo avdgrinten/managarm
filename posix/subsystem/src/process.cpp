@@ -1699,6 +1699,9 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 }
 
 void Process::startServe() {
+	// terminateGroup() may have killed the thread that exec() replaced.
+	if (forceTermination)
+		killThread();
 	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
 	detachServe(shared_from_this(), _currentGeneration);
 	// initiateStop() may have missed a thread that was cloned into a stopping group, or it may
