@@ -18,6 +18,7 @@ args = parser.parse_args()
 
 # Servers that are started by thor or by posix-init before the root file system is mounted.
 servers = [
+	'freya',
 	'sif', 'swapserver', 'dmalog', 'kernletcc', 'posix-devserver', 'clocktracker', 'mbus',
 	'netserver', 'posix-subsystem', 'tty-virtio-console',
 	'xhci', 'virtio-block', 'block-ahci', 'block-nvme', 'usb-storage',
