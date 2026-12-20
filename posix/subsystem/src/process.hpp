@@ -882,7 +882,7 @@ public:
 	// This kills the kernel thread that currently corresponds the process
 	// and waits for signal and request handling to exit.
 	// This MUST only be called from the Process's observation loop.
-	// Note that terminateGroup() must be called separately as needed.
+	// Note that the group is terminated separately as needed: see requestTermination().
 	async::result<void> terminate(bool *lastInGroup = nullptr);
 
 	struct WaitResult {
@@ -1086,6 +1086,18 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	// Callers must hold processGraphMutex exclusively.
 	void associateProcessLocked(std::shared_ptr<Process> process);
 
+	// Claims the termination state and forces all threads of the group to terminate.
+	// Returns false if the group is terminating already; otherwise, the caller has to run
+	// completeTermination(). A thread of the group calls its own terminate() in between.
+	// Cancellation callbacks of the threads run inline, so the caller must not hold any lock.
+	bool requestTermination(TerminationState state);
+
+	// Waits until all threads of the group terminated, then hands the children over to init and
+	// notifies the parent.
+	async::result<void> completeTermination();
+
+	// requestTermination() and completeTermination() for callers that are not threads of the group
+	// (anymore).
 	async::result<void> terminateGroup(TerminationState state);
 
 	bool isReaped() const {

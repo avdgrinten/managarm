@@ -196,7 +196,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				std::cout << "posix: fork supercall" << std::endl;
 			auto forkResult = co_await Process::fork(self);
 			if(!forkResult) {
-				// The group is exiting; terminateGroup() waits for this thread.
+				// The group is exiting; completeTermination() waits for this thread.
 				assert(forkResult.error() == Error::interrupted);
 				co_await self->terminate();
 				break;
@@ -241,7 +241,7 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 
 			auto cloneResult = co_await Process::clone(self, ip, sp, &args);
 			if(!cloneResult && cloneResult.error() == Error::interrupted) {
-				// The group is exiting; terminateGroup() waits for this thread.
+				// The group is exiting; completeTermination() waits for this thread.
 				co_await self->terminate();
 				break;
 			}

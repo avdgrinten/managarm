@@ -2024,7 +2024,7 @@ bool Process::publishChild_(Process *original, std::shared_ptr<Process> process,
 		std::shared_ptr<ThreadGroup> newGroup, bool cloneParent) {
 	auto originalGroup = original->threadGroup();
 	std::unique_lock lock{processGraphMutex};
-	// Refuse to add threads or children to a group that is exiting: terminateGroup() would
+	// Refuse to add threads or children to a group that is exiting: requestTermination() would
 	// miss the thread, or it might already have reparented the group's children.
 	if (!std::holds_alternative<std::monostate>(originalGroup->_state))
 		return false;
@@ -2102,7 +2102,7 @@ Process::fork(std::shared_ptr<Process> original) {
 
 	process->_currentGeneration = std::make_shared<Generation>();
 
-	// The thread exists before it is published, such that terminateGroup() can kill it.
+	// The thread exists before it is published, such that requestTermination() can kill it.
 	if(!publishChild_(original.get(), process, threadGroup, false))
 		co_return std::unexpected{Error::interrupted};
 
@@ -2259,7 +2259,7 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 
 	process->_currentGeneration = std::make_shared<Generation>();
 
-	// The thread exists before it is published, such that terminateGroup() can kill it.
+	// The thread exists before it is published, such that requestTermination() can kill it.
 	if(!publishChild_(original.get(), process, newGroup, args->flags & CLONE_PARENT)) {
 		// terminate() never runs for this thread but others may keep using the address space.
 		closeClientDescriptor(process->_vmContext->getUniverse(), process->_clientPosixLane);
@@ -2858,7 +2858,7 @@ Error ThreadGroup::setRegid(uint64_t rgid, uint64_t egid) {
 	return Error::success;
 }
 
-async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
+bool ThreadGroup::requestTermination(TerminationState state) {
 	bool firstCall;
 	{
 		std::unique_lock lock{processGraphMutex};
@@ -2871,24 +2871,33 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 		}
 	}
 	if (!firstCall)
-		co_return;
+		return false;
 
-	// Cause all remaining processes to terminate and wait for them.
-	// Note that the process that caused the thread group termination has already called terminate() by now,
-	// so we do not need to worry about that process deadlocking if it waits for terminateGroup().
+	// Cause all remaining processes to terminate.
 	// No threads are added from now on since fork() and clone() check _state.
+	for (auto &process : threads()) {
+		if (process->forceTermination.exchange(true))
+			continue;
+		process->killThread();
+		// No lock is held here, hence the cancellation callbacks may run inline.
+		process->terminationRequested.cancel();
+	}
+	return true;
+}
+
+async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
+	if (!requestTermination(std::move(state)))
+		co_return;
+	co_await completeTermination();
+}
+
+async::result<void> ThreadGroup::completeTermination() {
+	// Wait for all remaining processes to terminate.
+	// A thread of the group that waits for this function has already called terminate() by now,
+	// so we do not need to worry about it waiting for itself.
 	while (true) {
 		auto seq = processTerminationSeq_.load(std::memory_order_acquire);
-		auto remaining = threads();
-		for (auto &process : remaining) {
-			if (process->forceTermination.exchange(true))
-				continue;
-			process->killThread();
-			// No lock is held here, hence the cancellation callbacks may run inline.
-			process->terminationRequested.cancel();
-		}
-
-		if (remaining.empty())
+		if (threads().empty())
 			break;
 		co_await processTerminationEvent_.async_wait_if([&] {
 			return processTerminationSeq_.load(std::memory_order_acquire) == seq;
@@ -2968,7 +2977,7 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 	}
 
 	if (!parent) {
-		std::println("posix: terminateGroup() called on init process");
+		std::println("posix: completeTermination() called on init process");
 		co_return;
 	}
 
