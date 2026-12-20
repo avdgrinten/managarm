@@ -5,6 +5,7 @@
 #include <unordered_set>
 
 #include <arch/dma_structs.hpp>
+#include <core/process-data.hpp>
 #include <frg/bitops.hpp>
 #include <lil/imports.h>
 #include <lil/intel.h>
@@ -113,17 +114,6 @@ GfxDevice::GfxDevice(
 async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() {
 	std::vector<drm_core::Assignment> assignments;
 
-	apertureHandle_ = co_await _hwDevice.accessBar(2);
-
-	// Dumb buffers are accessed through the aperture, so they can use as much of the GPU address
-	// space as the aperture covers.
-	auto pci_info = co_await _hwDevice.getPciInfo();
-	size_t aperture_size = pci_info.barInfo[2].length;
-	assert(aperture_size >= kHelPageSize);
-	auto aperture_order = static_cast<unsigned int>(std::bit_width(aperture_size) - 1);
-	_vramAllocator = range_allocator{aperture_order, 12};
-	std::println("gfx/intel-lil: {} MiB of GPU address space for buffers", aperture_size >> 20);
-
 	auto sd = protocols::svrctl::getServerData();
 	std::array<uintptr_t, 2> ports = { 0x3C4, 0x3C5 };
 	HelHandle handle;
@@ -134,6 +124,25 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	auto success = lil_init_gpu(&_gpu, &_hwDevice, _pchDevId);
 	assert(success);
 	std::println("gfx/intel-lil: GPU init done");
+
+	size_t buffer_space;
+	if (_gpu->vram) {
+		// Dumb buffers are accessed through the aperture, so they can use as much of the GPU
+		// address space as the aperture covers.
+		apertureHandle_ = co_await _hwDevice.accessBar(2);
+		auto pci_info = co_await _hwDevice.getPciInfo();
+		buffer_space = pci_info.barInfo[2].length;
+	} else {
+		// Without an aperture, buffers can use the GPU address space that the GTT covers, up to
+		// the range that xe leaves to the GuC.
+		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, 0xFEE0'0000);
+	}
+	assert(buffer_space >= kHelPageSize);
+	auto buffer_order = static_cast<unsigned int>(std::bit_width(buffer_space) - 1);
+	_vramAllocator = range_allocator{buffer_order, 12};
+	std::println(
+	    "gfx/intel-lil: {} MiB of GPU address space for buffers", (size_t{1} << buffer_order) >> 20
+	);
 
 	gttScratch_ = arch::dma_buffer{&_pool, 0x1000};
 	co_await dmaSpace_.ensure_mapped(gttScratch_);
@@ -262,6 +271,28 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	size_t mappingSize = frg::align_up(size, kHelPageSize);
 
 	auto gpuVa = _vramAllocator.allocate(size);
+
+	if (!_gpu->vram) {
+		HelHandle memoryHandle;
+		HEL_CHECK(helAllocateMemory(
+		    core::getProcessHierarchy(), mappingSize, 0, nullptr, &memoryHandle
+		));
+		helix::UniqueDescriptor memory{memoryHandle};
+		auto pages = _dmaRealm.importMemory(helix::BorrowedDescriptor{memory}, 0, mappingSize);
+
+		async::run(dmaSpace_.ensure_mapped(pages.view()), helix::currentDispatcher);
+		size_t page = 0;
+		dmaSpace_.for_iova_ranges_of(pages.view(), [&](uintptr_t iova, size_t length) {
+			for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
+				_gpu->vmem_map(_gpu, iova + off, gpuVa + page);
+		});
+
+		auto buffer = createBufferObject<GfxDevice::BufferObject>(
+		    this, gpuVa, std::move(pages), std::move(memory), width, height, size
+		);
+		return std::make_pair(std::move(buffer), pitch);
+	}
+
 	auto dmaBuffer = arch::dma_buffer{&_pool, mappingSize, 0x1000};
 
 	async::run(dmaSpace_.ensure_mapped(dmaBuffer), helix::currentDispatcher);
@@ -612,8 +643,8 @@ GfxDevice::BufferObject *GfxDevice::FrameBuffer::getBufferObject() { return _bo.
 GfxDevice::BufferObject::BufferObject(
     GfxDevice *device,
     GpuAddr gpu_addr,
-    arch::dma_buffer allocationHandle,
-    helix::UniqueDescriptor apertureHandle,
+    Pages pages,
+    helix::UniqueDescriptor memory,
     uint32_t width,
     uint32_t height,
     size_t size
@@ -622,8 +653,8 @@ GfxDevice::BufferObject::BufferObject(
   _device{device},
   _gpuAddr{gpu_addr},
   _size{size},
-  allocationHandle_{std::move(allocationHandle)},
-  apertureHandle_{std::move(apertureHandle)} {
+  memory_{std::move(memory)},
+  pages_{std::move(pages)} {
 	_size = (_size + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
 }
 
@@ -645,5 +676,5 @@ std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObj
 size_t GfxDevice::BufferObject::getSize() { return _size; }
 
 std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemory() {
-	return std::make_pair(helix::BorrowedDescriptor{apertureHandle_}, 0);
+	return std::make_pair(helix::BorrowedDescriptor{memory_}, 0);
 }
