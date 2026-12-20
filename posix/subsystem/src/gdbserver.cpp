@@ -68,8 +68,9 @@ uint8_t computeCsum(frg::span<uint8_t> s) {
 }
 
 struct GdbServer {
-	GdbServer(Process *process, smarter::shared_ptr<File, FileHandle> file)
-	: process_{std::move(process)}, file_{std::move(file)} {
+	GdbServer(Process *process, smarter::shared_ptr<File, FileHandle> file,
+			async::cancellation_token ct)
+	: process_{std::move(process)}, file_{std::move(file)}, ct_{ct} {
 		path_ = process_->path();
 	}
 
@@ -78,9 +79,12 @@ struct GdbServer {
 private:
 	async::result<frg::expected<ProtocolError>> handleRequest_();
 
-	async::result<uint8_t> recvByte_() {
+	// Returns std::nullopt once the server is cancelled.
+	async::result<std::optional<uint8_t>> recvByte_() {
 		if(recvPtr_ == recvLimit_) {
-			auto res = co_await file_->readSome(nullptr, recvBuffer_, 512, {});
+			auto res = co_await file_->readSome(nullptr, recvBuffer_, 512, ct_);
+			if(!res && ct_.is_cancellation_requested())
+				co_return std::nullopt;
 			assert(res.has_value());
 			recvLimit_ = res.value();
 			recvPtr_ = 0;
@@ -109,6 +113,7 @@ private:
 	std::string path_;
 
 	smarter::shared_ptr<File, FileHandle> file_;
+	async::cancellation_token ct_;
 	uint8_t recvBuffer_[512];
 	size_t recvLimit_ = 0;
 	size_t recvPtr_ = 0;
@@ -240,6 +245,10 @@ private:
 
 async::result<void> GdbServer::run() {
 	while(true) {
+		// Reads return buffered data even after the cancellation.
+		if(ct_.is_cancellation_requested())
+			co_return;
+
 		if(responseStage_ == ResponseStage::responseReady) {
 			// Send the packet.
 			auto csum = computeCsum({outBuffer_.data(), outBuffer_.size()});
@@ -249,7 +258,10 @@ async::result<void> GdbServer::run() {
 			responseStage_ = ResponseStage::responseSent;
 		}
 
-		auto firstByte = co_await recvByte_();
+		auto maybeFirstByte = co_await recvByte_();
+		if(!maybeFirstByte)
+			co_return;
+		auto firstByte = *maybeFirstByte;
 
 		if(firstByte == '$') {
 			inBuffer_.clear();
@@ -257,13 +269,21 @@ async::result<void> GdbServer::run() {
 			// Process the bytes.
 			while(true) {
 				auto byte = co_await recvByte_();
-				if(byte == '#')
+				if(!byte)
+					co_return;
+				if(*byte == '#')
 					break;
-				inBuffer_.push_back(byte);
+				inBuffer_.push_back(*byte);
 			}
 
-			auto csumByte1 = co_await recvByte_();
-			auto csumByte2 = co_await recvByte_();
+			auto maybeCsumByte1 = co_await recvByte_();
+			if(!maybeCsumByte1)
+				co_return;
+			auto csumByte1 = *maybeCsumByte1;
+			auto maybeCsumByte2 = co_await recvByte_();
+			if(!maybeCsumByte2)
+				co_return;
+			auto csumByte2 = *maybeCsumByte2;
 
 			if(responseStage_ != ResponseStage::none) {
 				std::cout << "posix, gdbserver: Ignoring ill-sequenced request" << std::endl;
@@ -524,20 +544,26 @@ async::result<frg::expected<ProtocolError>> GdbServer::handleRequest_() {
 
 static std::atomic<bool> launched = false;
 
-void launchGdbServer(Process *process) {
-	if(launched.exchange(true))
-		return;
-	async::detach([] (Process *process) -> async::result<void> {
-		std::cout << "posix: Starting GDB server" << std::endl;
+async::result<void> runGdbServer(Process *process, async::cancellation_token ct) {
+	if(ct.is_cancellation_requested())
+		co_return;
 
-		auto root = rootPath();
-		auto fileOrError = co_await open(root, root, "dev/ttyS0", process);
-		if(!fileOrError) {
-			std::cout << "posix, gdbserver: Could not open /dev/ttyS0" << std::endl;
-			co_return;
-		}
+	if(launched.exchange(true)) {
+		co_await async::suspend_indefinitely(ct);
+		co_return;
+	}
 
-		GdbServer server{process, fileOrError.value()};
+	std::cout << "posix: Starting GDB server" << std::endl;
+
+	auto root = rootPath();
+	auto fileOrError = co_await open(root, root, "dev/ttyS0", process);
+	if(fileOrError) {
+		GdbServer server{process, fileOrError.value(), ct};
 		co_await server.run();
-	}(process));
+	}else{
+		std::cout << "posix, gdbserver: Could not open /dev/ttyS0" << std::endl;
+		co_await async::suspend_indefinitely(ct);
+	}
+
+	launched = false;
 }

@@ -527,6 +527,10 @@ private:
 	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
 	void issueSignal(int sn, SignalInfo info, uint64_t seq);
 
+	// Puts a signal that was dequeued back to the front of its queue.
+	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
+	void requeueSignal(SignalItem *item, uint64_t seq);
+
 	// Must be called with the ThreadGroup's signalMutex_ held.
 	void discardSignals(uint64_t mask);
 
@@ -712,7 +716,7 @@ struct Process : std::enable_shared_from_this<Process> {
 	static async::result<std::shared_ptr<ThreadGroup>> init(std::string path);
 
 	// fork() and clone() fail with Error::interrupted if the group of parent is exiting.
-	// On success, the caller resumes the new thread and then calls startServe().
+	// On success, the caller sets up the registers of the new thread and then calls startServe().
 	static async::result<std::expected<std::shared_ptr<Process>, Error>>
 	fork(std::shared_ptr<Process> parent);
 
@@ -815,9 +819,9 @@ public:
 		return reinterpret_cast<posix::ThreadPage *>(_threadPageMapping.get());
 	}
 
-	// Starts serving a thread created by fork() or clone(). Must only be called after the thread
-	// was resumed: observing a thread that never ran reports an interrupt, upon which the serve()
-	// tree would resume the thread itself.
+	// Resumes a thread created by fork(), clone() or exec() and starts serving it. The thread is
+	// resumed first: observing a thread that never ran reports an interrupt, upon which the
+	// serve() tree would resume the thread itself.
 	void startServe();
 
 	void cancelPosixRequest(uint64_t cancelId);

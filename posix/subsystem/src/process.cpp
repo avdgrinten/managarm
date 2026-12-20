@@ -1007,6 +1007,13 @@ void SignalQueue::issueSignal(int sn, SignalInfo info, uint64_t seq) {
 	activeSet_ |= signalBit(sn);
 }
 
+void SignalQueue::requeueSignal(SignalItem *item, uint64_t seq) {
+	auto sn = item->signalNumber;
+	slots_[sn - 1].raiseSeq = seq;
+	slots_[sn - 1].asyncQueue.push_front(item);
+	activeSet_ |= signalBit(sn);
+}
+
 void SignalQueue::discardSignals(uint64_t mask) {
 	for(int sn = 1; sn <= 64; sn++) {
 		if(!(mask & signalBit(sn)))
@@ -1321,10 +1328,8 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 				}
 				std::cout << "posix: Thread " << process->tid() << " killed as the result of signal "
 				<< item->signalNumber << std::endl;
-				if(debugFaults) {
-					launchGdbServer(process);
-					co_await async::suspend_indefinitely(async::cancellation_token{});
-				}
+				if(debugFaults)
+					co_await runGdbServer(process, process->terminationRequested);
 				break;
 			default:
 				std::cout << "posix: Thread " << process->tid() << " killed as the result of signal "
@@ -1699,8 +1704,13 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 }
 
 void Process::startServe() {
+	// terminateGroup() may have killed the thread that exec() replaced.
+	if (forceTermination)
+		killThread();
+	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
 	detachServe(shared_from_this(), _currentGeneration);
-	// initiateStop() may have missed a thread that was cloned into a stopping group.
+	// initiateStop() may have missed a thread that was cloned into a stopping group, or it may
+	// have interrupted the thread that exec() replaced.
 	if (threadGroup()->isStopped())
 		interruptThread();
 }
@@ -2299,6 +2309,18 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	process->_clientPosixLane = exec_posix_lane;
 	// The queue handle of the previous image is meaningless in the new universe.
 	process->accessThreadPage()->queueHandle = kHelNullHandle;
+	// The previous image called execve() from within a SignalGuard that nobody leaves anymore.
+	__atomic_store_n(&process->accessThreadPage()->globalSignalFlag, 0, __ATOMIC_RELAXED);
+	if (auto item = std::exchange(process->delayedSignal, nullptr); item) {
+		// The signal stays pending and the new image handles it according to its own dispositions.
+		process->delayedSignalHandling = std::nullopt;
+		auto tg = process->threadGroup();
+		{
+			std::lock_guard lock{tg->signalMutex_};
+			process->signalQueue.requeueSignal(item, ++tg->currentSignalSeq_);
+		}
+		process->signalQueue.signalBell_.raise();
+	}
 	process->_clientClkTrackerPage = exec_clk_tracker_page;
 	process->_clientAuxBegin = execResult.auxBegin;
 	process->_clientAuxEnd = execResult.auxEnd;
@@ -2306,12 +2328,10 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	HEL_CHECK(helGetCredentials(process->_threadDescriptor.getHandle(), 0, process->credentials_.data()));
 	registerProcessCredentials(process.get());
 
-	auto generation = std::make_shared<Generation>();
-	process->_currentGeneration = generation;
-	helResume(process->_threadDescriptor.getHandle());
+	process->_currentGeneration = std::make_shared<Generation>();
 	// The new generation may run on another pool member while the old one unwinds; the old one
 	// only erases the credentials of the old thread after this point and touches no other state.
-	detachServe(process, std::move(generation));
+	process->startServe();
 
 	co_return Error::success;
 }
