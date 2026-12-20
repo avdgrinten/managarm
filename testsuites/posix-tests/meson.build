@@ -34,6 +34,7 @@ src = [
 	'src/split-mappings.cpp',
 	'src/uid-gid.cpp',
 	'src/stop-continue.cpp',
+	'src/sigkill.cpp',
 ]
 
 deps = [cli11_dep, frigg]
