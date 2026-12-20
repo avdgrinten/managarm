@@ -1435,6 +1435,13 @@ private:
 	// SIGKILL is not queued but terminates the group, so the caller must not hold any lock.
 	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
 
+	// Stops the group unless it is stopped already; returns whether it did.
+	// The caller releases its locks and then calls interruptForStop_().
+	// Callers must hold signalMutex_.
+	bool beginStopLocked_(int signo);
+	// Makes all threads except for the initiator (which may be null) notice the stop.
+	void interruptForStop_(Process *initiator);
+
 	// Queues SIGCHLD for the parent, which must exist; the caller raises the parent's signal bell.
 	// Callers must hold processGraphMutex.
 	void queueSigchldLocked_(int code, int status);

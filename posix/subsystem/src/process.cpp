@@ -1188,11 +1188,21 @@ void ThreadGroup::initiateStop(SignalItem *item, Process *initiator) {
 		std::lock_guard lock{signalMutex_};
 		if (item->stopCancelSeq != stopCancelSeq_)
 			return;
-		if (stopSigno_)
+		if (!beginStopLocked_(item->signalNumber))
 			return;
-		stopSigno_ = item->signalNumber;
 	}
 
+	interruptForStop_(initiator);
+}
+
+bool ThreadGroup::beginStopLocked_(int signo) {
+	if (stopSigno_)
+		return false;
+	stopSigno_ = signo;
+	return true;
+}
+
+void ThreadGroup::interruptForStop_(Process *initiator) {
 	// The other threads stop when they handle the interrupt.
 	for (auto &thread : threads()) {
 		if (thread.get() != initiator)
