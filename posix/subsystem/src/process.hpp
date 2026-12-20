@@ -815,9 +815,9 @@ public:
 		return reinterpret_cast<posix::ThreadPage *>(_threadPageMapping.get());
 	}
 
-	// Resumes a thread created by fork() or clone() and starts serving it. The thread is resumed
-	// first: observing a thread that never ran reports an interrupt, upon which the serve() tree
-	// would resume the thread itself.
+	// Resumes a thread created by fork(), clone() or exec() and starts serving it. The thread is
+	// resumed first: observing a thread that never ran reports an interrupt, upon which the
+	// serve() tree would resume the thread itself.
 	void startServe();
 
 	void cancelPosixRequest(uint64_t cancelId);

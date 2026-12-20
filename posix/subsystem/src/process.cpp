@@ -1701,7 +1701,8 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 void Process::startServe() {
 	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
 	detachServe(shared_from_this(), _currentGeneration);
-	// initiateStop() may have missed a thread that was cloned into a stopping group.
+	// initiateStop() may have missed a thread that was cloned into a stopping group, or it may
+	// have interrupted the thread that exec() replaced.
 	if (threadGroup()->isStopped())
 		interruptThread();
 }
@@ -2307,12 +2308,10 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	HEL_CHECK(helGetCredentials(process->_threadDescriptor.getHandle(), 0, process->credentials_.data()));
 	registerProcessCredentials(process.get());
 
-	auto generation = std::make_shared<Generation>();
-	process->_currentGeneration = generation;
-	helResume(process->_threadDescriptor.getHandle());
+	process->_currentGeneration = std::make_shared<Generation>();
 	// The new generation may run on another pool member while the old one unwinds; the old one
 	// only erases the credentials of the old thread after this point and touches no other state.
-	detachServe(process, std::move(generation));
+	process->startServe();
 
 	co_return Error::success;
 }
