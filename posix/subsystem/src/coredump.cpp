@@ -425,6 +425,12 @@ async::result<void> Process::coredump(TerminationState state) {
 			continue;
 
 		for(size_t progress = 0; progress < area.size(); progress += buffer.size()) {
+			// The dump holds up the observation loop, so a kill has to end it here.
+			if(forceTermination) {
+				co_await removeCoreFile(file->associatedLink().get());
+				co_return;
+			}
+
 			auto chunk = std::min(area.size() - progress, buffer.size());
 			auto loadMemory = co_await helix_ng::readMemory(vmContext()->getSpace(),
 				area.baseAddress() + progress, chunk, buffer.data());
