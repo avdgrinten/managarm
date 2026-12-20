@@ -1114,6 +1114,9 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 			killGroup();
 		return;
 	}
+	// Neither can SIGSTOP, so it stops the group below instead of being queued; never stop init.
+	if (sn == SIGSTOP && pid() == 1)
+		return;
 
 	if (!(bit & (stopSignals | signalBit(SIGCONT)))) {
 		{
@@ -1126,6 +1129,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 
 	// Stop signals and SIGCONT discard each other when they are generated, and SIGCONT continues
 	// the group even if it is blocked or ignored.
+	bool stopped = false;
 	bool continued = false;
 	std::shared_ptr<ThreadGroup> parent;
 	{
@@ -1147,7 +1151,10 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 				continued = std::exchange(stopSigno_, 0);
 			}
 
-			queue.issueSignal(sn, info, ++currentSignalSeq_);
+			if (sn != SIGSTOP)
+				queue.issueSignal(sn, info, ++currentSignalSeq_);
+			else if (std::holds_alternative<std::monostate>(_state))
+				stopped = beginStopLocked_(SIGSTOP);
 		}
 
 		if (continued) {
@@ -1157,7 +1164,14 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 			stopReported_ = false;
 		}
 	}
-	queue.signalBell_.raise();
+	if (stopped) {
+		interruptForStop_(nullptr);
+		// Threads that are in a stoppable wait do not check on their own.
+		checkStopComplete();
+	}
+	// Stopping is not observable by the threads, so SIGSTOP must not end their signal waits.
+	if (sn != SIGSTOP)
+		queue.signalBell_.raise();
 	if (continued)
 		stopBell_.raise();
 	if (parent) {
@@ -1821,8 +1835,8 @@ void Process::startServe() {
 		killThread();
 	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
 	detachServe(shared_from_this(), _currentGeneration);
-	// initiateStop() may have missed a thread that was cloned into a stopping group, or it may
-	// have interrupted the thread that exec() replaced.
+	// interruptForStop_() may have missed a thread that was cloned into a stopping group, or it
+	// may have interrupted the thread that exec() replaced.
 	if (threadGroup()->isStopped())
 		interruptThread();
 }
