@@ -70,6 +70,18 @@ std::set<std::string> supported_pci_devices{
 	"3e9b",
 	"5916",
 	"5917",
+	"b080",
+	"b081",
+	"b082",
+	"b083",
+	"b084",
+	"b085",
+	"b086",
+	"b087",
+	"b08f",
+	"b090",
+	"b0a0",
+	"b0b0",
 };
 
 async::detached searchPchDevice() {
