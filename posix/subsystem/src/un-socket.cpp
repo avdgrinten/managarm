@@ -830,8 +830,11 @@ public:
 				co_return protocols::fs::Error::noSuchProcess;
 			resolver.setup(fsContext->getRoot(),
 					fsContext->getWorkingDirectory(), std::move(path), process);
+			// Like Linux, report an existing path as EADDRINUSE rather than EEXIST.
 			auto resolveResult = co_await resolver.resolve(resolvePrefix | resolveCreatesNonDirectory);
 			if(!resolveResult) {
+				if(resolveResult.error() == protocols::fs::Error::alreadyExists)
+					co_return protocols::fs::Error::addressInUse;
 				co_return resolveResult.error();
 			}
 			assert(resolveResult);
@@ -848,6 +851,8 @@ public:
 			auto nodeResult = co_await parentLink->getTarget()->mksocket(parentLink.get(), process,
 					resolver.nextComponent(), 0666, fsContext->getUmask());
 			if(!nodeResult) {
+				if(nodeResult.error() == Error::alreadyExists)
+					co_return protocols::fs::Error::addressInUse;
 				co_return nodeResult.error() | protocols::fs::toFsProtoError;
 			}
 			assert(nodeResult);
