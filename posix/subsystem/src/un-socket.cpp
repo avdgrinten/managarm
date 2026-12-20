@@ -12,6 +12,7 @@
 #include <print>
 
 #include <asm-generic/socket.h>
+#include <linux/sockios.h>
 #include <async/recurring-event.hpp>
 #include <core/clock.hpp>
 #include <core/dispatch.hpp>
@@ -647,6 +648,10 @@ public:
 
 	async::result<protocols::fs::Error> listen() override {
 		std::lock_guard lock{unSocketMutex};
+		if(_currentState == State::connected || _currentState == State::remoteShutDown)
+			co_return protocols::fs::Error::illegalArguments;
+		if(_nameType == NameType::unnamed)
+			co_return protocols::fs::Error::destAddrRequired;
 		listen_ = true;
 		co_return protocols::fs::Error::none;
 	}
@@ -661,6 +666,8 @@ public:
 			std::optional<timeval> timeout;
 			{
 				std::lock_guard lock{unSocketMutex};
+				if(!listen_)
+					co_return Error::illegalArguments;
 				if(_acceptQueue.empty() && nonBlock_) {
 					if(logSockets)
 						std::cout << "posix: UNIX socket would block on accept" << std::endl;
@@ -719,8 +726,11 @@ public:
 					co_return Error::fileClosed;
 				sequence = _currentSeq;
 
-				// For now making sockets always writable is sufficient.
-				edges = EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
+				// Listening sockets cannot be written to; otherwise, for now
+				// making sockets always writable is sufficient.
+				edges = 0;
+				if (!listen_)
+					edges |= EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
 				if (socktype_ == SOCK_STREAM || socktype_ == SOCK_SEQPACKET) {
 					if (_hupSeq > past_seq)
 						edges |= EPOLLHUP | EPOLLIN | EPOLLRDNORM;
@@ -753,7 +763,9 @@ public:
 	async::result<frg::expected<Error, PollStatusResult>>
 	pollStatus(Process *) override {
 		std::lock_guard lock{unSocketMutex};
-		int events = EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
+		int events = 0;
+		if(!listen_)
+			events |= EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
 		if(socktype_ == SOCK_STREAM || socktype_ == SOCK_SEQPACKET) {
 			if(_currentState == State::remoteShutDown)
 				events |= EPOLLHUP | EPOLLIN | EPOLLRDNORM;
@@ -818,8 +830,11 @@ public:
 				co_return protocols::fs::Error::noSuchProcess;
 			resolver.setup(fsContext->getRoot(),
 					fsContext->getWorkingDirectory(), std::move(path), process);
+			// Like Linux, report an existing path as EADDRINUSE rather than EEXIST.
 			auto resolveResult = co_await resolver.resolve(resolvePrefix | resolveCreatesNonDirectory);
 			if(!resolveResult) {
+				if(resolveResult.error() == protocols::fs::Error::alreadyExists)
+					co_return protocols::fs::Error::addressInUse;
 				co_return resolveResult.error();
 			}
 			assert(resolveResult);
@@ -836,6 +851,8 @@ public:
 			auto nodeResult = co_await parentLink->getTarget()->mksocket(parentLink.get(), process,
 					resolver.nextComponent(), 0666, fsContext->getUmask());
 			if(!nodeResult) {
+				if(nodeResult.error() == Error::alreadyExists)
+					co_return protocols::fs::Error::addressInUse;
 				co_return nodeResult.error() | protocols::fs::toFsProtoError;
 			}
 			assert(nodeResult);
@@ -1206,6 +1223,12 @@ public:
 						auto packet = &self->_recvQueue.front();
 						resp.set_fionread_count(packet->buffer.size() - packet->offset);
 					}
+					break;
+				}
+				case SIOCATMARK: {
+					// Unix sockets do not support out-of-band data, so we are never at the mark.
+					resp.set_error(managarm::fs::Errors::SUCCESS);
+					resp.set_result(0);
 					break;
 				}
 				default: {
