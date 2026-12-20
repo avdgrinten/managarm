@@ -9,6 +9,8 @@
 #include <arch/dma_structs.hpp>
 #include <core/process-data.hpp>
 #include <frg/bitops.hpp>
+#include <frg/mutex.hpp>
+#include <helix/timer.hpp>
 #include <lil/imports.h>
 #include <lil/intel.h>
 #include <protocols/svrctl/server.hpp>
@@ -21,6 +23,11 @@ namespace {
 // The connection states of libdrm's drmModeConnection.
 constexpr uint32_t connectorConnected = 1;
 constexpr uint32_t connectorDisconnected = 2;
+
+// How often and how long a commit polls for its flips to take effect, in nanoseconds. The timeout is
+// longer than a frame at the lowest refresh rate of a panel.
+constexpr uint64_t flipPollInterval = 500'000;
+constexpr uint64_t flipTimeout = 100'000'000;
 
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
@@ -446,8 +453,16 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 	_doCommit(std::move(state));
 }
 
+GfxDevice::Configuration::~Configuration() { *alive_ = false; }
+
 async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
-	auto gpu = _device->_gpu;
+	// Only complete() may touch the configuration after the first suspension.
+	auto device = _device;
+	auto alive = alive_;
+	auto gpu = device->_gpu;
+
+	co_await device->commitMutex_.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, device->commitMutex_};
 
 	auto update_surface = [&](GfxDevice::Plane *plane, GfxDevice::FrameBuffer *fb) {
 		if (!fb || !fb->getBufferObject())
@@ -541,6 +556,24 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		if (updated_planes.contains(plane.get()))
 			continue;
 		update_surface(plane.get(), static_cast<GfxDevice::FrameBuffer *>(plane_state->fb.get()));
+		updated_planes.insert(plane.get());
+	}
+
+	// Clients reuse the buffers of the previous state once the commit completes, so it completes
+	// once the planes have stopped scanning them out.
+	for (auto plane : updated_planes) {
+		LilPlane *lil_plane = plane->_lil;
+		if (!lil_plane->update_pending)
+			continue;
+		uint64_t waited = 0;
+		while (lil_plane->update_pending(gpu, lil_plane)) {
+			if (waited >= flipTimeout) {
+				std::println("gfx/intel-lil: plane {} did not latch its new surface", plane->id());
+				break;
+			}
+			co_await helix::sleepFor(flipPollInterval);
+			waited += flipPollInterval;
+		}
 	}
 
 	for (auto [_, plane_state] : state->plane_states()) {
@@ -555,7 +588,8 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		connector_state->connector->setDrmState(connector_state);
 	}
 
-	complete();
+	if (*alive)
+		complete();
 
 	co_return;
 }
