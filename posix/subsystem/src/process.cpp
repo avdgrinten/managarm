@@ -1380,8 +1380,13 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 	}
 
 	if (handling.killed) {
+		// Claimed before terminate(), such that a termination that is requested meanwhile cannot
+		// replace the state.
+		auto tg = process->threadGroup();
+		bool claimed = tg->requestTermination(TerminationBySignal{item->signalNumber});
 		co_await process->terminate();
-		co_await process->threadGroup()->terminateGroup(TerminationBySignal{item->signalNumber});
+		if (claimed)
+			co_await tg->completeTermination();
 		delete item;
 		co_return true;
 	}

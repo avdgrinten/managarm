@@ -359,8 +359,13 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 			HEL_CHECK(helLoadRegisters(thread.getHandle(), kHelRegsGeneral, &gprs));
 			auto code = gprs[kHelRegArg0];
 
+			// Claimed before terminate(), such that a termination that is requested meanwhile cannot
+			// replace the exit code.
+			auto tg = self->threadGroup();
+			bool claimed = tg->requestTermination(TerminationByExit{static_cast<int>(code & 0xFF)});
 			co_await self->terminate();
-			co_await self->threadGroup()->terminateGroup(TerminationByExit{static_cast<int>(code & 0xFF)});
+			if (claimed)
+				co_await tg->completeTermination();
 		}else if(observe.observation() == kHelObserveSuperCall + posix::superThreadExit) {
 			if(logRequests)
 				std::cout << "posix: THREAD_EXIT supercall" << std::endl;
