@@ -79,18 +79,6 @@ const char *lilErrorName(LilError err) {
 
 } // namespace
 
-void convertLilModeInfo(LilModeInfo &r, const drm_mode_modeinfo &drm) {
-	r.clock = drm.clock;
-	r.hactive = drm.hdisplay;
-	r.hsyncStart = drm.hsync_start;
-	r.hsyncEnd = drm.hsync_end;
-	r.htotal = drm.htotal;
-	r.vactive = drm.vdisplay;
-	r.vsyncStart = drm.vsync_start;
-	r.vsyncEnd = drm.vsync_end;
-	r.vtotal = drm.vtotal;
-}
-
 bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	return lil.clock == drm.clock && lil.hactive == drm.hdisplay
 	       && lil.hsyncStart == drm.hsync_start && lil.hsyncEnd == drm.hsync_end
@@ -384,6 +372,8 @@ bool GfxDevice::Configuration::capture(
 		assign.property->writeToState(assign, state);
 	}
 
+	auto gpu = _device->_gpu;
+
 	// Every CRTC that is active after this commit, with its mode. CRTCs that the commit does not
 	// touch keep their current state.
 	std::vector<LilCrtc *> lil_crtcs;
@@ -417,14 +407,28 @@ bool GfxDevice::Configuration::capture(
 			}
 		}
 
-		LilModeInfo lil_mode{};
-		convertLilModeInfo(lil_mode, *drm_mode);
+		if (!gpu->check_modeset)
+			continue;
+		// CRTCs whose mode stays keep lil's mode from their last modeset.
 		lil_crtcs.push_back(crtc->_lil);
-		lil_modes.push_back(lil_mode);
+		if (!touched || !(crtc_state->modeChanged || crtc_state->activeChanged)) {
+			lil_modes.push_back(crtc->_lil->current_mode);
+			continue;
+		}
+		auto lil_mode = lilModeOf(gpu, crtc->_lil->connector, *drm_mode);
+		if (!lil_mode) {
+			std::println(
+			    "gfx/intel-lil: rejecting mode {}x{} at {} kHz, which lil does not report",
+			    drm_mode->hdisplay,
+			    drm_mode->vdisplay,
+			    drm_mode->clock
+			);
+			return false;
+		}
+		lil_modes.push_back(*lil_mode);
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
-	auto gpu = _device->_gpu;
 	if (gpu->check_modeset) {
 		auto err = gpu->check_modeset(gpu, lil_crtcs.size(), lil_crtcs.data(), lil_modes.data());
 		if (err != LIL_SUCCESS) {
