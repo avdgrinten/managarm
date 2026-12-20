@@ -527,6 +527,10 @@ private:
 	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
 	void issueSignal(int sn, SignalInfo info, uint64_t seq);
 
+	// Puts a signal that was dequeued back to the front of its queue.
+	// Must be called with the ThreadGroup's signalMutex_ held. The caller raises signalBell_.
+	void requeueSignal(SignalItem *item, uint64_t seq);
+
 	// Must be called with the ThreadGroup's signalMutex_ held.
 	void discardSignals(uint64_t mask);
 

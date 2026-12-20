@@ -1007,6 +1007,13 @@ void SignalQueue::issueSignal(int sn, SignalInfo info, uint64_t seq) {
 	activeSet_ |= signalBit(sn);
 }
 
+void SignalQueue::requeueSignal(SignalItem *item, uint64_t seq) {
+	auto sn = item->signalNumber;
+	slots_[sn - 1].raiseSeq = seq;
+	slots_[sn - 1].asyncQueue.push_front(item);
+	activeSet_ |= signalBit(sn);
+}
+
 void SignalQueue::discardSignals(uint64_t mask) {
 	for(int sn = 1; sn <= 64; sn++) {
 		if(!(mask & signalBit(sn)))
@@ -2302,6 +2309,18 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	process->_clientPosixLane = exec_posix_lane;
 	// The queue handle of the previous image is meaningless in the new universe.
 	process->accessThreadPage()->queueHandle = kHelNullHandle;
+	// The previous image called execve() from within a SignalGuard that nobody leaves anymore.
+	__atomic_store_n(&process->accessThreadPage()->globalSignalFlag, 0, __ATOMIC_RELAXED);
+	if (auto item = std::exchange(process->delayedSignal, nullptr); item) {
+		// The signal stays pending and the new image handles it according to its own dispositions.
+		process->delayedSignalHandling = std::nullopt;
+		auto tg = process->threadGroup();
+		{
+			std::lock_guard lock{tg->signalMutex_};
+			process->signalQueue.requeueSignal(item, ++tg->currentSignalSeq_);
+		}
+		process->signalQueue.signalBell_.raise();
+	}
 	process->_clientClkTrackerPage = exec_clk_tracker_page;
 	process->_clientAuxBegin = execResult.auxBegin;
 	process->_clientAuxEnd = execResult.auxEnd;
