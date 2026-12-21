@@ -75,7 +75,8 @@ struct Channel {
 		cfsetospeed(&activeSettings, B38400);
 	}
 
-	async::result<void> commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescriptor conversation);
+	async::result<std::expected<void, DispatchError>>
+	commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescriptor conversation);
 
 	int ptsIndex;
 	ControllingTerminalState cts;
@@ -699,14 +700,14 @@ private:
 	std::set<smarter::shared_ptr<Link, LinkRc>, LinkCompare> _entries;
 };
 
-async::result<void>
+async::result<std::expected<void, DispatchError>>
 Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescriptor conversation) {
 	if(req.command() == TIOCSCTTY) {
 		auto [extractCreds] = co_await helix_ng::exchangeMsgs(
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractCreds.error());
+		FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 		auto creds = extractCreds.credentials();
 		auto maybeProcess = findProcessWithCredentials(creds);
@@ -719,8 +720,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(sendResp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			co_return {};
 		}
 		auto process = *maybeProcess;
 
@@ -733,7 +734,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	}else if(req.command() == TIOCNOTTY) {
 		managarm::fs::GenericIoctlReply resp;
 
@@ -741,7 +742,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractCreds.error());
+		FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 		auto creds = extractCreds.credentials();
 		auto maybeProcess = findProcessWithCredentials(creds);
@@ -752,8 +753,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			co_return {};
 		}
 		auto process = *maybeProcess;
 
@@ -764,7 +765,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	}else if(req.command() == TIOCGPGRP) {
 		managarm::fs::GenericIoctlReply resp;
 
@@ -772,7 +773,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractCreds.error());
+		FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 		auto creds = extractCreds.credentials();
 		auto maybeProcess = findProcessWithCredentials(creds);
@@ -784,8 +785,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			co_return {};
 		}
 		auto process = *maybeProcess;
 
@@ -801,7 +802,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	}else if(req.command() == TIOCSPGRP) {
 		managarm::fs::GenericIoctlReply resp;
 
@@ -809,7 +810,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractCreds.error());
+		FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 		if (req.pgid() < 0) {
 			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
@@ -817,8 +818,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			co_return {};
 		}
 
 		auto creds = extractCreds.credentials();
@@ -829,8 +830,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			co_return {};
 		}
 		auto process = *maybeProcess;
 		auto e = cts.setForegroundGroupOf(process.get(), req.pgid());
@@ -840,7 +841,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	}else if(req.command() == TIOCGSID) {
 		managarm::fs::GenericIoctlReply resp;
 
@@ -848,7 +849,7 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractCreds.error());
+		FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 		auto creds = extractCreds.credentials();
 		auto maybeProcess = findProcessWithCredentials(creds);
@@ -860,8 +861,8 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
-			co_return;
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			co_return {};
 		}
 		auto process = *maybeProcess;
 
@@ -877,11 +878,12 @@ Channel::commonIoctl(managarm::fs::GenericIoctlRequest req, helix::BorrowedDescr
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	}else{
 		std::cout << "\e[31m" "posix: Rejecting unknown PTS ioctl (commonIoctl) " << req.command()
 				<< "\e[39m" << std::endl;
 	}
+	co_return {};
 }
 
 //-----------------------------------------------------------------------------
@@ -1061,7 +1063,7 @@ struct MasterFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == TIOCSWINSZ) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1080,6 +1082,10 @@ struct MasterFile::HandleIoctl {
 				self->_channel->pixelHeight = req.pts_pixel_height();
 			}
 
+			// XXX: This should deliver SIGWINCH to the parent under certain conditions
+			UserSignal info;
+			self->_channel->cts.issueSignalToForegroundGroup(SIGWINCH, info);
+
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 
 			auto ser = resp.SerializeAsString();
@@ -1087,11 +1093,7 @@ struct MasterFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
-
-			// XXX: This should deliver SIGWINCH to the parent under certain conditions
-			UserSignal info;
-			self->_channel->cts.issueSignalToForegroundGroup(SIGWINCH, info);
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == FIONREAD) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1111,11 +1113,11 @@ struct MasterFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == TIOCSCTTY || req.command() == TIOCGPGRP
 				|| req.command() == TIOCSPGRP || req.command() == TIOCGSID
 				|| req.command() == TIOCNOTTY) {
-			co_await self->_channel->commonIoctl(std::move(req), conversation);
+			FRG_CO_TRY(co_await self->_channel->commonIoctl(std::move(req), conversation));
 		}else if(req.command() == TCGETS) {
 			managarm::fs::GenericIoctlReply resp;
 			struct termios attrs;
@@ -1134,8 +1136,8 @@ struct MasterFile::HandleIoctl {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(&attrs, sizeof(struct termios))
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_attrs.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_attrs.error()));
 		}else if(req.command() == TCSETS) {
 			struct termios attrs;
 			managarm::fs::GenericIoctlReply resp;
@@ -1144,7 +1146,7 @@ struct MasterFile::HandleIoctl {
 				conversation,
 				helix_ng::recvBuffer(&attrs, sizeof(struct termios))
 			);
-			HEL_CHECK(recv_attrs.error());
+			FRG_CO_TRY(checkClientIpc(recv_attrs.error()));
 			{
 				std::lock_guard lock{self->_channel->mutex};
 				ttyCopyTermios(attrs, self->_channel->activeSettings);
@@ -1157,12 +1159,12 @@ struct MasterFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else{
 			std::cout << "\e[31m" "posix: Rejecting unknown PTS master ioctl " << req.command()
 					<< "\e[39m" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 
 		co_return {};
@@ -1171,15 +1173,9 @@ struct MasterFile::HandleIoctl {
 
 async::result<void> MasterFile::ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 		helix::UniqueLane conversation) {
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), HandleIoctl{}, this);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 void MasterFile::handleClose() {
@@ -1386,8 +1382,8 @@ struct SlaveFile::HandleIoctl {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(&attrs, sizeof(struct termios))
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_attrs.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_attrs.error()));
 		}else if(req.command() == TCSETS) {
 			struct termios attrs;
 			managarm::fs::GenericIoctlReply resp;
@@ -1396,7 +1392,7 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::recvBuffer(&attrs, sizeof(struct termios))
 			);
-			HEL_CHECK(recv_attrs.error());
+			FRG_CO_TRY(checkClientIpc(recv_attrs.error()));
 
 			auto prettyPrintFlags = [](tcflag_t flags, std::map<tcflag_t, std::string> map) -> std::string {
 				std::string ret = "";
@@ -1475,7 +1471,7 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == TIOCGWINSZ) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1493,7 +1489,7 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == TIOCSWINSZ) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1512,6 +1508,10 @@ struct SlaveFile::HandleIoctl {
 				self->_channel->pixelHeight = req.pts_pixel_height();
 			}
 
+			// XXX: This should deliver SIGWINCH to the parent under certain conditions
+			UserSignal info;
+			self->_channel->cts.issueSignalToForegroundGroup(SIGWINCH, info);
+
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 
 			auto ser = resp.SerializeAsString();
@@ -1519,15 +1519,11 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
-
-			// XXX: This should deliver SIGWINCH to the parent under certain conditions
-			UserSignal info;
-			self->_channel->cts.issueSignalToForegroundGroup(SIGWINCH, info);
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == TIOCSCTTY || req.command() == TIOCGPGRP
 				|| req.command() == TIOCSPGRP || req.command() == TIOCGSID
 				|| req.command() == TIOCNOTTY) {
-			co_await self->_channel->commonIoctl(std::move(req), conversation);
+			FRG_CO_TRY(co_await self->_channel->commonIoctl(std::move(req), conversation));
 		}else if(req.command() == TIOCINQ) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1548,7 +1544,7 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		} else if(req.command() == TIOCGPTN) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -1560,12 +1556,12 @@ struct SlaveFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else{
 			std::cout << "\e[31m" "posix: Rejecting unknown PTS slave ioctl " << req.command()
 					<< "\e[39m" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 
 		co_return {};
@@ -1574,15 +1570,9 @@ struct SlaveFile::HandleIoctl {
 
 async::result<void> SlaveFile::ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 		helix::UniqueLane conversation) {
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), HandleIoctl{}, this);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<frg::expected<Error, std::string>>

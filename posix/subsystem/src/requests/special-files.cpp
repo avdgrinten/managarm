@@ -22,7 +22,7 @@ HandleRequest::operator()(managarm::posix::InotifyCreateRequest &&req,
 	logRequest(logRequests, self, "INOTIFY_CREATE");
 
 	if(req.flags() & ~(managarm::posix::OpenFlags::OF_CLOEXEC | managarm::posix::OpenFlags::OF_NONBLOCK)) {
-		co_await sendErrorResponse<managarm::posix::InotifyCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::InotifyCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -43,7 +43,7 @@ HandleRequest::operator()(managarm::posix::InotifyCreateRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -65,10 +65,10 @@ HandleRequest::operator()(managarm::posix::InotifyAddRequest &&req,
 
 	auto ifile = self->fileContext()->getFile(req.fd());
 	if(!ifile) {
-		co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 		co_return {};
 	} else if(ifile->kind() != FileKind::inotify) {
-		co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -82,7 +82,7 @@ HandleRequest::operator()(managarm::posix::InotifyAddRequest &&req,
 			self->fsContext()->getWorkingDirectory(), req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve(flags);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::InotifyAddResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
@@ -97,7 +97,7 @@ HandleRequest::operator()(managarm::posix::InotifyAddRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -117,7 +117,7 @@ HandleRequest::operator()(managarm::posix::InotifyRmRequest &&req,
 		resp.set_error(managarm::posix::Errors::BAD_FD);
 		co_return {};
 	} else if(ifile->kind() != FileKind::inotify) {
-		co_await sendErrorResponse<managarm::posix::InotifyRmReply>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::InotifyRmReply>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -131,7 +131,7 @@ HandleRequest::operator()(managarm::posix::InotifyRmRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -173,7 +173,7 @@ HandleRequest::operator()(managarm::posix::EventfdCreateRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -189,17 +189,17 @@ HandleRequest::operator()(managarm::posix::TimerFdCreateRequest &&req,
 
 	if(req.flags() & ~(TFD_CLOEXEC | TFD_NONBLOCK)) {
 		std::println("posix: Unsupported flags {} for timerfd_create()", req.flags());
-		co_await sendErrorResponse<managarm::posix::TimerFdCreateResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdCreateResponse>(conversation,
 			managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 
 	if (req.clock() != CLOCK_MONOTONIC && req.clock() != CLOCK_REALTIME) {
 		std::println("posix: timerfd is not supported for clock {}", req.clock());
-		co_await sendErrorResponse<managarm::posix::TimerFdCreateResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdCreateResponse>(conversation,
 			managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 
@@ -216,7 +216,7 @@ HandleRequest::operator()(managarm::posix::TimerFdCreateRequest &&req,
 
 	auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}));
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -232,14 +232,14 @@ HandleRequest::operator()(managarm::posix::TimerFdSetRequest &&req,
 
 	auto file = self->fileContext()->getFile(req.fd());
 	if (!file) {
-		co_await sendErrorResponse<managarm::posix::TimerFdSetResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdSetResponse>(conversation,
 			managarm::posix::Errors::NO_SUCH_FD
-		);
+		));
 		co_return {};
 	} else if(file->kind() != FileKind::timerfd) {
-		co_await sendErrorResponse<managarm::posix::TimerFdSetResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdSetResponse>(conversation,
 			managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 	timespec initial = {};
@@ -258,7 +258,7 @@ HandleRequest::operator()(managarm::posix::TimerFdSetRequest &&req,
 
 	auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}));
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -274,14 +274,14 @@ HandleRequest::operator()(managarm::posix::TimerFdGetRequest &&req,
 
 	auto file = self->fileContext()->getFile(req.fd());
 	if (!file) {
-		co_await sendErrorResponse<managarm::posix::TimerFdGetResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdGetResponse>(conversation,
 			managarm::posix::Errors::NO_SUCH_FD
-		);
+		));
 		co_return {};
 	} else if(file->kind() != FileKind::timerfd) {
-		co_await sendErrorResponse<managarm::posix::TimerFdGetResponse>(conversation,
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerFdGetResponse>(conversation,
 			managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 	timespec initial = {};
@@ -297,7 +297,7 @@ HandleRequest::operator()(managarm::posix::TimerFdGetRequest &&req,
 
 	auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}));
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -311,7 +311,7 @@ HandleRequest::operator()(managarm::posix::PidfdOpenRequest &&req,
 
 	auto proc = ThreadGroup::findThreadGroup(req.pid());
 	if(!proc) {
-		co_await sendErrorResponse<managarm::posix::PidfdOpenResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdOpenResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -331,7 +331,7 @@ HandleRequest::operator()(managarm::posix::PidfdOpenRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -345,18 +345,18 @@ HandleRequest::operator()(managarm::posix::PidfdSendSignalRequest &&req,
 
 	auto fd = self->fileContext()->getFile(req.pidfd());
 	if(!fd || fd->kind() != FileKind::pidfd) {
-		co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	auto target = smarter::static_pointer_cast<pidfd::OpenFile>(fd)->threadGroup();
 	if(!target) {
-		co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::NO_SUCH_RESOURCE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::NO_SUCH_RESOURCE));
 		co_return {};
 	}
 
 	if(req.signal() < 0 || req.signal() > 64) {
-		co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdSendSignalResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -375,7 +375,7 @@ HandleRequest::operator()(managarm::posix::PidfdSendSignalRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -389,13 +389,13 @@ HandleRequest::operator()(managarm::posix::PidfdGetPidRequest &&req,
 
 	auto fd = self->fileContext()->getFile(req.pidfd());
 	if(!fd || fd->kind() != FileKind::pidfd) {
-		co_await sendErrorResponse<managarm::posix::PidfdGetPidResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdGetPidResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	auto pid = smarter::static_pointer_cast<pidfd::OpenFile>(fd)->pid();
 	if(pid <= 0) {
-		co_await sendErrorResponse<managarm::posix::PidfdGetPidResponse>(conversation, managarm::posix::Errors::NO_SUCH_RESOURCE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PidfdGetPidResponse>(conversation, managarm::posix::Errors::NO_SUCH_RESOURCE));
 		co_return {};
 	}
 
@@ -408,7 +408,7 @@ HandleRequest::operator()(managarm::posix::PidfdGetPidRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -422,9 +422,9 @@ HandleRequest::operator()(managarm::posix::EpollCreateRequest &&req,
 	logRequest(logRequests, self, "EPOLL_CREATE");
 
 	if (req.flags() & ~(managarm::posix::OpenFlags::OF_CLOEXEC)) {
-		co_await sendErrorResponse<managarm::posix::EpollCreateResponse>(
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::EpollCreateResponse>(
 		    conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 
@@ -443,7 +443,7 @@ HandleRequest::operator()(managarm::posix::EpollCreateRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -457,9 +457,9 @@ HandleRequest::operator()(managarm::posix::PipeCreateRequest &&req,
 	logRequest(logRequests, self, "PIPE_CREATE");
 
 	if (req.flags() & ~(O_CLOEXEC | O_NONBLOCK)) {
-		co_await sendErrorResponse<managarm::posix::PipeCreateResponse>(
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::PipeCreateResponse>(
 		    conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS
-		);
+		));
 		co_return {};
 	}
 
@@ -489,7 +489,7 @@ HandleRequest::operator()(managarm::posix::PipeCreateRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -504,7 +504,7 @@ HandleRequest::operator()(managarm::posix::SignalfdCreateRequest &&req,
 
 	if(req.flags() & ~(managarm::posix::OpenFlags::OF_CLOEXEC
 			| managarm::posix::OpenFlags::OF_NONBLOCK)) {
-		co_await sendErrorResponse<managarm::posix::SignalfdCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SignalfdCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -537,7 +537,7 @@ HandleRequest::operator()(managarm::posix::SignalfdCreateRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

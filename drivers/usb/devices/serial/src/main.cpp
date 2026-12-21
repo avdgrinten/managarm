@@ -113,8 +113,8 @@ struct Controller::HandleIoctl {
 					helix_ng::sendBuffer(ser.data(), ser.size()),
 					helix_ng::sendBuffer(&attrs, sizeof(struct termios))
 				);
-				HEL_CHECK(send_resp.error());
-				HEL_CHECK(send_attrs.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
+				FRG_CO_TRY(checkClientIpc(send_attrs.error()));
 				break;
 			}
 			case TCSETS: {
@@ -125,7 +125,7 @@ struct Controller::HandleIoctl {
 					conversation,
 					helix_ng::recvBuffer(&attrs, sizeof(struct termios))
 				);
-				HEL_CHECK(recv_attrs.error());
+				FRG_CO_TRY(checkClientIpc(recv_attrs.error()));
 
 				co_await self->setConfiguration(attrs);
 
@@ -136,7 +136,7 @@ struct Controller::HandleIoctl {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				break;
 			}
 			default: {
@@ -145,7 +145,7 @@ struct Controller::HandleIoctl {
 
 				auto [dismiss] = co_await helix_ng::exchangeMsgs(
 					conversation, helix_ng::dismiss());
-				HEL_CHECK(dismiss.error());
+				FRG_CO_TRY(checkClientIpc(dismiss.error()));
 			}
 		}
 
@@ -156,15 +156,9 @@ struct Controller::HandleIoctl {
 async::result<void> ioctl(void *object, uint32_t, helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) {
 	auto self = static_cast<Controller *>(object);
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), Controller::HandleIoctl{}, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 static async::result<void> setFileFlags(void *object, int flags) {

@@ -18,20 +18,20 @@ HandleRequest::operator()(managarm::posix::NetserverRequest &&req,
 
 	auto [pt_msg] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::RecvInline());
 
-	HEL_CHECK(pt_msg.error());
+	FRG_CO_TRY(checkClientIpc(pt_msg.error()));
 
 	logRequest(logRequests, self, "NETSERVER_REQUEST", "ioctl");
 
 	auto pt_preamble = bragi::read_preamble(pt_msg);
 
-	auto [offer, recv_resp] = co_await [&pt_preamble, &pt_msg, conversation]() -> async::result<std::pair<helix_ng::OfferResult, helix_ng::RecvInlineResult>> {
-		std::vector<uint8_t> pt_tail(pt_preamble.tail_size());
-		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
-				conversation,
-				helix_ng::recvBuffer(pt_tail.data(), pt_tail.size())
-			);
-		HEL_CHECK(recv_tail.error());
+	std::vector<uint8_t> pt_tail(pt_preamble.tail_size());
+	auto [recv_tail] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::recvBuffer(pt_tail.data(), pt_tail.size())
+		);
+	FRG_CO_TRY(checkClientIpc(recv_tail.error()));
 
+	auto [offer, recv_resp] = co_await [&pt_tail, &pt_msg]() -> async::result<std::pair<helix_ng::OfferResult, helix_ng::RecvInlineResult>> {
 		auto [offer, send_req, send_tail, recv_resp] = co_await helix_ng::exchangeMsgs(
 			co_await net::getNetLane(),
 			helix_ng::offer(
@@ -66,8 +66,8 @@ HandleRequest::operator()(managarm::posix::NetserverRequest &&req,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
 
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 	} else if(recv_preamble.id() == managarm::fs::IfconfReply::message_id) {
 		std::vector<uint8_t> tail(recv_preamble.tail_size());
 		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
@@ -83,8 +83,8 @@ HandleRequest::operator()(managarm::posix::NetserverRequest &&req,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
 
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 	} else {
 		std::cout << "posix: unexpected message in netserver forward" << std::endl;
 	}
@@ -104,7 +104,7 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 	resp.set_error(managarm::posix::Errors::SUCCESS);
 
 	if(req.flags() & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
-		co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -113,27 +113,27 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 		if(req.socktype() != SOCK_DGRAM && req.socktype() != SOCK_STREAM
 		&& req.socktype() != SOCK_SEQPACKET) {
 			std::println("posix: unexpected socket type {:#x}", req.socktype());
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE));
 			co_return {};
 		}
 
 		if(req.protocol()) {
 			std::println("posix: unexpected protocol {:#x} for socket", req.protocol());
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 
 		auto un = un_socket::createSocketFile(self.get(), req.flags() & SOCK_NONBLOCK, req.socktype());
 
 		if(!un) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, un.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, un.error() | toPosixProtoError));
 			co_return {};
 		}
 
 		file = std::move(un.value());
 	}else if(req.domain() == AF_NETLINK) {
 		if(req.socktype() != SOCK_RAW && req.socktype() != SOCK_DGRAM) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE));
 			co_return {};
 		}
 		// NL_ROUTE gets handled by the netserver.
@@ -145,7 +145,7 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 				req.flags() & SOCK_NONBLOCK
 			);
 			if(!ext) {
-				co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError));
 				co_return {};
 			}
 			file = std::move(ext.value());
@@ -155,13 +155,13 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 		else {
 			std::cout << std::format("posix: unhandled netlink protocol 0x{:X}",
 				req.protocol()) << std::endl;
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 	} else if (req.domain() == AF_INET || req.domain() == AF_PACKET) {
 		// TODO: Require root for AF_PACKET (Linux: CAP_NET_RAW) and fail with EPERM otherwise.
 		if(req.domain() == AF_PACKET && req.socktype() != SOCK_RAW) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE));
 			co_return {};
 		}
 
@@ -171,23 +171,23 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 			req.socktype(), req.protocol(),
 			req.flags() & SOCK_NONBLOCK);
 		if(!ext) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError));
 			co_return {};
 		}
 		file = std::move(ext.value());
 	}else if(req.domain() == AF_VSOCK) {
 		if(req.socktype() != SOCK_STREAM) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::UNSUPPORTED_SOCKET_TYPE));
 			co_return {};
 		}
 		if(req.protocol() && req.protocol() != PF_VSOCK) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::PROTOCOL_NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::PROTOCOL_NOT_SUPPORTED));
 			co_return {};
 		}
 
 		auto lane = vsock::getLane();
 		if(!lane) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ADDRESS_FAMILY_NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ADDRESS_FAMILY_NOT_SUPPORTED));
 			co_return {};
 		}
 
@@ -197,13 +197,13 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 			req.socktype(), req.protocol(),
 			req.flags() & SOCK_NONBLOCK);
 		if(!ext) {
-			co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, ext.error() | toPosixProtoError));
 			co_return {};
 		}
 		file = std::move(ext.value());
 	}else{
 		std::cout << "posix: SOCKET: Handle unknown protocols families, this is: " << req.domain() << std::endl;
-		co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SocketResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -221,7 +221,7 @@ HandleRequest::operator()(managarm::posix::SocketRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -236,27 +236,27 @@ HandleRequest::operator()(managarm::posix::SockpairRequest &&req,
 	logRequest(logRequests, self, "SOCKPAIR");
 
 	if(req.flags() & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
-		co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	if(req.domain() != AF_UNIX) {
 		std::cout << "\e[31mposix: socketpair() with domain " << req.domain() <<
 				" is not implemented correctly\e[39m" << std::endl;
-		co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ADDRESS_FAMILY_NOT_SUPPORTED);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ADDRESS_FAMILY_NOT_SUPPORTED));
 		co_return {};
 	}
 	if(req.socktype() != SOCK_DGRAM && req.socktype() != SOCK_STREAM
 			&& req.socktype() != SOCK_SEQPACKET) {
 		std::cout << "\e[31mposix: socketpair() with socktype " << req.socktype() <<
 				" is not implemented correctly\e[39m" << std::endl;
-		co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 	if(req.protocol() && req.protocol() != PF_UNSPEC) {
 		std::cout << "\e[31mposix: socketpair() with protocol " << req.protocol() <<
 				" is not implemented correctly\e[39m" << std::endl;
-		co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::PROTOCOL_NOT_SUPPORTED);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SockpairResponse>(conversation, managarm::posix::Errors::PROTOCOL_NOT_SUPPORTED));
 		co_return {};
 	}
 
@@ -283,7 +283,7 @@ HandleRequest::operator()(managarm::posix::SockpairRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -299,13 +299,13 @@ HandleRequest::operator()(managarm::posix::AcceptRequest &&req,
 
 	auto sockfile = self->fileContext()->getFile(req.fd());
 	if(!sockfile) {
-		co_await sendErrorResponse<managarm::posix::AcceptResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AcceptResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 		co_return {};
 	}
 
 	auto newfileResult = co_await sockfile->accept(self.get());
 	if(!newfileResult) {
-		co_await sendErrorResponse<managarm::posix::AcceptResponse>(conversation, newfileResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AcceptResponse>(conversation, newfileResult.error() | toPosixProtoError));
 		co_return {};
 	}
 	auto newfile = newfileResult.value();
@@ -324,7 +324,7 @@ HandleRequest::operator()(managarm::posix::AcceptRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

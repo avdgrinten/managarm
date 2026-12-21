@@ -6,6 +6,7 @@
 #include <async/recurring-event.hpp>
 #include <bragi/helpers-all.hpp>
 #include <bragi/helpers-std.hpp>
+#include <core/dispatch.hpp>
 #include <core/process-data.hpp>
 #include <frg/mutex.hpp>
 #include <protocols/fs/server.hpp>
@@ -619,7 +620,7 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 		std::println(std::cout, "libsound: unknown device ioctl() message with ID {}", id);
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 		co_return;
 	}
 
@@ -655,8 +656,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&info, sizeof(info))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_PVERSION) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: query pcm version");
@@ -672,7 +675,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_USER_PVERSION) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm user pversion {} is ignored", req->snd_pcm_user_pversion());
@@ -687,7 +691,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_TTSTAMP) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm ttstamp {}", req->snd_pcm_ttstamp());
@@ -705,7 +710,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_HW_REFINE) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: refine pcm hw params");
@@ -717,7 +723,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&params.values, sizeof(params.values))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		uint32_t rmask = params.values.rmask;
 		uint32_t cmask = 0;
@@ -785,8 +792,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&params, sizeof(params))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_HW_PARAMS) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: set pcm hw params");
@@ -798,7 +807,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&params.values, sizeof(params.values))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		// TODO: verify parameters
 
@@ -834,8 +844,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&params.values, sizeof(params.values))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_SW_PARAMS) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: set pcm sw params");
@@ -847,7 +859,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&params, sizeof(params))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		if (self->bufferSizeFrames != 0) {
 			params.boundary = self->bufferSizeFrames;
@@ -873,8 +886,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&params, sizeof(params))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_DELAY) {
 		if constexpr (logRequests) {
 			// std::println(std::cout, "libsound: pcm delay");
@@ -886,7 +901,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&delay, sizeof(delay))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		self->updatePosition();
 
@@ -906,8 +922,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&delay, sizeof(delay))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_HWSYNC) {
 		if constexpr (logRequests) {
 			// std::println(std::cout, "libsound: pcm hwsync");
@@ -928,7 +946,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_STATUS_EXT) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm status ext");
@@ -940,7 +959,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&status, sizeof(status))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		self->updatePositionifRunning();
 
@@ -978,8 +998,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&status, sizeof(status))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_CHANNEL_INFO) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm channel info");
@@ -991,7 +1013,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(&channelInfo, sizeof(channelInfo))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		uint32_t sampleBits = self->hwParams.intervals[SNDRV_PCM_HW_PARAM_SAMPLE_BITS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL].min;
 
@@ -1009,8 +1032,10 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&channelInfo, sizeof(channelInfo))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_PREPARE) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm prepare");
@@ -1131,7 +1156,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_START) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm start");
@@ -1160,7 +1186,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_XRUN) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm xrun");
@@ -1190,7 +1217,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_WRITEI_FRAMES) {
 		auto frames = req->snd_pcm_frames();
 
@@ -1207,7 +1235,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_info_resp.error());
+		if(!checkClientIpc(send_info_resp.error()))
+			co_return;
 
 		std::vector<uint8_t> data(frames * self->frameSize);
 
@@ -1215,7 +1244,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::recvBuffer(data.data(), data.size())
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		auto result = co_await self->writeFrames(data);
 
@@ -1230,7 +1260,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_DROP) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm drop");
@@ -1260,7 +1291,8 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_PCM_IOCTL_HW_FREE) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm hw free");
@@ -1284,12 +1316,13 @@ async::result<void> DeviceFile::ioctl(void *object, uint32_t id, helix_ng::RecvI
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else {
 		std::println(std::cout, "Unknown ioctl() message with ID {}", req->command());
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 	}
 }
 

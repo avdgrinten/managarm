@@ -19,17 +19,17 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 	// TODO: Validate req.flags().
 
 	if(req.mode() & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	if(req.rel_offset() & (kHelPageSize - 1)) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	if((req.flags() & MAP_ANONYMOUS) && req.rel_offset()) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -53,7 +53,7 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 	}else if((req.flags() & (MAP_PRIVATE | MAP_SHARED)) == MAP_SHARED) {
 		copyOnWrite = false;
 	}else{
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -63,34 +63,34 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 	if(!(req.flags() & MAP_ANONYMOUS)) {
 		file = self->fileContext()->getFile(req.fd());
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 		if(!(file->accessMode() & semanticRead)) {
-			co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ACCESS_DENIED);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ACCESS_DENIED));
 			co_return {};
 		}
 	}
 
 	bool mayWrite = copyOnWrite || !file || file->isOpenedForWriting();
 	if(!mayWrite && (req.mode() & PROT_WRITE)) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ACCESS_DENIED);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ACCESS_DENIED));
 		co_return {};
 	}
 
 	if(req.size() == 0) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 	// Linux fails with ENOMEM if rounding the size up to pages wraps around.
 	if(req.size() > SIZE_MAX - (kHelPageSize - 1)) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::NO_MEMORY);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::NO_MEMORY));
 		co_return {};
 	}
 
 	if(req.flags() & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
 		if(hint & (kHelPageSize - 1)) {
-			co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 	}else{
@@ -123,12 +123,12 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 	}else{
 		auto memory = co_await file->accessMemory();
 		if(!memory) {
-			co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation,
-					memory.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation,
+					memory.error() | toPosixProtoError));
 			co_return {};
 		}
 		if(!*memory) {
-			co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 		result = co_await self->vmContext()->mapFile(hint,
@@ -137,8 +137,8 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 	}
 
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation,
-				result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation,
+				result.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -152,7 +152,7 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -171,7 +171,7 @@ HandleRequest::operator()(managarm::posix::MemFdCreateRequest &&req,
 	logRequest(logRequests, self, "MEMFD_CREATE", "'{}'", req.name());
 
 	if(req.flags() & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING)) {
-		co_await sendErrorResponse<managarm::posix::MemFdCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MemFdCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -202,7 +202,7 @@ HandleRequest::operator()(managarm::posix::MemFdCreateRequest &&req,
         conversation,
         helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
     );
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -226,7 +226,7 @@ HandleRequest::operator()(managarm::posix::VmRemapRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -242,7 +242,7 @@ HandleRequest::operator()(managarm::posix::VmProtectRequest &&req,
 
 	if((req.address() & (kHelPageSize - 1))
 			|| (req.mode() & ~(PROT_READ | PROT_WRITE | PROT_EXEC))) {
-		co_await sendErrorResponse<managarm::posix::VmProtectResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmProtectResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -257,8 +257,8 @@ HandleRequest::operator()(managarm::posix::VmProtectRequest &&req,
 	auto result = co_await self->vmContext()->protectFile(
 			reinterpret_cast<void *>(req.address()), req.size(), native_flags);
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::VmProtectResponse>(conversation,
-				result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmProtectResponse>(conversation,
+				result.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -267,7 +267,7 @@ HandleRequest::operator()(managarm::posix::VmProtectRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -284,15 +284,15 @@ HandleRequest::operator()(managarm::posix::VmUnmapRequest &&req,
 	size_t size = req.size();
 
 	if(req.address() & (kHelPageSize - 1) || size == 0) {
-		co_await sendErrorResponse<managarm::posix::VmUnmapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmUnmapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	auto result = co_await self->vmContext()->unmapFile(
 			reinterpret_cast<void *>(req.address()), size);
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::VmUnmapResponse>(conversation,
-				result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmUnmapResponse>(conversation,
+				result.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -302,7 +302,7 @@ HandleRequest::operator()(managarm::posix::VmUnmapRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

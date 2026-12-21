@@ -1244,7 +1244,7 @@ public:
 						conversation,
 						helix_ng::dismiss()
 					);
-					HEL_CHECK(dismissResult.error());
+					FRG_CO_TRY(checkClientIpc(dismissResult.error()));
 					co_return {};
 				}
 			}
@@ -1254,22 +1254,16 @@ public:
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 	};
 
 	async::result<void>
 	ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) override {
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::GenericIoctlRequest
 		>(conversation, std::move(msg), HandleIoctl{}, this);
-
-		if (!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(
-				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 
 private:

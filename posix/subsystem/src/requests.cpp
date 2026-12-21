@@ -13,7 +13,7 @@
 namespace {
 
 // Requests that are cancelled when their thread terminates; their handlers tolerate
-// failed replies (see requests::checkIpc()).
+// failed replies (see checkClientIpc()).
 template<typename Message>
 constexpr bool cancelledOnTermination = std::is_same_v<Message, managarm::posix::EpollCallRequest>
 		|| std::is_same_v<Message, managarm::posix::EpollWaitRequest>
@@ -193,6 +193,8 @@ async::result<void> serveRequests(std::shared_ptr<Process> self,
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				break;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "posix: dispatch error" << std::endl;
 			continue;
 		}

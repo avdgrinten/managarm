@@ -62,7 +62,7 @@ HandleRequest::operator()(managarm::posix::SetIntervalTimerRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -77,7 +77,7 @@ HandleRequest::operator()(managarm::posix::TimerCreateRequest &&req,
 	logRequest(logRequests, self, "TIMER_CREATE", "clockid={}", req.clockid());
 
 	if(req.sigev_tid() && (req.sigev_signo() <= 0 || req.sigev_signo() > 64)) {
-		co_await sendErrorResponse<managarm::posix::TimerCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::TimerCreateResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -110,7 +110,7 @@ HandleRequest::operator()(managarm::posix::TimerCreateRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -196,7 +196,7 @@ HandleRequest::operator()(managarm::posix::TimerSetRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -243,7 +243,7 @@ HandleRequest::operator()(managarm::posix::TimerGetRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -284,7 +284,7 @@ HandleRequest::operator()(managarm::posix::TimerDeleteRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <print>
+#include <core/dispatch.hpp>
 #include <protocols/posix/data.hpp>
 
 #include "posix.bragi.hpp"
@@ -178,7 +179,7 @@ uint64_t drm_core::Device::fdPersonality() {
 async::result<void> drm_core::Device::driverIoctl(File &, uint32_t,
 		helix_ng::RecvInlineResult, helix::UniqueLane conversation) {
 	auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-	HEL_CHECK(dismiss.error());
+	(void)checkClientIpc(dismiss.error());
 }
 
 async::result<std::optional<uint64_t>> drm_core::Device::mapBufferObject(

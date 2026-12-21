@@ -79,7 +79,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extract_creds.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 		creds = extract_creds.credentials();
 		cancelEvent = cancellationEvents->event(creds, req.cancellation_id());
@@ -98,7 +98,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extract_creds.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 		cancellationEvents->cancel(extract_creds.credentials(), cancellationId);
 		co_return {};
@@ -187,7 +187,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -207,7 +207,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::SEEK_REL) {
 			if(!file_ops->seekRel) {
@@ -219,7 +219,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -239,7 +239,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::SEEK_EOF) {
 			if(!file_ops->seekEof) {
@@ -251,7 +251,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -271,7 +271,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::FLOCK) {
 			if(!file_ops->flock) {
@@ -283,7 +283,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -303,7 +303,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::MMAP) {
 			if(!file_ops->accessMemory) {
@@ -315,7 +315,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 
@@ -329,7 +329,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 
@@ -342,8 +342,8 @@ struct HandleFileRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(memory, kHelRightRead | kHelRightWrite | kHelRightExecute | kHelRightAssign | kHelRightProvision | kHelRightPin | kHelRightFence)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_memory.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_memory.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::FILE_POLL_STATUS) {
 			if(!file_ops->pollStatus) {
@@ -355,7 +355,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -370,7 +370,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -387,7 +387,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_BIND) {
 			struct sockaddr_storage addr_buf = {};
@@ -396,7 +396,7 @@ struct HandleFileRequest {
 				helix_ng::extractCredentials(),
 				helix_ng::recvBuffer(&addr_buf, sizeof(addr_buf))
 			);
-			HEL_CHECK(extract_creds.error());
+			FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 			// The address length is picked by the client, hence do not trust it.
 			if(recv_addr.error() == kHelErrBufferTooSmall) {
@@ -408,11 +408,11 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
-			HEL_CHECK(recv_addr.error());
+			FRG_CO_TRY(checkClientIpc(recv_addr.error()));
 
 			if(!file_ops->bind) {
 				managarm::fs::SvrResponse resp;
@@ -423,7 +423,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -440,7 +440,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_CONNECT) {
 			struct sockaddr_storage addr_buf = {};
@@ -449,7 +449,7 @@ struct HandleFileRequest {
 				helix_ng::extractCredentials(),
 				helix_ng::recvBuffer(&addr_buf, sizeof(addr_buf))
 			);
-			HEL_CHECK(extract_creds.error());
+			FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 			// The address length is picked by the client, hence do not trust it.
 			if(recv_addr.error() == kHelErrBufferTooSmall) {
@@ -461,11 +461,11 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
-			HEL_CHECK(recv_addr.error());
+			FRG_CO_TRY(checkClientIpc(recv_addr.error()));
 
 			if(!file_ops->connect) {
 				managarm::fs::SvrResponse resp;
@@ -476,7 +476,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -493,7 +493,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_SOCKNAME) {
 			if(!file_ops->sockname) {
@@ -505,7 +505,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -523,7 +523,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -539,14 +539,14 @@ struct HandleFileRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(addr.data(), std::min(maxAddrLength, actual_length))
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_data.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_PEERNAME) {
 			if(!file_ops->peername) {
 				auto [dismiss] = co_await helix_ng::exchangeMsgs(
 					conversation, helix_ng::dismiss());
-				HEL_CHECK(dismiss.error());
+				FRG_CO_TRY(checkClientIpc(dismiss.error()));
 				co_return {};
 			}
 
@@ -563,7 +563,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -581,8 +581,8 @@ struct HandleFileRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(addr.data(), std::min(maxAddrLength, actual_length))
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_data.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_GET_FILE_FLAGS) {
 			if(!file_ops->getFileFlags) {
@@ -594,7 +594,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -610,7 +610,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_SET_FILE_FLAGS) {
 			if(!file_ops->setFileFlags) {
@@ -622,7 +622,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -637,7 +637,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else if(req.req_type() == managarm::fs::CntReqType::PT_LISTEN) {
 			if(!file_ops->listen) {
@@ -649,7 +649,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -664,7 +664,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else if (req.req_type() == managarm::fs::CntReqType::PT_ADD_SEALS) {
 			managarm::fs::SvrResponse resp;
@@ -693,7 +693,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else if (req.req_type() == managarm::fs::CntReqType::PT_GET_SEALS) {
 			managarm::fs::SvrResponse resp;
@@ -707,7 +707,7 @@ struct HandleFileRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				logBragiSerializedReply(ser);
 				co_return {};
 			}
@@ -729,7 +729,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else {
 			std::cout << "protocols/fs: Unexpected request "
@@ -739,7 +739,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::dismiss()
 			);
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -756,7 +756,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extract_creds.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 		if(!file_ops->recvMsg) {
 			managarm::fs::SvrResponse resp;
@@ -767,7 +767,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -794,7 +794,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -813,10 +813,10 @@ struct HandleFileRequest {
 			helix_ng::sendBuffer(buffer.data(), buffer.size()),
 			helix_ng::sendBuffer(data.ctrl.data(), data.ctrl.size())
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_addr.error());
-		HEL_CHECK(send_data.error());
-		HEL_CHECK(send_ctrl.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_addr.error()));
+		FRG_CO_TRY(checkClientIpc(send_data.error()));
+		FRG_CO_TRY(checkClientIpc(send_ctrl.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -842,8 +842,8 @@ struct HandleFileRequest {
 			helix_ng::extractCredentials(),
 			helix_ng::recvBuffer(&addr_buf, sizeof(addr_buf))
 		);
-		HEL_CHECK(recv_data.error());
-		HEL_CHECK(extract_creds.error());
+		FRG_CO_TRY(checkClientIpc(recv_data.error()));
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 		// The address length is picked by the client, hence do not trust it.
 		if(recv_addr.error() == kHelErrBufferTooSmall) {
@@ -855,10 +855,10 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
-		HEL_CHECK(recv_addr.error());
+		FRG_CO_TRY(checkClientIpc(recv_addr.error()));
 
 		if(!file_ops->sendMsg) {
 			managarm::fs::SendMsgReply resp;
@@ -869,7 +869,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -905,7 +905,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -923,7 +923,7 @@ struct HandleFileRequest {
 			helix_ng::recvInline()
 		);
 
-		HEL_CHECK(recv_msg.error());
+		FRG_CO_TRY(checkClientIpc(recv_msg.error()));
 
 		auto msg_preamble = bragi::read_preamble(recv_msg);
 
@@ -931,7 +931,7 @@ struct HandleFileRequest {
 			std::cout << "protocols/fs: ioctl not supported" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 			co_return {};
 		}
 
@@ -956,7 +956,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::recvBuffer(optbuf.data(), optbuf.size())
 			);
-			HEL_CHECK(recv_buf.error());
+			FRG_CO_TRY(checkClientIpc(recv_buf.error()));
 		}
 
 		managarm::fs::SvrResponse resp;
@@ -969,7 +969,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -985,7 +985,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1002,7 +1002,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(recv_creds.error());
+		FRG_CO_TRY(checkClientIpc(recv_creds.error()));
 
 		std::vector<char> optbuf;
 		optbuf.resize(req.optlen());
@@ -1017,7 +1017,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -1038,8 +1038,8 @@ struct HandleFileRequest {
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(optbuf.data(), resp.size())
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_buf.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_buf.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1063,7 +1063,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -1074,7 +1074,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1093,8 +1093,8 @@ struct HandleFileRequest {
 			auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
 				conversation,
 				helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{}));
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_tail.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_tail.error()));
 			logBragiReply(resp);
 			co_return {};
 		}
@@ -1114,8 +1114,8 @@ struct HandleFileRequest {
 		auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
 			conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{}));
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1141,7 +1141,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1158,7 +1158,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1175,7 +1175,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -1196,7 +1196,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1216,9 +1216,9 @@ struct HandleFileRequest {
 				helix_ng::pushDescriptor(ctrlLane, kHelRightInvoke | kHelRightManage),
 				helix_ng::pushDescriptor(ptLane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(sendResp.error());
-			HEL_CHECK(pushCtrl.error());
-			HEL_CHECK(pushPt.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			FRG_CO_TRY(checkClientIpc(pushCtrl.error()));
+			FRG_CO_TRY(checkClientIpc(pushPt.error()));
 			logBragiSerializedReply(ser);
 		} else {
 			resp.set_error(result.error() | toFsError);
@@ -1228,7 +1228,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -1247,7 +1247,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1277,8 +1277,8 @@ struct HandleFileRequest {
 			helix_ng::sendBuffer(ser.data(), ser.size()),
 			helix_ng::sendBuffer(data.data(), size)
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_data.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -1294,7 +1294,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extract_creds.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
 
 		if(!file_ops->pread) {
 			managarm::fs::SvrResponse resp;
@@ -1305,7 +1305,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1324,7 +1324,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -1335,8 +1335,8 @@ struct HandleFileRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(data.data(), res.value())
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_data.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -1357,8 +1357,8 @@ struct HandleFileRequest {
 			helix_ng::extractCredentials(),
 			helix_ng::recvBuffer(buffer.data(), buffer.size())
 		);
-		HEL_CHECK(extract_creds.error());
-		HEL_CHECK(recv_buffer.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
+		FRG_CO_TRY(checkClientIpc(recv_buffer.error()));
 
 		if(!file_ops->write) {
 			managarm::fs::SvrResponse resp;
@@ -1369,7 +1369,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1385,7 +1385,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else{
 			resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -1396,7 +1396,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -1417,8 +1417,8 @@ struct HandleFileRequest {
 			helix_ng::extractCredentials(),
 			helix_ng::recvBuffer(buffer.data(), buffer.size())
 		);
-		HEL_CHECK(extract_creds.error());
-		HEL_CHECK(recv_buffer.error());
+		FRG_CO_TRY(checkClientIpc(extract_creds.error()));
+		FRG_CO_TRY(checkClientIpc(recv_buffer.error()));
 
 		if(!file_ops->pwrite) {
 			managarm::fs::SvrResponse resp;
@@ -1429,7 +1429,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1445,7 +1445,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}else{
 			resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -1456,7 +1456,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -1478,7 +1478,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1496,7 +1496,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -1517,7 +1517,7 @@ struct HandleFileRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1536,7 +1536,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -1563,7 +1563,7 @@ struct HandleFileRequest {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2380,6 +2380,8 @@ async::result<void> servePassthrough(helix::UniqueLane lane,
 				if(!res) {
 					if(res.error() == DispatchError::shutdown)
 						co_return;
+					if(res.error() == DispatchError::conversationClosed)
+						continue;
 					std::cout << "protocols/fs: dispatch error on passthrough lane" << std::endl;
 					continue;
 				}

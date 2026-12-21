@@ -209,8 +209,8 @@ struct File::HandleIoctl {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(self->_device->_typeBits.data(), chunk)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_data.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 		}else if(req.command() == EVIOCGBIT(1, 0)) {
 			assert(req.size());
 			if(logRequests)
@@ -240,8 +240,8 @@ struct File::HandleIoctl {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(p.first, chunk)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_data.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 		}else if(req.command() == EVIOCSCLOCKID) {
 			managarm::fs::GenericIoctlReply resp;
 
@@ -261,7 +261,7 @@ struct File::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else if(req.command() == EVIOCGABS(0)) {
 			managarm::fs::GenericIoctlReply resp;
 			if(logRequests)
@@ -282,12 +282,12 @@ struct File::HandleIoctl {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}else{
 			std::cout << "Unknown ioctl() with ID " << std::to_string(req.command()) << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 
 		co_return {};
@@ -303,8 +303,8 @@ struct File::HandleIoctl {
 			conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 
 		co_return {};
 	}
@@ -322,7 +322,7 @@ struct File::HandleIoctl {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 
 		co_return {};
 	}
@@ -349,8 +349,8 @@ struct File::HandleIoctl {
 			conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 
 		co_return {};
 	}
@@ -362,18 +362,12 @@ File::ioctl(void *object, uint32_t, helix_ng::RecvInlineResult msg,
 	auto self = static_cast<File *>(object);
 
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest,
 		managarm::fs::EvioGetNameRequest,
 		managarm::fs::EvioGetIdRequest,
 		managarm::fs::EvioGetMultitouchSlotsRequest
 	>(conversation, std::move(msg), HandleIoctl{}, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<int> File::getFileFlags(void *object) {

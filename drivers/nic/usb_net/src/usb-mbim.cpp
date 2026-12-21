@@ -113,14 +113,14 @@ struct CdcWdmDevice::HandleIoctl {
 					conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				break;
 			}
 			default: {
 				std::cout << std::format("drivers/usb-mbim: unexpected ioctl request 0x{:x}", req.command());
 				auto [dismiss] = co_await helix_ng::exchangeMsgs(
 					conversation, helix_ng::dismiss());
-				HEL_CHECK(dismiss.error());
+				FRG_CO_TRY(checkClientIpc(dismiss.error()));
 				break;
 			}
 		}
@@ -133,15 +133,9 @@ static async::result<void> ioctl(void *object, uint32_t, helix_ng::RecvInlineRes
 			helix::UniqueLane conversation) {
 	auto self = static_cast<CdcWdmDevice *>(object);
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), CdcWdmDevice::HandleIoctl{}, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 constexpr auto fileOperations = protocols::fs::FileOperations{

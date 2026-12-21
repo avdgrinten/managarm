@@ -44,13 +44,13 @@ HandleRequest::operator()(managarm::posix::ChrootRequest &&req,
 	auto pathResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.path(), self.get());
 	if(!pathResult) {
-		co_await sendErrorResponse<managarm::posix::ChrootResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ChrootResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 	auto path = pathResult.value();
 	auto rootResult = self->fsContext()->changeRoot(path);
 	if(!rootResult) {
-		co_await sendErrorResponse<managarm::posix::ChrootResponse>(conversation, rootResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ChrootResponse>(conversation, rootResult.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -60,7 +60,7 @@ HandleRequest::operator()(managarm::posix::ChrootRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -81,13 +81,13 @@ HandleRequest::operator()(managarm::posix::ChdirRequest &&req,
 	auto pathResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.path(), self.get());
 	if(!pathResult) {
-		co_await sendErrorResponse<managarm::posix::ChdirResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ChdirResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 	auto path = pathResult.value();
 	auto cwdResult = self->fsContext()->changeWorkingDirectory(path);
 	if(!cwdResult) {
-		co_await sendErrorResponse<managarm::posix::ChdirResponse>(conversation, cwdResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ChdirResponse>(conversation, cwdResult.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -97,7 +97,7 @@ HandleRequest::operator()(managarm::posix::ChdirRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -115,14 +115,14 @@ HandleRequest::operator()(managarm::posix::FchdirRequest &&req,
 	auto file = self->fileContext()->getFile(req.fd());
 
 	if(!file) {
-		co_await sendErrorResponse<managarm::posix::FchdirResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchdirResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 		co_return {};
 	}
 
 	auto cwdResult = self->fsContext()->changeWorkingDirectory({file->associatedMount(),
 			file->associatedLink()});
 	if(!cwdResult) {
-		co_await sendErrorResponse<managarm::posix::FchdirResponse>(conversation, cwdResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchdirResponse>(conversation, cwdResult.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -131,7 +131,7 @@ HandleRequest::operator()(managarm::posix::FchdirRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -158,7 +158,7 @@ HandleRequest::operator()(managarm::posix::AccessAtRequest &&req,
 	// AT_EACCESS makes no difference since ACCESSAT does not check permissions (yet).
 	if(req.flags() & ~(AT_SYMLINK_NOFOLLOW | AT_EACCESS | AT_EMPTY_PATH)) {
 		std::cout << "posix: ACCESSAT unknown flag is unimplemented: " << req.flags() << std::endl;
-		co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -168,7 +168,7 @@ HandleRequest::operator()(managarm::posix::AccessAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -176,20 +176,20 @@ HandleRequest::operator()(managarm::posix::AccessAtRequest &&req,
 	}
 
 	if(req.path().empty() && (req.flags() & AT_EMPTY_PATH)) {
-		co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 		co_return {};
 	}
 
 	auto pathResult = co_await resolve(self->fsContext()->getRoot(),
 			relative_to, req.path(), self.get(), resolveFlags);
 	if(!pathResult) {
-		co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	logRequest(logRequests || logPaths, self, "ACCESSAT", "'{}'", pathResult.value().getPath(self->fsContext()->getRoot()));
 
-	co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::AccessAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -207,7 +207,7 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 	logRequest(logRequests || logPaths, self, "MKDIRAT", "path='{}'", req.path());
 
 	if(!req.path().size()) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -220,7 +220,7 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -232,12 +232,12 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 			relative_to, req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve(resolvePrefix);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	if(!resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
@@ -248,13 +248,13 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 	// caught by the file system, whose error stays authoritative.
 	auto existsResult = co_await parent->getLink(parentLink.get(), resolver.nextComponent());
 	if (existsResult) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -265,11 +265,11 @@ HandleRequest::operator()(managarm::posix::MkdirAtRequest &&req,
 	    req.mode() & (S_IRWXU | S_IRWXG | S_IRWXO | S_ISVTX)
 	);
 	if(auto error = std::get_if<Error>(&result); error) {
-		co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, *error | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, *error | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkdirAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -287,7 +287,7 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 	logRequest(logRequests || logPaths, self, "MKFIFOAT", "path='{}'", req.path());
 
 	if (!req.path().size()) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -301,7 +301,7 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -313,13 +313,13 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 			relative_to, req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve(resolvePrefix | resolveCreatesNonDirectory);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
-				resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
+				resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	if(!resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
@@ -329,13 +329,13 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 	// not support creating entries at all. This is only a hint: a concurrent creation is
 	// caught by the file system, whose error stays authoritative.
 	if(co_await parent->getLink(parentLink.get(), resolver.nextComponent())) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -345,12 +345,12 @@ HandleRequest::operator()(managarm::posix::MkfifoAtRequest &&req,
 		req.mode() & 07777, self->fsContext()->getUmask()
 	);
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
-				result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation,
+				result.error() | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MkfifoAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -368,7 +368,7 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 	logRequest(logRequests, self, "LINKAT");
 
 	if(req.flags() & ~(AT_EMPTY_PATH | AT_SYMLINK_FOLLOW)) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -389,7 +389,7 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -401,7 +401,7 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 			relative_to, req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve();
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
@@ -411,7 +411,7 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 		file = self->fileContext()->getFile(req.newfd());
 
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -424,19 +424,19 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 	auto new_resolveResult = co_await new_resolver.resolve(
 			resolvePrefix | resolveCreatesNonDirectory);
 	if(!new_resolveResult) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation,
-				new_resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation,
+				new_resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	if(!new_resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
 	MountWriteHold writeHold{new_resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -444,21 +444,21 @@ HandleRequest::operator()(managarm::posix::LinkAtRequest &&req,
 	auto directoryLink = new_resolver.currentLink();
 	auto directory = directoryLink->getTarget();
 	if(target->superblock() != directory->superblock()) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::CROSS_DEVICE_LINK);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::CROSS_DEVICE_LINK));
 		co_return {};
 	}
 	// Never create hard links to directories: the directory tree must stay acyclic.
 	if(target->getType() == VfsType::directory) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION));
 		co_return {};
 	}
 	auto result = co_await directory->link(directoryLink.get(), new_resolver.nextComponent(), target);
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, result.error() | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::LinkAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -477,7 +477,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 	smarter::shared_ptr<File, FileHandle> file;
 
 	if (!req.path().size()) {
-		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -486,7 +486,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 	} else {
 		file = self->fileContext()->getFile(req.fd());
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -499,13 +499,13 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 	auto resolveResult = co_await resolver.resolve(
 			resolvePrefix | resolveCreatesNonDirectory);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation,
-				resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation,
+				resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	if(!resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
@@ -517,7 +517,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -528,7 +528,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 		auto posixError = *error == Error::illegalOperationTarget
 			? managarm::posix::Errors::ILLEGAL_ARGUMENTS
 			: *error | toPosixProtoError;
-		co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, posixError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, posixError));
 		co_return {};
 	}
 
@@ -539,7 +539,7 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -564,7 +564,7 @@ HandleRequest::operator()(managarm::posix::ReadlinkAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::ReadlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ReadlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -581,7 +581,7 @@ HandleRequest::operator()(managarm::posix::ReadlinkAtRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(nullptr, 0)
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -596,7 +596,7 @@ HandleRequest::operator()(managarm::posix::ReadlinkAtRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(nullptr, 0)
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 	}else{
 		auto &target = std::get<std::string>(result);
@@ -612,7 +612,7 @@ HandleRequest::operator()(managarm::posix::ReadlinkAtRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(target.data(), std::min(static_cast<size_t>(req.size()), target.size()))
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 	}
 	co_return {};
@@ -631,7 +631,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 
 	// RENAME_NOREPLACE etc. are not implemented; callers fall back to plain rename() on EINVAL.
 	if(req.flags()) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -644,7 +644,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -656,13 +656,13 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 			relative_to, req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve(resolveDontFollow);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	// Mount points and the root resolve to root links, which have no parent to rename them in.
 	if(!resolver.currentLink()->getParent()) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE));
 		co_return {};
 	}
 
@@ -672,7 +672,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		file = self->fileContext()->getFile(req.newfd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -685,13 +685,13 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 			relative_to, req.target_path(), self.get());
 	auto new_resolveResult = co_await new_resolver.resolve(resolvePrefix);
 	if(!new_resolveResult) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, new_resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, new_resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	// A path that ends in "." leaves no name to rename to.
 	if(!new_resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE));
 		co_return {};
 	}
 
@@ -705,7 +705,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 	MountWriteHold newWriteHold{new_resolver.currentView()};
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold || !newWriteHold) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -713,17 +713,17 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 	auto directoryLink = new_resolver.currentLink();
 	auto directory = directoryLink->getTarget();
 	if(superblock != directory->superblock()) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::CROSS_DEVICE_LINK);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::CROSS_DEVICE_LINK));
 		co_return {};
 	}
 	auto result = co_await superblock->rename(resolver.currentLink().get(),
 			directoryLink.get(), new_resolver.nextComponent());
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, result.error() | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -744,7 +744,7 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 
 	if(req.flags() & ~AT_REMOVEDIR) {
 		std::cout << "posix: UNLINKAT flag handling unimplemented with unknown flag: " << req.flags() << std::endl;
-		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -754,7 +754,7 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -768,7 +768,7 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 	auto resolveResult = co_await resolver.resolve(resolveDontFollow);
 	if(!resolveResult) {
 		// TODO: Only send IS_DIRECTORY when AT_REMOVEDIR is not specified, fix this when flag handling is implemented.
-		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
@@ -780,30 +780,30 @@ HandleRequest::operator()(managarm::posix::UnlinkAtRequest &&req,
 
 	auto [parent, name] = target_link->getParentAndName();
 	if(!parent) {
-		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE));
 		co_return {};
 	}
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 	auto owner = parent->getTarget();
 	if (req.flags() & AT_REMOVEDIR) {
 		auto result = co_await owner->rmdir(std::move(name));
 		if(!result) {
-			co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, result.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, result.error() | toPosixProtoError));
 			co_return {};
 		}
 	} else {
 		auto result = co_await owner->unlink(std::move(name));
 		if(!result) {
-			co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, result.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, result.error() | toPosixProtoError));
 			co_return {};
 		}
 	}
 
-	co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnlinkAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -826,7 +826,7 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 
 	auto resolveResult = co_await resolver.resolve();
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
@@ -839,21 +839,21 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 	auto [parent, name] = target_link->getParentAndName();
 	// Mount points resolve to the root link of the mounted file system, which has no parent.
 	if(!parent) {
-		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::RESOURCE_IN_USE));
 		co_return {};
 	}
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 	auto result = co_await parent->getTarget()->rmdir(std::move(name));
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, result.error() | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -872,7 +872,7 @@ HandleRequest::operator()(managarm::posix::FstatAtRequest &&req,
 
 	if (req.flags() & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_STATX_DONT_SYNC)) {
 		std::cout << std::format("posix: unsupported flags {:#x} given to FSTATAT request", req.flags()) << std::endl;
-		co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -887,7 +887,7 @@ HandleRequest::operator()(managarm::posix::FstatAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -908,7 +908,7 @@ HandleRequest::operator()(managarm::posix::FstatAtRequest &&req,
 
 		auto resolveResult = co_await resolver.resolve(resolveFlags);
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -989,7 +989,7 @@ HandleRequest::operator()(managarm::posix::FstatAtRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1016,7 +1016,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1028,7 +1028,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 				req.path(), self.get());
 		auto resolveResult = co_await resolver.resolve();
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1038,7 +1038,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 
 	auto fsStatsResult = co_await targetLink->getTarget()->superblock()->getFsStats();
 	if(!fsStatsResult) {
-		co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, fsStatsResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FstatfsResponse>(conversation, fsStatsResult.error() | toPosixProtoError));
 		co_return {};
 	}
 	auto fsStats = fsStatsResult.value();
@@ -1066,7 +1066,7 @@ HandleRequest::operator()(managarm::posix::FstatfsRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1081,8 +1081,8 @@ HandleRequest::operator()(managarm::posix::SynchronizeRequest &&req,
 			req.fd(), static_cast<int>(req.scope()), req.flags());
 
 	if(req.flags() & ~managarm::posix::SynchronizeFlags::DATA_ONLY) {
-		co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
-			conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
+			conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -1095,8 +1095,8 @@ HandleRequest::operator()(managarm::posix::SynchronizeRequest &&req,
 			|| req.scope() == managarm::posix::SynchronizeScope::FILESYSTEM) {
 		auto file = self->fileContext()->getFile(req.fd());
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
-				conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
+				conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1105,8 +1105,8 @@ HandleRequest::operator()(managarm::posix::SynchronizeRequest &&req,
 		} else {
 			auto link = file->associatedLink();
 			if(!link->getTarget()) {
-				co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
-					conversation, managarm::posix::Errors::ILLEGAL_OPERATION_TARGET);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SynchronizeResponse>(
+					conversation, managarm::posix::Errors::ILLEGAL_OPERATION_TARGET));
 				co_return {};
 			}
 
@@ -1144,7 +1144,7 @@ HandleRequest::operator()(managarm::posix::SynchronizeRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1173,7 +1173,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1182,7 +1182,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 
 	if(req.flags() & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
 		std::println("posix: unexpected flags {:#x} in fchmodat request", req.flags() & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
-		co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -1201,7 +1201,7 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 		auto resolveResult = co_await resolver.resolve(resolveFlags);
 
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1211,13 +1211,13 @@ HandleRequest::operator()(managarm::posix::FchmodAtRequest &&req,
 
 	MountWriteHold writeHold;
 	if(targetMount && !writeHold.acquire(targetMount)) {
-		co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
 	auto result = co_await target_link->getTarget()->chmodForCaller(*self, req.mode());
-	co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(
-			conversation, result | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchmodAtResponse>(
+			conversation, result | toPosixProtoError));
 	co_return {};
 }
 
@@ -1245,7 +1245,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1254,7 +1254,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 
 	if(req.flags() & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
 		std::println("posix: unexpected flags {:#x} in fchownat request", req.flags() & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
-		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -1273,7 +1273,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 		auto resolveResult = co_await resolver.resolve(resolveFlags);
 
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1283,7 +1283,7 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 
 	MountWriteHold writeHold;
 	if(targetMount && !writeHold.acquire(targetMount)) {
-		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -1296,11 +1296,11 @@ HandleRequest::operator()(managarm::posix::FchownAtRequest &&req,
 
 	auto result = co_await targetLink->getTarget()->chownForCaller(*self, uid, gid);
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, result.error() | toPosixProtoError));
 		co_return {};
 	}
 
-	co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::SUCCESS);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FchownAtResponse>(conversation, managarm::posix::Errors::SUCCESS));
 	co_return {};
 }
 
@@ -1323,7 +1323,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 	std::shared_ptr<MountView> targetMount;
 
 	if(req.flags() & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) {
-		co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -1332,7 +1332,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 	} else {
 		file = self->fileContext()->getFile(req.fd());
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1353,7 +1353,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 				relativeTo, req.path(), self.get());
 		auto resolveResult = co_await resolver.resolve(resolveFlags);
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1363,7 +1363,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 
 	MountWriteHold writeHold;
 	if(targetMount && !writeHold.acquire(targetMount)) {
-		co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -1375,7 +1375,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 		atime = {time.tv_sec, time.tv_nsec};
 	} else if(req.atimeNsec() != UTIME_OMIT) {
 		if(req.atimeNsec() > 999'999'999) {
-			co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 		atime = {static_cast<time_t>(req.atimeSec()), static_cast<long>(req.atimeNsec())};
@@ -1385,7 +1385,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 		mtime = {time.tv_sec, time.tv_nsec};
 	} else if(req.mtimeNsec() != UTIME_OMIT) {
 		if(req.mtimeNsec() > 999'999'999) {
-			co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 		mtime = {static_cast<time_t>(req.mtimeSec()), static_cast<long>(req.mtimeNsec())};
@@ -1393,7 +1393,7 @@ HandleRequest::operator()(managarm::posix::UtimensAtRequest &&req,
 
 	auto error = co_await target->utimensat(atime, mtime, time);
 
-	co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, error | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UtimensAtResponse>(conversation, error | toPosixProtoError));
 	co_return {};
 }
 
@@ -1422,12 +1422,12 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 			| managarm::posix::OpenFlags::OF_NOFOLLOW
 			| managarm::posix::OpenFlags::OF_DIRECTORY))) {
 		std::cout << "posix: OPENAT flags not recognized: " << req.flags() << std::endl;
-		co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
 	if (req.path().length() > PATH_MAX) {
-		co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NAME_TOO_LONG);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NAME_TOO_LONG));
 		co_return {};
 	}
 
@@ -1463,7 +1463,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		file = self->fileContext()->getFile(req.fd());
 
 		if (!file) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1477,8 +1477,8 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto resolveResult = co_await resolver.resolve(
 				resolvePrefix | resolveOpenCreate);
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
-					resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
+					resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1488,9 +1488,9 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 
 		if (!resolver.hasComponent()) {
 			if (semantic_flags & semanticWrite)
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY));
 			else
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 			co_return {};
 		}
 
@@ -1512,27 +1512,27 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 				req.mode() & 07777, req.flags() & managarm::posix::OpenFlags::OF_EXCLUSIVE, self->fsContext()->getUmask());
 		}
 		if (!linkResult) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, linkResult.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, linkResult.error() | toPosixProtoError));
 			co_return {};
 		}
 		auto link = linkResult.value();
 		assert(link);
 		auto node = link->getTarget();
 		if (node->getType() == VfsType::directory) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY));
 			co_return {};
 		}
 
 		if(writesToMount(node->getType()) && !writeHold) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 			co_return {};
 		}
 
 		auto fileResult = co_await node->open(self.get(), resolver.currentView(), std::move(link),
 							semantic_flags);
 		if(!fileResult) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
-					fileResult.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
+					fileResult.error() | toPosixProtoError));
 			co_return {};
 		}
 		file = fileResult.value();
@@ -1549,7 +1549,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		auto resolveResult = co_await resolver.resolve(resolveFlags);
 		if(!resolveResult) {
 			// TODO: Verify additional constraints for sending EISDIR.
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
@@ -1559,13 +1559,13 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 
 		auto target = resolver.currentLink()->getTarget();
 		if (target->getType() == VfsType::directory && (semantic_flags & semanticWrite)) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::IS_DIRECTORY));
 			co_return {};
 		}
 
 		if(req.flags() & managarm::posix::OpenFlags::OF_DIRECTORY) {
 			if(target->getType() != VfsType::directory) {
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NOT_A_DIRECTORY);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::NOT_A_DIRECTORY));
 				co_return {};
 			}
 		}
@@ -1578,20 +1578,20 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		} else {
 			// this can only be a symlink if O_NOFOLLOW has been passed
 			if(target->getType() == VfsType::symlink) {
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::SYMBOLIC_LINK_LOOP);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::SYMBOLIC_LINK_LOOP));
 				co_return {};
 			}
 
 			MountWriteHold fileWriteHold;
 			if(writesToMount(target->getType()) && !fileWriteHold.acquire(resolver.currentView())) {
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 				co_return {};
 			}
 
 			auto fileResult = co_await target->open(self.get(), resolver.currentView(), resolver.currentLink(), semantic_flags);
 			if(!fileResult) {
-				co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
-						fileResult.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation,
+						fileResult.error() | toPosixProtoError));
 				co_return {};
 			}
 			file = fileResult.value();
@@ -1602,7 +1602,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 	}
 
 	if(!file) {
-		co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::FILE_NOT_FOUND);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, managarm::posix::Errors::FILE_NOT_FOUND));
 		co_return {};
 	}
 	file->setAccessMode(semantic_flags);
@@ -1629,7 +1629,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 		// Objects that do not support truncation ignore O_TRUNC.
 		// TODO: This is better handled by forwarding O_TRUNC in semantic_flags.
 		if(!result && result.error() != protocols::fs::Error::illegalOperationTarget) {
-			co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, result.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::OpenAtResponse>(conversation, result.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 	}
@@ -1648,7 +1648,7 @@ HandleRequest::operator()(managarm::posix::OpenAtRequest &&req,
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1672,7 +1672,7 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 	smarter::shared_ptr<File, FileHandle> file;
 
 	if(!req.path().size()) {
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -1682,7 +1682,7 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 		file = self->fileContext()->getFile(req.dirfd());
 
 		if(!file) {
-			co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
 			co_return {};
 		}
 
@@ -1695,13 +1695,13 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 			relative_to, req.path(), self.get());
 	auto resolveResult = co_await resolver.resolve(resolvePrefix | resolveCreatesNonDirectory);
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
-				resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
+				resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 
 	if(!resolver.hasComponent()) {
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
@@ -1712,13 +1712,13 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 	// caught by the file system, whose error stays authoritative.
 	auto existsResult = co_await parent->getLink(parentLink.get(), resolver.nextComponent());
 	if (existsResult) {
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ALREADY_EXISTS));
 		co_return {};
 	}
 
 	MountWriteHold writeHold{resolver.currentView()};
 	if(!writeHold) {
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::READONLY_FILESYSTEM));
 		co_return {};
 	}
 
@@ -1751,11 +1751,11 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 				req.mode() & 07777, self->fsContext()->getUmask());
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 				co_return {};
 			} else {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
-						result.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
+						result.error() | toPosixProtoError));
 				co_return {};
 			}
 		}
@@ -1767,11 +1767,11 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 		);
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 				co_return {};
 			} else {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
-						result.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
+						result.error() | toPosixProtoError));
 				co_return {};
 			}
 		}
@@ -1780,18 +1780,18 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 				req.mode() & 07777, self->fsContext()->getUmask());
 		if(!result) {
 			if(result.error() == Error::illegalOperationTarget) {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 				co_return {};
 			} else {
-				co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
-						result.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation,
+						result.error() | toPosixProtoError));
 				co_return {};
 			}
 		}
 	} else {
 		// TODO: Handle regular files.
 		std::cout << "\e[31mposix: Creating regular files with mknod is not supported.\e[39m" << std::endl;
-		co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MknodAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 	resp.set_error(managarm::posix::Errors::SUCCESS);
@@ -1801,7 +1801,7 @@ HandleRequest::operator()(managarm::posix::MknodAtRequest &&req,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1824,7 +1824,7 @@ HandleRequest::operator()(managarm::posix::UmaskRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1856,8 +1856,8 @@ HandleRequest::operator()(managarm::posix::GetCwdRequest &&req,
 	        path.data(), std::min(static_cast<size_t>(req.size()), path.size() + 1)
 	    )
 	);
-	HEL_CHECK(send_resp.error());
-	HEL_CHECK(send_path.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	FRG_CO_TRY(checkClientIpc(send_path.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -1885,8 +1885,8 @@ HandleRequest::operator()(managarm::posix::TtyNameRequest &&req,
 	auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
-	HEL_CHECK(send_tail.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	FRG_CO_TRY(checkClientIpc(send_tail.error()));
 	logBragiReply(resp);
 	co_return {};
 }

@@ -206,11 +206,13 @@ async::result<std::shared_ptr<drm_core::Fence>> GfxDevice::_postFenced(
 
 struct GfxDevice::HandleVirtgpuIoctl {
 	template<typename Reply>
-	static async::result<void> sendReply(helix::BorrowedDescriptor conversation, Reply &resp) {
+	static async::result<std::expected<void, DispatchError>>
+	sendReply(helix::BorrowedDescriptor conversation, Reply &resp) {
 		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		co_return {};
 	}
 
 	async::result<std::expected<void, DispatchError>> operator() (
@@ -251,7 +253,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 				break;
 			default:
 				resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
-				co_await sendReply(conversation, resp);
+				FRG_CO_TRY(co_await sendReply(conversation, resp));
 				co_return {};
 		}
 
@@ -260,7 +262,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 		resp.set_value(value);
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -304,8 +306,8 @@ struct GfxDevice::HandleVirtgpuIoctl {
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(data ? data->data() : nullptr, resp.size())
 		);
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendData.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendData.error()));
 		co_return {};
 	}
 
@@ -318,7 +320,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	) {
 		managarm::fs::DrmVirtgpuResourceCreateReply resp;
 		resp.set_error(co_await self->_ioctlResourceCreate(*file, req, resp));
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -340,7 +342,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 			resp.set_error(managarm::fs::Errors::FILE_NOT_FOUND);
 		}
 
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -366,7 +368,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 			resp.set_error(managarm::fs::Errors::NO_MEMORY);
 		}
 
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -378,8 +380,8 @@ struct GfxDevice::HandleVirtgpuIoctl {
 		GfxDevice *self
 	) {
 		managarm::fs::DrmVirtgpuExecbufferReply resp;
-		resp.set_error(co_await self->_ioctlExecbuffer(*file, req, resp, conversation));
-		co_await sendReply(conversation, resp);
+		resp.set_error(FRG_CO_TRY(co_await self->_ioctlExecbuffer(*file, req, resp, conversation)));
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -392,7 +394,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	) {
 		managarm::fs::DrmVirtgpuTransferReply resp;
 		resp.set_error(co_await self->_ioctlTransfer(*file, req));
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -405,7 +407,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	) {
 		managarm::fs::DrmVirtgpuContextInitReply resp;
 		resp.set_error(co_await self->_ioctlContextInit(*file, req, conversation));
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -418,7 +420,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 	) {
 		managarm::fs::DrmVirtgpuResourceCreateBlobReply resp;
 		resp.set_error(co_await self->_ioctlResourceCreateBlob(*file, req, resp, conversation));
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 
@@ -442,7 +444,7 @@ struct GfxDevice::HandleVirtgpuIoctl {
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 		}
 
-		co_await sendReply(conversation, resp);
+		FRG_CO_TRY(co_await sendReply(conversation, resp));
 		co_return {};
 	}
 };
@@ -455,7 +457,7 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) {
 	HandleVirtgpuIoctl visitor;
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::DrmVirtgpuGetParamRequest,
 		managarm::fs::DrmVirtgpuGetCapsRequest,
 		managarm::fs::DrmVirtgpuResourceCreateRequest,
@@ -467,11 +469,6 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		managarm::fs::DrmVirtgpuContextInitRequest,
 		managarm::fs::DrmVirtgpuResourceCreateBlobRequest
 	>(conversation, std::move(msg), visitor, &static_cast<File &>(file), this);
-
-	if(!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
@@ -530,7 +527,7 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,
 	co_return managarm::fs::Errors::SUCCESS;
 }
 
-async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
+async::result<std::expected<managarm::fs::Errors, DispatchError>> GfxDevice::_ioctlExecbuffer(File &file,
 		managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
 		helix::BorrowedDescriptor conversation) {
 	constexpr uint32_t supportedFlags = VIRTGPU_EXECBUF_FENCE_FD_IN | VIRTGPU_EXECBUF_FENCE_FD_OUT
@@ -566,8 +563,8 @@ async::result<managarm::fs::Errors> GfxDevice::_ioctlExecbuffer(File &file,
 		helix_ng::extractCredentials(),
 		helix_ng::extractCredentials()
 	);
-	HEL_CHECK(extractProcess.error());
-	HEL_CHECK(extractInFence.error());
+	FRG_CO_TRY(checkClientIpc(extractProcess.error()));
+	FRG_CO_TRY(checkClientIpc(extractInFence.error()));
 
 	if(!supported) {
 		std::println("\e[31mgfx/virtio: Unsupported EXECBUFFER flags 0x{:x} / syncobjs\e[39m",

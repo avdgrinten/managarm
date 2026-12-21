@@ -72,7 +72,7 @@ private:
 					conversation,
 					helix_ng::extractCredentials()
 				);
-				HEL_CHECK(extractCreds.error());
+				FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 				managarm::fs::GenericIoctlReply resp;
 				resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -80,13 +80,13 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}else if(req.command() == VT_OPENQRY) {
 				auto [extractCreds] = co_await helix_ng::exchangeMsgs(
 					conversation,
 					helix_ng::extractCredentials()
 				);
-				HEL_CHECK(extractCreds.error());
+				FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 				int vt;
 				{
@@ -105,13 +105,13 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}else if(req.command() == VT_GETMODE) {
 				auto [extractCreds] = co_await helix_ng::exchangeMsgs(
 					conversation,
 					helix_ng::extractCredentials()
 				);
-				HEL_CHECK(extractCreds.error());
+				FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 				managarm::fs::VtGetModeResponse resp;
 				resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -124,13 +124,13 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}else if(req.command() == VT_GETSTATE) {
 				auto [extractCreds] = co_await helix_ng::exchangeMsgs(
 					conversation,
 					helix_ng::extractCredentials()
 				);
-				HEL_CHECK(extractCreds.error());
+				FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 				int vt;
 				{
 					std::lock_guard lock{vtMutex};
@@ -153,7 +153,7 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}else if(req.command() == TCGETS) {
 				struct termios attrs;
 
@@ -167,8 +167,8 @@ private:
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 					helix_ng::sendBuffer(&attrs, sizeof(struct termios))
 				);
-				HEL_CHECK(send_resp.error());
-				HEL_CHECK(send_attrs.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
+				FRG_CO_TRY(checkClientIpc(send_attrs.error()));
 			}else if(req.command() == TCSETS) {
 				struct termios attrs;
 
@@ -176,7 +176,7 @@ private:
 					conversation,
 					helix_ng::recvBuffer(&attrs, sizeof(struct termios))
 				);
-				HEL_CHECK(recv_attrs.error());
+				FRG_CO_TRY(checkClientIpc(recv_attrs.error()));
 				ttyCopyTermios(attrs, self->_activeSettings);
 
 				managarm::fs::GenericIoctlReply resp;
@@ -185,7 +185,7 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}else{
 				std::cout << "\e[31m" "posix: Rejecting unknown VT ioctl (commonIoctl) " << req.command()
 						<< "\e[39m" << std::endl;
@@ -200,7 +200,7 @@ private:
 				conversation,
 				helix_ng::extractCredentials()
 			);
-			HEL_CHECK(extractCreds.error());
+			FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 			auto creds = extractCreds.credentials();
 			auto maybeProcess = findProcessWithCredentials(creds);
@@ -211,7 +211,7 @@ private:
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 			self->_controllingProcess = *maybeProcess;
@@ -233,7 +233,7 @@ private:
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -244,7 +244,7 @@ private:
 				conversation,
 				helix_ng::extractCredentials()
 			);
-			HEL_CHECK(extractCreds.error());
+			FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 			bool opened;
 			{
 				std::lock_guard lock{vtMutex};
@@ -273,24 +273,18 @@ private:
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 	};
 
 	async::result<void>
 	ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) override {
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::GenericIoctlRequest,
 			managarm::fs::VtSetModeRequest,
 			managarm::fs::VtActivateRequest
 		>(conversation, std::move(msg), HandleIoctl{}, this);
-
-		if (!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(
-				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 
 	helix::BorrowedDescriptor getPassthroughLane() override {

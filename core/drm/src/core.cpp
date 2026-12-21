@@ -307,7 +307,7 @@ struct drm_core::PrimeFile::HandleIoctl {
 		auto [extractProcess] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractProcess.error());
+		FRG_CO_TRY(checkClientIpc(extractProcess.error()));
 
 		managarm::fs::DmaBufExportSyncFileReply resp;
 
@@ -331,7 +331,7 @@ struct drm_core::PrimeFile::HandleIoctl {
 		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -344,7 +344,7 @@ struct drm_core::PrimeFile::HandleIoctl {
 		auto [extractSyncFile] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractSyncFile.error());
+		FRG_CO_TRY(checkClientIpc(extractSyncFile.error()));
 
 		managarm::fs::DmaBufImportSyncFileReply resp;
 
@@ -364,7 +364,7 @@ struct drm_core::PrimeFile::HandleIoctl {
 		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 };
@@ -374,15 +374,10 @@ async::result<void> drm_core::PrimeFile::ioctl(void *object, uint32_t, helix_ng:
 	auto self = static_cast<drm_core::PrimeFile *>(object);
 	HandleIoctl visitor;
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::DmaBufExportSyncFileRequest,
 		managarm::fs::DmaBufImportSyncFileRequest
 	>(conversation, std::move(msg), visitor, self);
-
-	if(!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 namespace drm_core {

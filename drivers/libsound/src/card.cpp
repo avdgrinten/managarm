@@ -7,6 +7,7 @@
 
 #include <bragi/helpers-all.hpp>
 #include <bragi/helpers-std.hpp>
+#include <core/dispatch.hpp>
 
 #include <linux/types.h>
 #include <sound/asound.h>
@@ -54,7 +55,7 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 		std::println(std::cout, "libsound: unknown control ioctl() message with ID {}", id);
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 		co_return;
 	}
 
@@ -83,8 +84,10 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&info, sizeof(info))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else if (req->command() == SNDRV_CTL_IOCTL_PVERSION) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: query version");
@@ -100,7 +103,8 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm prefer subdevice is ignored");
@@ -115,7 +119,8 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: pcm next device");
@@ -137,7 +142,8 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if (req->command() == SNDRV_CTL_IOCTL_PCM_INFO) {
 		if constexpr (logRequests) {
 			std::println(std::cout, "libsound: query pcm info");
@@ -149,7 +155,8 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			conversation,
 			helix_ng::recvBuffer(&info, sizeof(info))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		// device + stream + subdevice are filled
 		// TODO: get the card index somehow
@@ -177,13 +184,15 @@ async::result<void> CardFile::ioctl(void *object, uint32_t id, helix_ng::RecvInl
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(&info, sizeof(info))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else {
 		std::println(std::cout, "libsound: unknown control ioctl() message with ID {}", req->command());
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 	}
 }
 

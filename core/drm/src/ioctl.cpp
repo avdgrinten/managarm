@@ -112,28 +112,32 @@ struct drm_core::File::HandleIoctl {
 	}
 
 	template <typename Resp>
-	async::result<void> sendError(helix::BorrowedDescriptor conversation, managarm::fs::Errors error) {
+	async::result<std::expected<void, DispatchError>>
+	sendError(helix::BorrowedDescriptor conversation, managarm::fs::Errors error) {
 		Resp resp;
 		resp.set_error(error);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
+		co_return {};
 	}
 
 	template <typename Resp>
-	async::result<void> sendErrorWithTail(helix::BorrowedDescriptor conversation, managarm::fs::Errors error) {
+	async::result<std::expected<void, DispatchError>>
+	sendErrorWithTail(helix::BorrowedDescriptor conversation, managarm::fs::Errors error) {
 		Resp resp;
 		resp.set_error(error);
 
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
+		co_return {};
 	}
 
 	async::result<std::expected<void, DispatchError>> operator() (
@@ -161,8 +165,8 @@ struct drm_core::File::HandleIoctl {
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -223,7 +227,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -286,8 +290,8 @@ struct drm_core::File::HandleIoctl {
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -306,12 +310,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.connector_id());
 		if (!obj) {
-			co_await sendErrorWithTail<managarm::fs::DrmIoctlGetConnectorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendErrorWithTail<managarm::fs::DrmIoctlGetConnectorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto conn = obj->asConnector();
 		if (!conn) {
-			co_await sendErrorWithTail<managarm::fs::DrmIoctlGetConnectorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendErrorWithTail<managarm::fs::DrmIoctlGetConnectorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -370,9 +374,9 @@ struct drm_core::File::HandleIoctl {
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(conn->modeList().data(), std::min(static_cast<size_t>(req.max_modes()), conn->modeList().size()) * sizeof(drm_mode_modeinfo))
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(send_list.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
+		FRG_CO_TRY(checkClientIpc(send_list.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -391,12 +395,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.encoder_id());
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlGetEncoderReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetEncoderReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto enc = obj->asEncoder();
 		if (!enc) {
-			co_await sendError<managarm::fs::DrmIoctlGetEncoderReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetEncoderReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		resp.set_encoder_type(enc->getEncoderType());
@@ -419,7 +423,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -438,12 +442,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.plane_id());
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlGetPlaneReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetPlaneReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto plane = obj->asPlane();
 		if (!plane) {
-			co_await sendError<managarm::fs::DrmIoctlGetPlaneReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetPlaneReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -481,8 +485,8 @@ struct drm_core::File::HandleIoctl {
 			helix_ng::sendBuffer(plane->getFormats().data(),
 				std::min(size_t{req.format_types()}, plane->getFormats().size()) * sizeof(uint32_t))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_formats.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_formats.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -514,7 +518,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -546,7 +550,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -562,7 +566,7 @@ struct drm_core::File::HandleIoctl {
 
 		auto bo = self->resolveHandle(req.handle());
 		if (!bo) {
-			co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto buffer = bo->sharedBufferObject();
@@ -572,7 +576,7 @@ struct drm_core::File::HandleIoctl {
 		bool legacy = !req.fourcc();
 		auto fourcc = legacy ? convertLegacyFormat(req.bpp(), req.depth()) : req.fourcc();
 		if (!fourcc) {
-			co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 		auto modifier = req.flags() & DRM_MODE_FB_MODIFIERS ? req.modifier() : DRM_FORMAT_MOD_LINEAR;
@@ -595,7 +599,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -614,12 +618,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.fb_id());
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlRmFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlRmFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto fb = obj->asFrameBuffer();
 		if (!fb) {
-			co_await sendError<managarm::fs::DrmIoctlRmFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlRmFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		self->detachFrameBuffer(fb);
@@ -628,7 +632,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -647,13 +651,13 @@ struct drm_core::File::HandleIoctl {
 
 		auto bo = self->resolveHandle(req.handle());
 		if (!bo) {
-			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto offset = co_await self->_device->mapBufferObject(bo->sharedBufferObject(),
 				self->_mappingSpace);
 		if (!offset) {
-			co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlMapDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY));
 			co_return {};
 		}
 
@@ -663,7 +667,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -687,13 +691,13 @@ struct drm_core::File::HandleIoctl {
 		memset(&mode_info, 0, sizeof(mode_info));
 
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlGetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
 		auto crtc = obj->asCrtc();
 		if (!crtc) {
-			co_await sendError<managarm::fs::DrmIoctlGetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlGetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -716,8 +720,8 @@ struct drm_core::File::HandleIoctl {
 			helix_ng::sendBuffer(&mode_info, sizeof(drm_mode_modeinfo))
 		);
 
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_mode.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_mode.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -745,12 +749,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.crtc_id());
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto crtc = obj->asCrtc();
 		if (!crtc) {
-			co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -763,7 +767,7 @@ struct drm_core::File::HandleIoctl {
 				// Keep the current framebuffer of the primary plane.
 				auto current = crtc->primaryPlane()->getFrameBuffer();
 				if (!current) {
-					co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 					co_return {};
 				}
 				fb = current->sharedModeObject();
@@ -771,7 +775,7 @@ struct drm_core::File::HandleIoctl {
 				fb = self->_device->findObject(req.fb_id());
 			}
 			if (!fb || fb->type() != ObjectType::frameBuffer) {
-				co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 				co_return {};
 			}
 
@@ -780,7 +784,7 @@ struct drm_core::File::HandleIoctl {
 			auto fbHeight = fb->asFrameBuffer()->getHeight();
 			if (mode->hdisplay > fbWidth || req.x() > fbWidth - mode->hdisplay
 			    || mode->vdisplay > fbHeight || req.y() > fbHeight - mode->vdisplay) {
-				co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::NO_SPACE_LEFT);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::NO_SPACE_LEFT));
 				co_return {};
 			}
 
@@ -799,7 +803,7 @@ struct drm_core::File::HandleIoctl {
 			for(auto connectorId : req.connector_ids()) {
 				auto con = self->_device->findObject(connectorId);
 				if (!con) {
-					co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 					co_return {};
 				}
 
@@ -814,7 +818,7 @@ struct drm_core::File::HandleIoctl {
 		auto state = self->_device->atomicState();
 		auto valid = config->capture(assignments, state);
 		if(!valid) {
-			co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 		config->commit(std::move(state));
@@ -826,7 +830,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -845,12 +849,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.crtc_id());
 		if (!obj) {
-			co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto crtc = obj->asCrtc();
 		if (!crtc) {
-			co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -858,7 +862,7 @@ struct drm_core::File::HandleIoctl {
 
 		auto fb = self->_device->findObject(req.fb_id());
 		if (!fb) {
-			co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		assignments.push_back(Assignment::withModeObj(crtc->primaryPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
@@ -868,7 +872,7 @@ struct drm_core::File::HandleIoctl {
 		auto state = self->_device->atomicState();
 		auto valid = config->capture(assignments, state);
 		if(!valid) {
-			co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPageFlipReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 		config->commit(std::move(state));
@@ -881,7 +885,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -905,13 +909,13 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.fb_id());
 		if(!obj) {
-			co_await sendError<managarm::fs::DrmIoctlDirtyFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlDirtyFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
 		auto fb = obj->asFrameBuffer();
 		if (!fb) {
-			co_await sendError<managarm::fs::DrmIoctlDirtyFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlDirtyFbReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -920,7 +924,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -939,12 +943,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto crtc_obj = self->_device->findObject(req.crtc_id());
 		if (!crtc_obj) {
-			co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto crtc = crtc_obj->asCrtc();
 		if (!crtc) {
-			co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -955,7 +959,7 @@ struct drm_core::File::HandleIoctl {
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -972,7 +976,7 @@ struct drm_core::File::HandleIoctl {
 			if (bo) {
 				auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 				if (!fb) {
-					co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 					co_return {};
 				}
 				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
@@ -995,7 +999,7 @@ struct drm_core::File::HandleIoctl {
 		auto state = self->_device->atomicState();
 		auto valid = config->capture(assignments, state);
 		if(!valid) {
-			co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 		config->commit(std::move(state));
@@ -1005,7 +1009,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1024,12 +1028,12 @@ struct drm_core::File::HandleIoctl {
 
 		auto crtc_obj = self->_device->findObject(req.crtc_id());
 		if (!crtc_obj) {
-			co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto crtc = crtc_obj->asCrtc();
 		if (!crtc) {
-			co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -1041,7 +1045,7 @@ struct drm_core::File::HandleIoctl {
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -1057,7 +1061,7 @@ struct drm_core::File::HandleIoctl {
 		if(bo) {
 			auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 			if (!fb) {
-				co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 				co_return {};
 			}
 			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
@@ -1075,7 +1079,7 @@ struct drm_core::File::HandleIoctl {
 		auto state = self->_device->atomicState();
 		auto valid = config->capture(assignments, state);
 		if(!valid) {
-			co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 		config->commit(std::move(state));
@@ -1085,7 +1089,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1110,7 +1114,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1148,7 +1152,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1164,7 +1168,7 @@ struct drm_core::File::HandleIoctl {
 
 		auto obj = self->_device->findObject(req.obj_id());
 		if (!obj) {
-			co_await sendErrorWithTail<managarm::fs::DrmIoctlObjGetPropertiesReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendErrorWithTail<managarm::fs::DrmIoctlObjGetPropertiesReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -1215,8 +1219,8 @@ struct drm_core::File::HandleIoctl {
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1277,8 +1281,8 @@ struct drm_core::File::HandleIoctl {
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1302,13 +1306,13 @@ struct drm_core::File::HandleIoctl {
 
 		auto mode_obj = self->_device->findObject(req.obj_id());
 		if (!mode_obj) {
-			co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
 		auto prop = self->_device->getProperty(req.property_id());
 		if (!prop) {
-			co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 		auto value = req.property_value();
@@ -1329,7 +1333,7 @@ struct drm_core::File::HandleIoctl {
 
 		auto valid = config->capture(assignments, state);
 		if(!valid) {
-			co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetPropertyReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 
@@ -1341,7 +1345,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1372,8 +1376,8 @@ struct drm_core::File::HandleIoctl {
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send_head.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1407,8 +1411,8 @@ struct drm_core::File::HandleIoctl {
 			helix_ng::sendBuffer(blob ? blob->data() : nullptr,
 				std::min(blob ? blob->size() : 0, size_t{req.blob_size()}))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_data.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1426,7 +1430,7 @@ struct drm_core::File::HandleIoctl {
 		auto [recv_buffer] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::recvBuffer(blob_data.data(), blob_data.size())
 		);
-		HEL_CHECK(recv_buffer.error());
+		FRG_CO_TRY(checkClientIpc(recv_buffer.error()));
 
 		managarm::fs::DrmIoctlCreatePropBlobReply resp;
 
@@ -1445,7 +1449,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1471,7 +1475,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1576,7 +1580,7 @@ struct drm_core::File::HandleIoctl {
 		{
 			auto valid = config->capture(assignments, state);
 			if(!valid) {
-				co_await sendError<managarm::fs::DrmIoctlAtomicReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlAtomicReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 		}
@@ -1599,7 +1603,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1618,11 +1622,11 @@ struct drm_core::File::HandleIoctl {
 
 		// Extract the credentials of the calling thread in order to locate it in POSIX for attaching the file
 		auto [proc_creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
-		HEL_CHECK(proc_creds.error());
+		FRG_CO_TRY(checkClientIpc(proc_creds.error()));
 
 		auto bo = self->resolveHandle(req.prime_handle());
 		if (!bo) {
-			co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -1645,7 +1649,7 @@ struct drm_core::File::HandleIoctl {
 		auto fd = co_await self->_device->serveFd(helix::BorrowedDescriptor(remote_lane),
 				proc_creds.credentials(), req.flags() & DRM_CLOEXEC);
 		if (!fd) {
-			co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, fd.error());
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlPrimeHandleToFdReply>(conversation, fd.error()));
 			co_return {};
 		}
 
@@ -1657,7 +1661,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1676,7 +1680,7 @@ struct drm_core::File::HandleIoctl {
 
 		// extract the credentials of the lane that served the PRIME fd, as this is keying our maps that keep track of it
 		auto [creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
-		HEL_CHECK(creds.error());
+		FRG_CO_TRY(checkClientIpc(creds.error()));
 
 		// 'import' the BufferObject while returning or creating the DRM handle that references it
 		helix_ng::Credentials credentials = creds.credentials();
@@ -1694,7 +1698,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1722,7 +1726,7 @@ struct drm_core::File::HandleIoctl {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 			co_return {};
 	}
@@ -1764,7 +1768,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1790,7 +1794,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1804,23 +1808,23 @@ struct drm_core::File::HandleIoctl {
 		logBragiRequest(req);
 
 		auto [proc_creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
-		HEL_CHECK(proc_creds.error());
+		FRG_CO_TRY(checkClientIpc(proc_creds.error()));
 
 		if (!self->_device->getSyncobjSupport()) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
-					managarm::fs::Errors::NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED));
 			co_return {};
 		}
 		if (req.flags() & ~DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
-					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 
 		auto syncobj = self->resolveSyncobjHandle(req.handle());
 		if (!syncobj) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
-					managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -1828,8 +1832,8 @@ struct drm_core::File::HandleIoctl {
 		if (req.flags() & DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE) {
 			auto fences = syncobj->findFences(0);
 			if (!fences) {
-				co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
-						managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation,
+						managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 			fd = co_await drm_core::createSyncFile(self->_device, std::move(*fences),
@@ -1839,7 +1843,7 @@ struct drm_core::File::HandleIoctl {
 					proc_creds.credentials());
 		}
 		if (!fd) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation, fd.error());
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjHandleToFdReply>(conversation, fd.error()));
 			co_return {};
 		}
 
@@ -1850,7 +1854,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1865,7 +1869,7 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlSyncobjFdToHandleReply resp;
 
 		auto [creds] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::extractCredentials());
-		HEL_CHECK(creds.error());
+		FRG_CO_TRY(checkClientIpc(creds.error()));
 
 		if (!self->_device->getSyncobjSupport()) {
 			resp.set_error(managarm::fs::Errors::NOT_SUPPORTED);
@@ -1898,7 +1902,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1921,21 +1925,21 @@ struct drm_core::File::HandleIoctl {
 		auto &handles = req.handles();
 		auto &points = req.points();
 		if (!self->_device->getSyncobjSupport()) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
-					managarm::fs::Errors::NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED));
 			co_return {};
 		}
 		if ((req.flags() & ~supportedFlags)
 				|| (!points.empty() && points.size() != handles.size())) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
-					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 
 		auto syncobjs = resolveSyncobjHandles(self, handles);
 		if (!syncobjs) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
-					managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -1945,8 +1949,8 @@ struct drm_core::File::HandleIoctl {
 			// Like on Linux, all fences must be submitted unless we are asked to wait for that.
 			if (!(req.flags() & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)
 					&& !(*syncobjs)[i]->findFences(point)) {
-				co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
-						managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjWaitReply>(conversation,
+						managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 			waits.push_back({std::move((*syncobjs)[i]), point});
@@ -1966,7 +1970,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1998,7 +2002,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2037,7 +2041,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2071,8 +2075,8 @@ struct drm_core::File::HandleIoctl {
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(points.data(), points.size() * sizeof(uint64_t))
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_points.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_points.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2086,21 +2090,21 @@ struct drm_core::File::HandleIoctl {
 		logBragiRequest(req);
 
 		if (!self->_device->getSyncobjSupport()) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
-					managarm::fs::Errors::NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::NOT_SUPPORTED));
 			co_return {};
 		}
 		if (req.flags() & ~DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
-					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 
 		auto src = self->resolveSyncobjHandle(req.src_handle());
 		auto dst = self->resolveSyncobjHandle(req.dst_handle());
 		if (!src || !dst) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
-					managarm::fs::Errors::FILE_NOT_FOUND);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::FILE_NOT_FOUND));
 			co_return {};
 		}
 
@@ -2110,8 +2114,8 @@ struct drm_core::File::HandleIoctl {
 			fences = src->findFences(req.src_point());
 		}
 		if (!fences) {
-			co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
-					managarm::fs::Errors::ILLEGAL_ARGUMENT);
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSyncobjTransferReply>(conversation,
+					managarm::fs::Errors::ILLEGAL_ARGUMENT));
 			co_return {};
 		}
 
@@ -2123,7 +2127,7 @@ struct drm_core::File::HandleIoctl {
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2205,11 +2209,5 @@ drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 
 	HandleIoctl visitor{id};
 
-	auto res = co_await CoreIoctlRequests::dispatch(conversation, std::move(msg), visitor, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
+	(void)co_await CoreIoctlRequests::dispatch(conversation, std::move(msg), visitor, self);
 }

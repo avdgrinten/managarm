@@ -36,13 +36,13 @@ private:
 		async::result<std::expected<void, DispatchError>> operator()(
 				managarm::fs::KcovSetSizeRequest &&req, helix::BorrowedDescriptor conversation,
 				bragi::preamble, KcovFile *self) {
-			if(!co_await callerProcess(conversation)) {
-				co_await sendResponse(conversation, badCredentialsError());
+			if(!FRG_CO_TRY(co_await callerProcess(conversation))) {
+				FRG_CO_TRY(co_await sendResponse(conversation, badCredentialsError()));
 				co_return {};
 			}
 
 			if(req.entries() <= 0) {
-				co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 
@@ -50,15 +50,15 @@ private:
 			auto error = helCreateKcovBuffer(
 					(static_cast<size_t>(req.entries()) + 1) * sizeof(uint64_t), &handle);
 			if(error == kHelErrIllegalArgs) {
-				co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 			if(error == kHelErrNoMemory) {
-				co_await sendResponse(conversation, managarm::fs::Errors::NO_MEMORY);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::NO_MEMORY));
 				co_return {};
 			}
 			if(error == kHelErrUnsupportedOperation) {
-				co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED));
 				co_return {};
 			}
 			HEL_CHECK(error);
@@ -74,17 +74,17 @@ private:
 				}
 			}
 
-			co_await sendResponse(conversation, installed
-					? managarm::fs::Errors::SUCCESS : managarm::fs::Errors::BUSY);
+			FRG_CO_TRY(co_await sendResponse(conversation, installed
+					? managarm::fs::Errors::SUCCESS : managarm::fs::Errors::BUSY));
 			co_return {};
 		}
 
 		async::result<std::expected<void, DispatchError>> operator()(
 				managarm::fs::KcovStartRequest &&req, helix::BorrowedDescriptor conversation,
 				bragi::preamble, KcovFile *self) {
-			auto process = co_await callerProcess(conversation);
+			auto process = FRG_CO_TRY(co_await callerProcess(conversation));
 			if(!process) {
-				co_await sendResponse(conversation, badCredentialsError());
+				FRG_CO_TRY(co_await sendResponse(conversation, badCredentialsError()));
 				co_return {};
 			}
 
@@ -100,15 +100,15 @@ private:
 					buffer, req.mode());
 			if(error == kHelErrNoDescriptor || error == kHelErrIllegalArgs
 					|| error == kHelErrThreadTerminated) {
-				co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 			if(error == kHelErrIllegalState) {
-				co_await sendResponse(conversation, managarm::fs::Errors::BUSY);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::BUSY));
 				co_return {};
 			}
 			if(error == kHelErrUnsupportedOperation) {
-				co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED));
 				co_return {};
 			}
 			HEL_CHECK(error);
@@ -116,16 +116,16 @@ private:
 			co_await pcovStartRecording(process.get(), helix::BorrowedDescriptor{buffer},
 					numWords, req.mode());
 
-			co_await sendResponse(conversation, managarm::fs::Errors::SUCCESS);
+			FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::SUCCESS));
 			co_return {};
 		}
 
 		async::result<std::expected<void, DispatchError>> operator()(
 				managarm::fs::KcovStopRequest &&, helix::BorrowedDescriptor conversation,
 				bragi::preamble, KcovFile *) {
-			auto process = co_await callerProcess(conversation);
+			auto process = FRG_CO_TRY(co_await callerProcess(conversation));
 			if(!process) {
-				co_await sendResponse(conversation, badCredentialsError());
+				FRG_CO_TRY(co_await sendResponse(conversation, badCredentialsError()));
 				co_return {};
 			}
 
@@ -133,27 +133,27 @@ private:
 
 			auto error = helDisableCoverage(process->threadDescriptor().getHandle());
 			if(error == kHelErrIllegalState) {
-				co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 			if(error == kHelErrUnsupportedOperation) {
-				co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED);
+				FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::NOT_SUPPORTED));
 				co_return {};
 			}
 			HEL_CHECK(error);
 
-			co_await sendResponse(conversation, managarm::fs::Errors::SUCCESS);
+			FRG_CO_TRY(co_await sendResponse(conversation, managarm::fs::Errors::SUCCESS));
 			co_return {};
 		}
 
 	private:
-		static async::result<std::shared_ptr<Process>> callerProcess(
+		static async::result<std::expected<std::shared_ptr<Process>, DispatchError>> callerProcess(
 				helix::BorrowedDescriptor conversation) {
 			auto [extractCreds] = co_await helix_ng::exchangeMsgs(
 				conversation,
 				helix_ng::extractCredentials()
 			);
-			HEL_CHECK(extractCreds.error());
+			FRG_CO_TRY(checkClientIpc(extractCreds.error()));
 
 			auto maybeProcess = findProcessWithCredentials(extractCreds.credentials());
 			if(!maybeProcess) {
@@ -168,15 +168,16 @@ private:
 					| protocols::fs::toFsProtoError | protocols::fs::toFsError;
 		}
 
-		static async::result<void> sendResponse(helix::BorrowedDescriptor conversation,
-				managarm::fs::Errors error) {
+		static async::result<std::expected<void, DispatchError>> sendResponse(
+				helix::BorrowedDescriptor conversation, managarm::fs::Errors error) {
 			managarm::fs::KcovResponse resp;
 			resp.set_error(error);
 			auto [sendResp] = co_await helix_ng::exchangeMsgs(
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			co_return {};
 		}
 	};
 
@@ -199,16 +200,11 @@ public:
 
 	async::result<void> ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 			helix::UniqueLane conversation) override {
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::KcovSetSizeRequest,
 			managarm::fs::KcovStartRequest,
 			managarm::fs::KcovStopRequest
 		>(conversation, std::move(msg), HandleIoctl{}, this);
-
-		if(!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 };
 
