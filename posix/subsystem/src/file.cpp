@@ -4,6 +4,7 @@
 
 #include <sys/socket.h>
 #include <bragi/helpers-std.hpp>
+#include <core/dispatch.hpp>
 #include <helix/ipc.hpp>
 #include "file.hpp"
 #include "fs.bragi.hpp"
@@ -468,7 +469,7 @@ async::result<void> File::ioctl(Process *, uint32_t id, helix_ng::RecvInlineResu
 
 	auto [dismiss] = co_await helix_ng::exchangeMsgs(
 		conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+	(void)checkClientIpc(dismiss.error());
 	co_return;
 }
 

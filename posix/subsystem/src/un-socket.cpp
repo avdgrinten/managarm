@@ -1244,7 +1244,7 @@ public:
 						conversation,
 						helix_ng::dismiss()
 					);
-					HEL_CHECK(dismissResult.error());
+					FRG_CO_TRY(checkClientIpc(dismissResult.error()));
 					co_return {};
 				}
 			}
@@ -1254,7 +1254,7 @@ public:
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 	};

@@ -211,14 +211,14 @@ public:
 						conversation,
 						helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 					);
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					break;
 				}
 				default: {
 					std::println("timerfd: unexpected ioctl request 0x{:x}", req.command());
 					auto [dismiss] = co_await helix_ng::exchangeMsgs(
 						conversation, helix_ng::dismiss());
-					HEL_CHECK(dismiss.error());
+					FRG_CO_TRY(checkClientIpc(dismiss.error()));
 					break;
 				}
 			}
