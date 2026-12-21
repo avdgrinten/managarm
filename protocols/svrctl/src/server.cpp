@@ -7,6 +7,7 @@
 #include <bragi/helpers-std.hpp>
 #include <core/dispatch.hpp>
 #include <core/logging.hpp>
+#include <frg/expected.hpp>
 #include <helix/ipc.hpp>
 
 #include <protocols/svrctl/server.hpp>
@@ -35,7 +36,7 @@ struct HandleBind {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		co_return {};
 	}
 
@@ -66,6 +67,8 @@ serveControl(const ControlOperations *ops) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "svrctl: dispatch error" << std::endl;
 			continue;
 		}
