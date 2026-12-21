@@ -2,6 +2,7 @@
 
 #include <async/result.hpp>
 #include <arch/dma_pool.hpp>
+#include <core/dispatch.hpp>
 #include <protocols/fs/common.hpp>
 #include <protocols/mbus/client.hpp>
 #include <protocols/ostrace/ostrace.hpp>
@@ -75,7 +76,7 @@ struct BlockDevice {
 
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 	}
 
 	size_t size;

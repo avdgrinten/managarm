@@ -117,7 +117,7 @@ struct OpenFile::HandleIoctl {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		} else {
 			co_await self->rawFs->device->handleIoctl(req, conversation);
 		}
@@ -135,7 +135,7 @@ struct OpenFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBragiHeadOnly(rsp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 
 		co_return {};
 	}
@@ -149,7 +149,7 @@ struct OpenFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBragiHeadOnly(rsp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 
 		co_return {};
 	}
@@ -165,7 +165,7 @@ struct OpenFile::HandleIoctl {
 				conversation,
 				helix_ng::sendBragiHeadOnly(rsp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 
 		co_return {};
 	}
