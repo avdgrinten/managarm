@@ -23,7 +23,7 @@ HandleRequest::operator()(managarm::posix::RebootRequest &&req,
 	logRequest(logRequests, self, "REBOOT", "command={}", req.cmd());
 
 	if(!self->threadGroup()->isRoot()) {
-		co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION));
 		co_return {};
 	}
 
@@ -48,7 +48,7 @@ HandleRequest::operator()(managarm::posix::RebootRequest &&req,
 		auto error = managarm::posix::Errors::INTERNAL_ERROR;
 		if(hwResult.error() == managarm::hw::Errors::ILLEGAL_ARGUMENTS)
 			error = managarm::posix::Errors::ILLEGAL_ARGUMENTS;
-		co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, error);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, error));
 		co_return {};
 	}
 
@@ -59,7 +59,7 @@ HandleRequest::operator()(managarm::posix::RebootRequest &&req,
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -82,34 +82,34 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 			MS_STRICTATIME;
 	constexpr uint64_t acceptedFlags = attrFlags | MS_SILENT | MS_REMOUNT;
 	if(flags & ~acceptedFlags) {
-		co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 	auto resolveResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.target_path(), self.get());
 	if(!resolveResult) {
-		co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 	auto target = resolveResult.value();
 
 	if (flags & MS_REMOUNT) {
 		if (target.second.get() != target.first->getOrigin().get()) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 
 		auto wasReadOnly = target.first->isReadOnly();
 		auto setFlagsResult = target.first->setFlags(flags & attrFlags);
 		if (!setFlagsResult) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, setFlagsResult.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, setFlagsResult.error() | toPosixProtoError));
 			co_return {};
 		}
 
 		if (!wasReadOnly && (flags & MS_RDONLY)) {
 			auto e = co_await target.second->getTarget()->superblock()->synchronize(protocols::fs::SynchronizeFlags::none);
 			if (e != Error::success) {
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, e | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, e | toPosixProtoError));
 				co_return {};
 			}
 		}
@@ -126,7 +126,7 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 		}else if(req.fs_type() == "tmpfs") {
 			auto res = tmp_fs::createRoot(self.get(), req.mount_data());
 			if (!res) {
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, res.error() | toPosixProtoError));
 				co_return {};
 			}
 			mountResult = co_await target.first->mount(target.second, *res, flags);
@@ -137,14 +137,14 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 		}else{
 			if(req.fs_type() != "ext2" && req.fs_type() != "btrfs") {
 				std::cout << "posix: Trying to mount unsupported FS of type: " << req.fs_type() << std::endl;
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE));
 				co_return {};
 			}
 
 			auto sourceResult = co_await resolve(self->fsContext()->getRoot(),
 					self->fsContext()->getWorkingDirectory(), req.path(), self.get());
 			if(!sourceResult) {
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, sourceResult.error() | toPosixError | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, sourceResult.error() | toPosixError | toPosixProtoError));
 				co_return {};
 			}
 			auto source = sourceResult.value();
@@ -152,19 +152,19 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 			assert(source.second->getTarget()->getType() == VfsType::blockDevice);
 			auto device = blockRegistry.get(source.second->getTarget()->readDevice());
 			if(!device) {
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, managarm::posix::Errors::NO_BACKING_DEVICE));
 				co_return {};
 			}
 			auto link = co_await device->mount(req.fs_type());
 			if(!link) {
-				co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError);
+				FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, link.error() | toPosixProtoError));
 				co_return {};
 			}
 			mountResult = co_await target.first->mount(target.second, std::move(link.value()), flags, source);
 		}
 
 		if(!mountResult) {
-			co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, mountResult.error() | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::MountResponse>(conversation, mountResult.error() | toPosixProtoError));
 			co_return {};
 		}
 	}
@@ -179,7 +179,7 @@ HandleRequest::operator()(managarm::posix::MountRequest &&req,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -200,7 +200,7 @@ HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
 
 	constexpr int acceptedFlags = MNT_DETACH | UMOUNT_NOFOLLOW | MNT_FORCE;
 	if(flags & ~acceptedFlags) {
-		co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
 
@@ -213,13 +213,13 @@ HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
 		auto resolveResult = co_await resolve(self->fsContext()->getRoot(),
 				self->fsContext()->getWorkingDirectory(), req.path(), self.get(), resolveFlags);
 		if(!resolveResult) {
-			co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 			co_return {};
 		}
 
 		auto target = std::move(resolveResult.value());
 		if(target.second.get() != target.first->getOrigin().get()) {
-			co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 
@@ -228,7 +228,7 @@ HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
 
 	auto unmountResult = co_await view->unmount(flags);
 	if(!unmountResult) {
-		co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, unmountResult.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::UnmountResponse>(conversation, unmountResult.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -252,7 +252,7 @@ HandleRequest::operator()(managarm::posix::UnmountRequest &&req,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -272,14 +272,14 @@ HandleRequest::operator()(managarm::posix::SwaponRequest &&req,
 	logRequest(logRequests, self, "SWAPON", "path={} flags={:#x}", req.path(), req.flags());
 
 	if(!self->threadGroup()->isRoot()) {
-		co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION));
 		co_return {};
 	}
 
 	auto pathResult = co_await resolve(self->fsContext()->getRoot(),
 			self->fsContext()->getWorkingDirectory(), req.path(), self.get());
 	if(!pathResult) {
-		co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, pathResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
 	}
 	auto node = pathResult.value().second->getTarget();
@@ -298,7 +298,7 @@ HandleRequest::operator()(managarm::posix::SwaponRequest &&req,
 		result = std::unexpected{Error::illegalArguments};
 	}
 	if(!result) {
-		co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, result.error() | toPosixProtoError);
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SwaponResponse>(conversation, result.error() | toPosixProtoError));
 		co_return {};
 	}
 
@@ -312,7 +312,7 @@ HandleRequest::operator()(managarm::posix::SwaponRequest &&req,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -356,7 +356,7 @@ HandleRequest::operator()(managarm::posix::SysconfRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -394,7 +394,7 @@ HandleRequest::operator()(managarm::posix::GetMemoryInformationRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -432,8 +432,8 @@ HandleRequest::operator()(managarm::posix::UnameRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
-	HEL_CHECK(sendTail.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
+	FRG_CO_TRY(checkClientIpc(sendTail.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -470,7 +470,7 @@ HandleRequest::operator()(managarm::posix::SetHostnameRequest &&req,
 
 	auto name = checkUtsName(self, std::move(req.name()));
 	if(!name) {
-		co_await sendErrorResponse<managarm::posix::SetHostnameResponse>(conversation, name.error());
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetHostnameResponse>(conversation, name.error()));
 		co_return {};
 	}
 
@@ -483,7 +483,7 @@ HandleRequest::operator()(managarm::posix::SetHostnameRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -503,7 +503,7 @@ HandleRequest::operator()(managarm::posix::SetDomainnameRequest &&req,
 
 	auto name = checkUtsName(self, std::move(req.name()));
 	if(!name) {
-		co_await sendErrorResponse<managarm::posix::SetDomainnameResponse>(conversation, name.error());
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetDomainnameResponse>(conversation, name.error()));
 		co_return {};
 	}
 
@@ -516,7 +516,7 @@ HandleRequest::operator()(managarm::posix::SetDomainnameRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

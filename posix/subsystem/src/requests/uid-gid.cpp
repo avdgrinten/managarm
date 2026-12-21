@@ -20,7 +20,7 @@ HandleRequest::operator()(managarm::posix::GetPidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -46,7 +46,7 @@ HandleRequest::operator()(managarm::posix::GetPpidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -68,7 +68,7 @@ HandleRequest::operator()(managarm::posix::GetUidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -95,7 +95,7 @@ HandleRequest::operator()(managarm::posix::GetResuidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -122,7 +122,7 @@ HandleRequest::operator()(managarm::posix::GetResgidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -137,7 +137,7 @@ HandleRequest::operator()(managarm::posix::SetUidRequest &&req,
 	logRequest(logRequests, self, "SET_UID", "uid={}", req.uid());
 
 	Error err = self->threadGroup()->setUid(req.uid());
-	co_await sendErrorResponse<managarm::posix::SetUidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetUidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -152,7 +152,7 @@ HandleRequest::operator()(managarm::posix::SetResuidRequest &&req,
 			req.ruid(), req.euid(), req.suid());
 
 	Error err = self->threadGroup()->setResuid(req.ruid(), req.euid(), req.suid());
-	co_await sendErrorResponse<managarm::posix::SetResuidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetResuidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -167,7 +167,7 @@ HandleRequest::operator()(managarm::posix::SetResgidRequest &&req,
 			req.rgid(), req.egid(), req.sgid());
 
 	Error err = self->threadGroup()->setResgid(req.rgid(), req.egid(), req.sgid());
-	co_await sendErrorResponse<managarm::posix::SetResgidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetResgidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -181,7 +181,7 @@ HandleRequest::operator()(managarm::posix::SetReuidRequest &&req,
 	logRequest(logRequests, self, "SET_REUID", "ruid={} euid={}", req.ruid(), req.euid());
 
 	Error err = self->threadGroup()->setReuid(req.ruid(), req.euid());
-	co_await sendErrorResponse<managarm::posix::SetReuidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetReuidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -195,7 +195,7 @@ HandleRequest::operator()(managarm::posix::SetRegidRequest &&req,
 	logRequest(logRequests, self, "SET_REGID", "rgid={} egid={}", req.rgid(), req.egid());
 
 	Error err = self->threadGroup()->setRegid(req.rgid(), req.egid());
-	co_await sendErrorResponse<managarm::posix::SetRegidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetRegidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -209,7 +209,7 @@ HandleRequest::operator()(managarm::posix::SetSuidRequest &&req,
 	logRequest(logRequests, self, "SET_SUID", "suid={}", req.suid());
 
 	Error err = self->threadGroup()->setSuid(req.suid());
-	co_await sendErrorResponse<managarm::posix::SetSuidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetSuidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -230,7 +230,7 @@ HandleRequest::operator()(managarm::posix::GetEuidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -245,7 +245,7 @@ HandleRequest::operator()(managarm::posix::SetEuidRequest &&req,
 	logRequest(logRequests, self, "SET_EUID", "euid={}", req.uid());
 
 	Error err = self->threadGroup()->setEuid(req.uid());
-	co_await sendErrorResponse<managarm::posix::SetEuidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetEuidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -266,7 +266,7 @@ HandleRequest::operator()(managarm::posix::GetGidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -288,7 +288,7 @@ HandleRequest::operator()(managarm::posix::GetEgidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -303,7 +303,7 @@ HandleRequest::operator()(managarm::posix::SetGidRequest &&req,
 	logRequest(logRequests, self, "SET_GID");
 
 	Error err = self->threadGroup()->setGid(req.uid());
-	co_await sendErrorResponse<managarm::posix::SetGidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetGidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -317,7 +317,7 @@ HandleRequest::operator()(managarm::posix::SetEgidRequest &&req,
 	logRequest(logRequests, self, "SET_EGID");
 
 	Error err = self->threadGroup()->setEgid(req.uid());
-	co_await sendErrorResponse<managarm::posix::SetEgidResponse>(conversation, err | toPosixProtoError);
+	FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SetEgidResponse>(conversation, err | toPosixProtoError));
 	co_return {};
 }
 
@@ -338,8 +338,8 @@ HandleRequest::operator()(managarm::posix::GetGroupsRequest &&req,
 
 	if (req.size()) {
 		if (groups.size() > req.size()) {
-			co_await sendErrorResponse<managarm::posix::GetGroupsResponse>(conversation,
-					managarm::posix::Errors::ILLEGAL_ARGUMENTS);
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::GetGroupsResponse>(conversation,
+					managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
 
@@ -354,8 +354,8 @@ HandleRequest::operator()(managarm::posix::GetGroupsRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 		helix_ng::sendBuffer(groups.data(), sizeof(gid_t) * sendEntries)
 	);
-	HEL_CHECK(send_resp.error());
-	HEL_CHECK(send_list.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	FRG_CO_TRY(checkClientIpc(send_list.error()));
 
 	logBragiReply(resp);
 	co_return {};
@@ -373,7 +373,7 @@ HandleRequest::operator()(managarm::posix::SetGroupsRequest &&req,
 	constexpr uint64_t maxGroups = 65536; // Same limit as on Linux.
 	if(req.entries() > maxGroups) {
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		FRG_CO_TRY(checkIpc(dismiss.error()));
+		FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		co_return {};
 	}
 
@@ -384,7 +384,7 @@ HandleRequest::operator()(managarm::posix::SetGroupsRequest &&req,
 			conversation,
 			helix_ng::recvBuffer(list.data(), req.entries() * sizeof(gid_t))
 		);
-	HEL_CHECK(recv_list.error());
+	FRG_CO_TRY(checkClientIpc(recv_list.error()));
 
 	auto err = self->threadGroup()->setSupplementaryGroups(std::move(list));
 
@@ -396,7 +396,7 @@ HandleRequest::operator()(managarm::posix::SetGroupsRequest &&req,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -418,7 +418,7 @@ HandleRequest::operator()(managarm::posix::GetSuidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }
@@ -440,7 +440,7 @@ HandleRequest::operator()(managarm::posix::GetSgidRequest &&req,
 		conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
-	HEL_CHECK(send_resp.error());
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiReply(resp);
 	co_return {};
 }

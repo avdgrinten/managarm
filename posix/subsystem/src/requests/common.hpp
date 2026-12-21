@@ -38,13 +38,6 @@ inline void logRequest(bool cond, const std::shared_ptr<Process>& self, std::str
 	}
 }
 
-// Checks the error of an IPC operation; a requester that terminated in the meantime is no error.
-inline std::expected<void, DispatchError> checkIpc(HelError error) {
-	if(error == kHelErrNone || error == kHelErrEndOfLane || error == kHelErrLaneShutdown)
-		return {};
-	return std::unexpected{DispatchError::ipcError};
-}
-
 struct HandleRequest {
 	std::uint64_t id = 0;
 	timespec requestTimestamp = {};
@@ -115,8 +108,8 @@ struct HandleRequest {
 	}
 
 	template <typename Response>
-	async::result<void> sendErrorResponse(helix::BorrowedDescriptor conversation,
-			managarm::posix::Errors err) {
+	async::result<std::expected<void, DispatchError>>
+	sendErrorResponse(helix::BorrowedDescriptor conversation, managarm::posix::Errors err) {
 		Response resp;
 		resp.set_error(err);
 
@@ -126,20 +119,18 @@ struct HandleRequest {
 				helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 			);
 
-			if(!checkIpc(send_resp.error()))
-				HEL_CHECK(send_resp.error());
-			if(!checkIpc(send_tail.error()))
-				HEL_CHECK(send_tail.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		} else {
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
 
-			if(!checkIpc(send_resp.error()))
-				HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}
 		logBragiReply(resp);
+		co_return {};
 	}
 
 	// From fd.cpp
