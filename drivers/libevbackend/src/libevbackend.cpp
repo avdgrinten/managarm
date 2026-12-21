@@ -362,18 +362,12 @@ File::ioctl(void *object, uint32_t, helix_ng::RecvInlineResult msg,
 	auto self = static_cast<File *>(object);
 
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest,
 		managarm::fs::EvioGetNameRequest,
 		managarm::fs::EvioGetIdRequest,
 		managarm::fs::EvioGetMultitouchSlotsRequest
 	>(conversation, std::move(msg), HandleIoctl{}, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<int> File::getFileFlags(void *object) {

@@ -455,7 +455,7 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) {
 	HandleVirtgpuIoctl visitor;
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::DrmVirtgpuGetParamRequest,
 		managarm::fs::DrmVirtgpuGetCapsRequest,
 		managarm::fs::DrmVirtgpuResourceCreateRequest,
@@ -467,11 +467,6 @@ async::result<void> GfxDevice::driverIoctl(drm_core::File &file, uint32_t,
 		managarm::fs::DrmVirtgpuContextInitRequest,
 		managarm::fs::DrmVirtgpuResourceCreateBlobRequest
 	>(conversation, std::move(msg), visitor, &static_cast<File &>(file), this);
-
-	if(!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<managarm::fs::Errors> GfxDevice::_ioctlResourceCreate(File &file,

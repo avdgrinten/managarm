@@ -365,15 +365,9 @@ struct Tcp4Socket {
 	static async::result<void> ioctl(void *object, uint32_t, helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) {
 		auto self = static_cast<Tcp4Socket *>(object);
 
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::GenericIoctlRequest
 		>(conversation, std::move(msg), HandleIoctl{}, self);
-
-		if (!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(
-				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 
 	static async::result<protocols::fs::Error> connect(void *object,

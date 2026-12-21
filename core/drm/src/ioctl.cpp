@@ -2205,11 +2205,5 @@ drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 
 	HandleIoctl visitor{id};
 
-	auto res = co_await CoreIoctlRequests::dispatch(conversation, std::move(msg), visitor, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
+	(void)co_await CoreIoctlRequests::dispatch(conversation, std::move(msg), visitor, self);
 }

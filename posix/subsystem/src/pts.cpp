@@ -1171,15 +1171,9 @@ struct MasterFile::HandleIoctl {
 
 async::result<void> MasterFile::ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 		helix::UniqueLane conversation) {
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), HandleIoctl{}, this);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 void MasterFile::handleClose() {
@@ -1574,15 +1568,9 @@ struct SlaveFile::HandleIoctl {
 
 async::result<void> SlaveFile::ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 		helix::UniqueLane conversation) {
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest
 	>(conversation, std::move(msg), HandleIoctl{}, this);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<frg::expected<Error, std::string>>

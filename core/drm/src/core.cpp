@@ -374,15 +374,10 @@ async::result<void> drm_core::PrimeFile::ioctl(void *object, uint32_t, helix_ng:
 	auto self = static_cast<drm_core::PrimeFile *>(object);
 	HandleIoctl visitor;
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::DmaBufExportSyncFileRequest,
 		managarm::fs::DmaBufImportSyncFileRequest
 	>(conversation, std::move(msg), visitor, self);
-
-	if(!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 namespace drm_core {

@@ -199,16 +199,11 @@ public:
 
 	async::result<void> ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg,
 			helix::UniqueLane conversation) override {
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::KcovSetSizeRequest,
 			managarm::fs::KcovStartRequest,
 			managarm::fs::KcovStopRequest
 		>(conversation, std::move(msg), HandleIoctl{}, this);
-
-		if(!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 };
 

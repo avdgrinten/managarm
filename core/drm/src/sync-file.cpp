@@ -155,16 +155,11 @@ async::result<void> drm_core::SyncFile::ioctl(void *object, uint32_t, helix_ng::
 	auto self = static_cast<SyncFile *>(object);
 	HandleIoctl visitor;
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::SyncFileMergeRequest,
 		managarm::fs::SyncFileInfoRequest,
 		managarm::fs::SyncFileSetDeadlineRequest
 	>(conversation, std::move(msg), visitor, self);
-
-	if(!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<frg::expected<protocols::fs::Error, protocols::fs::PollStatusResult>>

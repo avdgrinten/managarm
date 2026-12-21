@@ -280,17 +280,11 @@ private:
 
 	async::result<void>
 	ioctl(Process *, uint32_t, helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) override {
-		auto res = co_await dispatchRequest<
+		(void)co_await dispatchRequest<
 			managarm::fs::GenericIoctlRequest,
 			managarm::fs::VtSetModeRequest,
 			managarm::fs::VtActivateRequest
 		>(conversation, std::move(msg), HandleIoctl{}, this);
-
-		if (!res) {
-			auto [dismiss] = co_await helix_ng::exchangeMsgs(
-				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
-		}
 	}
 
 	helix::BorrowedDescriptor getPassthroughLane() override {

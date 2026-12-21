@@ -235,13 +235,15 @@ dispatchRequest(helix::BorrowedLane lane, DetachHandlers, Visitor visitor, Args 
 }
 
 //! dispatchRequest() overload that takes an already received RecvInlineResult.
+//!
+//! Unknown and malformed requests are dismissed, such that the client can detect them.
 template <typename ...Messages, typename Visitor, typename ...Args>
 async::result<std::expected<void, DispatchError>>
 dispatchRequest(helix::BorrowedLane conversation, helix_ng::RecvInlineResult recvHead, Visitor &&visitor, Args &&...args) {
 	auto preamble = bragi::read_preamble(recvHead);
 
 	if (preamble.error())
-		co_return std::unexpected(DispatchError::malformedMessage);
+		co_return std::unexpected(co_await dismissUnknownRequest(conversation));
 
 	DispatchError err = DispatchError::none;
 
@@ -253,8 +255,8 @@ dispatchRequest(helix::BorrowedLane conversation, helix_ng::RecvInlineResult rec
 			: false
 		) || ...
 	);
-	if (!found)
-		co_return std::unexpected(DispatchError::malformedMessage);
+	if (!found || err == DispatchError::malformedMessage)
+		co_return std::unexpected(co_await dismissUnknownRequest(conversation));
 	if (err != DispatchError::none)
 		co_return std::unexpected(err);
 	co_return {};

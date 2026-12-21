@@ -348,18 +348,12 @@ async::result<void> rawIoctl(void *object, uint32_t, helix_ng::RecvInlineResult 
 		helix::UniqueLane conversation) {
 	auto self = static_cast<raw::OpenFile *>(object);
 
-	auto res = co_await dispatchRequest<
+	(void)co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest,
 		managarm::fs::BlkGetSectorSizeRequest,
 		managarm::fs::BlkGetSizeRequest,
 		managarm::fs::BlkRereadPartitionsRequest
 	>(conversation, std::move(msg), OpenFile::HandleIoctl{}, self);
-
-	if (!res) {
-		auto [dismiss] = co_await helix_ng::exchangeMsgs(
-			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
-	}
 }
 
 async::result<int> rawGetFileFlags(void *object) {
