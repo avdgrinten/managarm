@@ -15,14 +15,6 @@ namespace {
 // A File can be used from several threads, but a std::atomic member would make it immovable.
 std::atomic<uint64_t> nextCancellationId{1};
 
-// The server may close the lane (exit, or close() racing a request); any other IPC error is a bug.
-std::expected<void, Error> checkServerIpc(HelError error) {
-	if(error == kHelErrEndOfLane)
-		return std::unexpected{Error::ioError};
-	HEL_CHECK(error);
-	return {};
-}
-
 // Like helix_ng::exchangeMsgs(), but sends a CancelOperation for cancelId on the same lane
 // if ct is cancelled while the request is in flight.
 template <typename... Args>
@@ -57,8 +49,7 @@ auto exchangeMsgsCancelViaLane(helix::BorrowedDescriptor lane, helix::BorrowedDe
 			);
 
 			// A server that closed the lane has no operation left to cancel.
-			if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error()))
-				co_return;
+			(void)checkServerIpc({offer.error(), send_req.error(), imbue_creds.error()});
 		})
 	);
 
@@ -81,16 +72,10 @@ async::result<Error> synchronize(helix::BorrowedDescriptor lane, SynchronizeFlag
 			helix_ng::recvInline()
 		)
 	);
-	// A server that exited may have lost data, unlike one that dismisses the request.
-	if(auto e = checkServerIpc(offer.error()); !e)
-		co_return e.error();
-	if(auto e = checkServerIpc(sendReq.error()); !e)
-		co_return e.error();
-	// Servers that do not implement synchronization dismiss the request.
-	if(recvResp.error() == kHelErrDismissed)
-		co_return Error::notSupported;
-	if(auto e = checkServerIpc(recvResp.error()); !e)
-		co_return e.error();
+	// Servers that do not implement synchronization dismiss the request, which yields notSupported.
+	// In contrast, a server that exited may have lost data.
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	auto resp = *bragi::parse_head_only<managarm::fs::SynchronizeResponse>(recvResp);
 	co_return resp.error() | toFsProtoError;
@@ -204,10 +189,9 @@ File::readSome(void *data, size_t max_length, async::cancellation_token ct) {
 		);
 
 	// Fails if the server closed the lane (e.g., because the file was closed meanwhile).
-	if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
-			|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error())
-			|| !checkServerIpc(recv_data.error()))
-		co_return std::unexpected{Error::ioError};
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), imbue_creds.error(),
+			recv_resp.error(), recv_data.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
 	managarm::fs::SvrResponse resp;
 	resp.ParseFromArray(buffer, recv_resp.actualLength());
@@ -272,9 +256,9 @@ async::result<frg::expected<Error, PollWaitResult>> File::pollWait(uint64_t sequ
 	);
 
 	// Fails if the server closed the lane (e.g., because the file was closed meanwhile).
-	if(!checkServerIpc(offer.error()) || !checkServerIpc(send_req.error())
-			|| !checkServerIpc(imbue_creds.error()) || !checkServerIpc(recv_resp.error()))
-		co_return Error::ioError;
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), imbue_creds.error(),
+			recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::FilePollResponse resp;
 	resp.ParseFromArray(recv_resp.data(), recv_resp.size());
