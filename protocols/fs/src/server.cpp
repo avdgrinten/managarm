@@ -1133,7 +1133,7 @@ struct HandleFileRequest {
 			bragi::preamble, smarter::shared_ptr<void> file,
 			const FileOperations *file_ops) {
 		if(!file_ops->pollWait) {
-			managarm::fs::SvrResponse resp;
+			managarm::fs::FilePollResponse resp;
 			resp.set_error(managarm::fs::Errors::ILLEGAL_OPERATION_TARGET);
 
 			auto ser = resp.SerializeAsString();
@@ -1150,7 +1150,7 @@ struct HandleFileRequest {
 			req.sequence(), req.event_mask(), cancelEvent);
 
 		if(!resultOrError) {
-			managarm::fs::SvrResponse resp;
+			managarm::fs::FilePollResponse resp;
 			resp.set_error(resultOrError.error() | toFsError);
 
 			auto ser = resp.SerializeAsString();
