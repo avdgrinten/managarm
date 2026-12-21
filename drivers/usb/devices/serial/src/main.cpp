@@ -49,6 +49,8 @@ arch::dma_realm dmaRealm;
 arch::contiguous_pool pool{&dmaRealm, {.addressBits = 64}};
 
 WriteQueue sendRequests;
+// Whether a flushSends() is draining sendRequests; it also picks up requests that are added meanwhile.
+bool flushingSends = false;
 
 helix::UniqueDescriptor kerncfgLane = {};
 
@@ -221,6 +223,10 @@ Controller::Controller(protocols::usb::Device hw)
 async::detached Controller::flushSends() {
 	assert(!sendRequests.empty());
 
+	if(flushingSends)
+		co_return;
+	flushingSends = true;
+
 	WriteQueue pending;
 
 	while(!sendRequests.empty()) {
@@ -245,6 +251,7 @@ async::detached Controller::flushSends() {
 			pending.push_back(req);
 		}
 	}
+	flushingSends = false;
 
 	while(!pending.empty()) {
 		auto req = pending.front();
