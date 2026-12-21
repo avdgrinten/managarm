@@ -37,6 +37,8 @@ checkClientIpc(HelError error, std::source_location loc = std::source_location::
 	case kHelErrDismissed:
 	case kHelErrBufferTooSmall:
 	case kHelErrRemoteFault:
+	// The peer pushed a descriptor with fewer rights than we pull.
+	case kHelErrBadRights:
 		std::println("{}:{}: IPC error from client: {}",
 				loc.file_name(), loc.line(), _helErrorString(error));
 		return std::unexpected{DispatchError::ipcError};
