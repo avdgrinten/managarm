@@ -323,8 +323,10 @@ async::detached doEnumerate(helix::UniqueLane conversation, uint64_t inSeq, AnyF
 			conversation,
 			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 		);
-	HEL_CHECK(sendResp.error());
-	HEL_CHECK(sendTail.error());
+	if(!checkClientIpc(sendResp.error()))
+		co_return;
+	if(!checkClientIpc(sendTail.error()))
+		co_return;
 }
 
 async::detached doGetRemoteLane(helix::UniqueLane conversation, std::shared_ptr<Entity> entity) {
@@ -339,8 +341,10 @@ async::detached doGetRemoteLane(helix::UniqueLane conversation, std::shared_ptr<
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::pushDescriptor(remoteLane, kHelRightInvoke | kHelRightManage)
 		);
-	HEL_CHECK(sendResp.error());
-	HEL_CHECK(pushLane.error());
+	if(!checkClientIpc(sendResp.error()))
+		co_return;
+	if(!checkClientIpc(pushLane.error()))
+		co_return;
 }
 
 struct HandleMgmtRequest {
@@ -350,7 +354,7 @@ struct HandleMgmtRequest {
 				conversation,
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			);
-		HEL_CHECK(pullLane.error());
+		FRG_CO_TRY(checkClientIpc(pullLane.error()));
 
 		co_await entity->submitRemoteLane(pullLane.descriptor());
 
@@ -362,7 +366,7 @@ struct HandleMgmtRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -389,7 +393,7 @@ struct HandleMgmtRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 };
@@ -401,8 +405,13 @@ async::detached serveMgmtLane(helix::UniqueLane lane, std::shared_ptr<Entity> en
 			managarm::mbus::ServeRemoteLaneRequest,
 			managarm::mbus::UpdatePropertiesRequest
 		>(lane, HandleMgmtRequest{}, entity);
-		if(!res)
-			throw std::runtime_error("Unexpected request type");
+		if(!res) {
+			if(res.error() == DispatchError::shutdown)
+				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
+			std::cout << "mbus: dispatch error on management lane" << std::endl;
+		}
 	}
 }
 
@@ -428,8 +437,8 @@ struct HandleRequest {
 				conversation,
 				helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 			);
-		HEL_CHECK(sendHead.error());
-		HEL_CHECK(sendTail.error());
+		FRG_CO_TRY(checkClientIpc(sendHead.error()));
+		FRG_CO_TRY(checkClientIpc(sendTail.error()));
 		co_return {};
 	}
 
@@ -444,7 +453,7 @@ struct HandleRequest {
 					conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
 			co_return {};
 		}
 
@@ -500,8 +509,8 @@ struct HandleRequest {
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 				helix_ng::pushDescriptor(remoteLane, kHelRightInvoke | kHelRightManage)
 			);
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(pushLane.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(pushLane.error()));
 		co_return {};
 	}
 };
@@ -514,8 +523,13 @@ async::detached serve(helix::UniqueLane lane) {
 			managarm::mbus::EnumerateRequest,
 			managarm::mbus::CreateObjectRequest
 		>(lane, HandleRequest{});
-		if(!res)
-			throw std::runtime_error("Unexpected request type");
+		if(!res) {
+			if(res.error() == DispatchError::shutdown)
+				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
+			std::cout << "mbus: dispatch error" << std::endl;
+		}
 	}
 }
 

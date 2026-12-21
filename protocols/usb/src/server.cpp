@@ -17,7 +17,8 @@ async::detached serveConfiguration(Device device, Configuration configuration, h
 
 namespace {
 
-async::result<void> respondWithError(helix::BorrowedDescriptor conversation, UsbError error) {
+async::result<std::expected<void, DispatchError>>
+respondWithError(helix::BorrowedDescriptor conversation, UsbError error) {
 	managarm::usb::Errors protoErr = managarm::usb::Errors::OTHER;
 
 	switch (error) {
@@ -40,7 +41,8 @@ async::result<void> respondWithError(helix::BorrowedDescriptor conversation, Usb
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 	);
 
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
+	co_return {};
 }
 
 template <typename XferType>
@@ -70,7 +72,7 @@ struct HandleTransfer {
 				helix_ng::recvBuffer(buffer.data(), buffer.size())
 			);
 
-			HEL_CHECK(recvBuffer.error());
+			FRG_CO_TRY(checkClientIpc(recvBuffer.error()));
 		}
 
 		frg::expected<UsbError, uint64_t> outcome;
@@ -93,7 +95,7 @@ struct HandleTransfer {
 		}
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -110,8 +112,8 @@ struct HandleTransfer {
 					helix_ng::sendBuffer(buffer.data(), length)
 				);
 
-			HEL_CHECK(sendResp.error());
-			HEL_CHECK(sendData.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			FRG_CO_TRY(checkClientIpc(sendData.error()));
 		} else {
 			auto [sendResp] =
 				co_await helix_ng::exchangeMsgs(
@@ -119,7 +121,7 @@ struct HandleTransfer {
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
 
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		}
 		co_return {};
 	}
@@ -136,7 +138,7 @@ struct HandleGetEndpoint {
 				req.number());
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -156,8 +158,8 @@ struct HandleGetEndpoint {
 			helix_ng::pushDescriptor(remoteLane, kHelRightInvoke | kHelRightManage)
 		);
 
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendLane.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendLane.error()));
 		co_return {};
 	}
 
@@ -173,7 +175,7 @@ struct HandleUseInterface {
 				req.alternative());
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -192,8 +194,8 @@ struct HandleUseInterface {
 			helix_ng::pushDescriptor(remoteLane, kHelRightInvoke | kHelRightManage)
 		);
 
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendLane.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendLane.error()));
 		co_return {};
 	}
 
@@ -208,7 +210,7 @@ struct HandleServe {
 		auto outcome = co_await device.configurationDescriptor(req.configuration());
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -224,8 +226,8 @@ struct HandleServe {
 			helix_ng::sendBuffer(data.data(), data.size())
 		);
 
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendData.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendData.error()));
 		co_return {};
 	}
 
@@ -235,7 +237,7 @@ struct HandleServe {
 		auto outcome = co_await device.deviceDescriptor();
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -250,8 +252,8 @@ struct HandleServe {
 			helix_ng::sendBuffer(data.data(), data.size())
 		);
 
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendData.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendData.error()));
 		co_return {};
 	}
 
@@ -259,7 +261,7 @@ struct HandleServe {
 	operator()(managarm::usb::TransferRequest &&req,
 	           helix::BorrowedDescriptor conversation, bragi::preamble) {
 		if (req.type() != managarm::usb::XferType::CONTROL) {
-			co_await respondWithError(conversation, UsbError::unsupported);
+			FRG_CO_TRY(co_await respondWithError(conversation, UsbError::unsupported));
 			co_return {};
 		}
 
@@ -270,7 +272,7 @@ struct HandleServe {
 			helix_ng::recvBuffer(setup.data(), sizeof(SetupPacket))
 		);
 
-		HEL_CHECK(recvBuffer.error());
+		FRG_CO_TRY(checkClientIpc(recvBuffer.error()));
 
 		arch::dma_buffer buffer{device.bufferPool(), static_cast<size_t>(req.length())};
 
@@ -280,7 +282,7 @@ struct HandleServe {
 				helix_ng::recvBuffer(buffer.data(), buffer.size())
 			);
 
-			HEL_CHECK(recvData.error());
+			FRG_CO_TRY(checkClientIpc(recvData.error()));
 		}
 
 		ControlTransfer xfer{
@@ -293,7 +295,7 @@ struct HandleServe {
 		auto outcome = co_await device.transfer(xfer);
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -310,8 +312,8 @@ struct HandleServe {
 					helix_ng::sendBuffer(buffer.data(), buffer.size())
 				);
 
-			HEL_CHECK(sendResp.error());
-			HEL_CHECK(sendData.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			FRG_CO_TRY(checkClientIpc(sendData.error()));
 		} else {
 			auto [sendResp] =
 				co_await helix_ng::exchangeMsgs(
@@ -319,7 +321,7 @@ struct HandleServe {
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
 
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		}
 		co_return {};
 	}
@@ -330,7 +332,7 @@ struct HandleServe {
 		auto outcome = co_await device.useConfiguration(req.index(), req.value());
 
 		if (!outcome) {
-			co_await respondWithError(conversation, outcome.error());
+			FRG_CO_TRY(co_await respondWithError(conversation, outcome.error()));
 			co_return {};
 		}
 
@@ -349,8 +351,8 @@ struct HandleServe {
 			helix_ng::pushDescriptor(remoteLane, kHelRightInvoke | kHelRightManage)
 		);
 
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendLane.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendLane.error()));
 		co_return {};
 	}
 
@@ -367,6 +369,8 @@ async::detached serveEndpoint(Device device, Endpoint endpoint, helix::UniqueLan
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "usb: dispatch error on endpoint lane" << std::endl;
 			continue;
 		}
@@ -381,6 +385,8 @@ async::detached serveInterface(Device device, Interface interface, helix::Unique
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "usb: dispatch error on interface lane" << std::endl;
 			continue;
 		}
@@ -395,6 +401,8 @@ async::detached serveConfiguration(Device device, Configuration configuration, h
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "usb: dispatch error on configuration lane" << std::endl;
 			continue;
 		}
@@ -412,6 +420,8 @@ async::detached serve(Device device, helix::UniqueLane lane) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "usb: dispatch error on device lane" << std::endl;
 			continue;
 		}

@@ -442,9 +442,9 @@ struct HandleDevice {
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage),
 				helix_ng::pushDescriptor(file->_statusPage.getMemory(), kHelRightRead | kHelRightAssign)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_pt.error());
-			HEL_CHECK(push_page.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_pt.error()));
+			FRG_CO_TRY(checkClientIpc(push_page.error()));
 		}else{
 			throw std::runtime_error("Invalid serveDevice request!");
 		}
@@ -461,6 +461,8 @@ async::detached serveDevice(std::shared_ptr<EventDevice> device,
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "libevbackend: dispatch error" << std::endl;
 			continue;
 		}

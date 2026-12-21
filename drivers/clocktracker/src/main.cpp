@@ -79,8 +79,8 @@ struct HandleRequest {
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::pushDescriptor(trackerPageMemory, kHelRightRead | kHelRightAssign)
 		);
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(sendMemory.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(sendMemory.error()));
 		co_return {};
 	}
 };
@@ -93,6 +93,8 @@ async::detached serve(helix::UniqueLane lane) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "clocktracker: dispatch error" << std::endl;
 			continue;
 		}

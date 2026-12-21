@@ -1666,7 +1666,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_SYMLINK) {
 			std::string name;
@@ -1679,8 +1679,8 @@ struct HandleNodeRequest {
 				helix_ng::recvBuffer(name.data(), name.size()),
 				helix_ng::recvBuffer(target.data(), target.size())
 			);
-			HEL_CHECK(recvName.error());
-			HEL_CHECK(recvTarget.error());
+			FRG_CO_TRY(checkClientIpc(recvName.error()));
+			FRG_CO_TRY(checkClientIpc(recvTarget.error()));
 
 			auto result = co_await node_ops->symlink(node, std::move(name), std::move(target), req.uid(), req.gid());
 
@@ -1700,8 +1700,8 @@ struct HandleNodeRequest {
 					helix_ng::sendBuffer(ser.data(), ser.size()),
 					helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 				);
-				HEL_CHECK(sendResp.error());
-				HEL_CHECK(pushNode.error());
+				FRG_CO_TRY(checkClientIpc(sendResp.error()));
+				FRG_CO_TRY(checkClientIpc(pushNode.error()));
 				logBragiSerializedReply(ser);
 			}else{
 				managarm::fs::SvrResponse resp;
@@ -1712,7 +1712,7 @@ struct HandleNodeRequest {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 				);
-				HEL_CHECK(sendResp.error());
+				FRG_CO_TRY(checkClientIpc(sendResp.error()));
 				logBragiSerializedReply(ser);
 			}
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_READ_SYMLINK) {
@@ -1733,8 +1733,8 @@ struct HandleNodeRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::sendBuffer(link.data(), link.size())
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_link.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_link.error()));
 			logBragiSerializedReply(ser);
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_CHMOD) {
 			auto result = co_await node_ops->chmod(node, req.mode());
@@ -1747,7 +1747,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		} else {
 			throw std::runtime_error("libfs_protocol: Unexpected request type in serveNode");
@@ -1782,7 +1782,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -1807,7 +1807,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -1841,8 +1841,8 @@ struct HandleNodeRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 			logBragiSerializedReply(ser);
 		}else{
 			managarm::fs::SvrResponse resp;
@@ -1854,7 +1854,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -1883,8 +1883,8 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_tail.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_tail.error()));
 			logBragiReply(resp);
 			co_return {};
 		}
@@ -1924,9 +1924,9 @@ struct HandleNodeRequest {
 			helix_ng::pushDescriptor(remote_push, kHelRightInvoke | kHelRightManage)
 		);
 
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(push_desc.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
+		FRG_CO_TRY(checkClientIpc(push_desc.error()));
 		logBragiReply(resp);
 
 		for (auto &link : nodes) {
@@ -1973,8 +1973,8 @@ struct HandleNodeRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 			logBragiSerializedReply(ser);
 		}else{
 			managarm::fs::SvrResponse resp;
@@ -1985,7 +1985,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -2032,8 +2032,8 @@ struct HandleNodeRequest {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 			logBragiSerializedReply(ser);
 		}else{
 			managarm::fs::SvrResponse resp;
@@ -2044,7 +2044,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 		}
 		co_return {};
@@ -2070,7 +2070,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -2082,7 +2082,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -2107,7 +2107,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiSerializedReply(ser);
 			co_return {};
 		}
@@ -2120,7 +2120,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -2141,7 +2141,7 @@ struct HandleNodeRequest {
 				conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			logBragiReply(resp);
 			co_return {};
 		}
@@ -2152,9 +2152,9 @@ struct HandleNodeRequest {
 			helix_ng::pushDescriptor(result->first, kHelRightInvoke | kHelRightManage),
 			helix_ng::pushDescriptor(result->second, kHelRightInvoke | kHelRightManage)
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(push_file.error());
-		HEL_CHECK(push_pt.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(push_file.error()));
+		FRG_CO_TRY(checkClientIpc(push_pt.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2180,7 +2180,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -2203,7 +2203,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -2229,7 +2229,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -2255,7 +2255,7 @@ struct HandleNodeRequest {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		logBragiSerializedReply(ser);
 		co_return {};
 	}
@@ -2304,8 +2304,8 @@ struct HandleNodeRequest {
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(send_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_node.error()));
 		} else {
 			resp.set_error(result.error() | toFsError);
 			auto [send_resp, dismiss] = co_await helix_ng::exchangeMsgs(
@@ -2313,7 +2313,7 @@ struct HandleNodeRequest {
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 				helix_ng::dismiss()
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		}
 
 		logBragiReply(resp);
@@ -2442,6 +2442,8 @@ async::detached serveNode(helix::UniqueLane lane, std::shared_ptr<void> node,
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "protocols/fs: dispatch error on node lane" << std::endl;
 			continue;
 		}

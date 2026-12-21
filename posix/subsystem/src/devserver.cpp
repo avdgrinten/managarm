@@ -74,13 +74,15 @@ void handleInstallNode(managarm::devserver::InstallNodeRequest &req, helix::Uniq
 	}
 }
 
-async::result<void> sendResponse(helix::BorrowedDescriptor conversation, managarm::devserver::Errors error) {
+async::result<std::expected<void, DispatchError>>
+sendResponse(helix::BorrowedDescriptor conversation, managarm::devserver::Errors error) {
 	managarm::devserver::GenericResponse resp;
 	resp.set_error(error);
 
 	auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}));
-	HEL_CHECK(sendResp.error());
+	FRG_CO_TRY(checkClientIpc(sendResp.error()));
+	co_return {};
 }
 
 struct HandleDeviceEvent {
@@ -92,7 +94,7 @@ struct HandleDeviceEvent {
 			co_return std::unexpected(tailResult.error());
 
 		netlink::nl_socket::broadcast(NETLINK_KOBJECT_UEVENT, 1, req.buffer());
-		co_await sendResponse(conversation, managarm::devserver::Errors::SUCCESS);
+		FRG_CO_TRY(co_await sendResponse(conversation, managarm::devserver::Errors::SUCCESS));
 		co_return {};
 	}
 
@@ -106,7 +108,7 @@ struct HandleDeviceEvent {
 		auto [pullLane] = std::move(*tailResult);
 
 		handleInstallNode(req, pullLane.descriptor());
-		co_await sendResponse(conversation, managarm::devserver::Errors::SUCCESS);
+		FRG_CO_TRY(co_await sendResponse(conversation, managarm::devserver::Errors::SUCCESS));
 		co_return {};
 	}
 };
@@ -120,6 +122,8 @@ async::result<void> serveDeviceEvents() {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "posix: dispatch error on the devserver events lane" << std::endl;
 		}
 	}

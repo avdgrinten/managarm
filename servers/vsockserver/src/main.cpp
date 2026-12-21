@@ -29,21 +29,23 @@ struct HandleRequest {
 		if(req.req_type() != managarm::fs::CntReqType::CREATE_SOCKET) {
 			std::println("vsock: Unexpected request type {}", static_cast<int>(req.req_type()));
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 			co_return {};
 		}
 
-		auto sendError = [&] (managarm::fs::Errors error) -> async::result<void> {
+		auto sendError = [&] (managarm::fs::Errors error)
+				-> async::result<std::expected<void, DispatchError>> {
 			managarm::fs::SvrResponse resp;
 			resp.set_error(error);
 			auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(sendResp.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			co_return {};
 		};
 
 		if(req.domain() != AF_VSOCK) {
-			co_await sendError(managarm::fs::Errors::AF_NOT_SUPPORTED);
+			FRG_CO_TRY(co_await sendError(managarm::fs::Errors::AF_NOT_SUPPORTED));
 			co_return {};
 		}
 
@@ -53,7 +55,7 @@ struct HandleRequest {
 		auto error = stack->serveSocket(std::move(localCtrl), std::move(localPt),
 				req.type(), req.flags());
 		if(error != managarm::fs::Errors::SUCCESS) {
-			co_await sendError(error);
+			FRG_CO_TRY(co_await sendError(error));
 			co_return {};
 		}
 
@@ -64,9 +66,9 @@ struct HandleRequest {
 			helix_ng::pushDescriptor(remoteCtrl, kHelRightInvoke | kHelRightManage),
 			helix_ng::pushDescriptor(remotePt, kHelRightInvoke | kHelRightManage)
 		);
-		HEL_CHECK(sendResp.error());
-		HEL_CHECK(pushCtrl.error());
-		HEL_CHECK(pushPt.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		FRG_CO_TRY(checkClientIpc(pushCtrl.error()));
+		FRG_CO_TRY(checkClientIpc(pushPt.error()));
 		co_return {};
 	}
 };
@@ -79,6 +81,8 @@ async::result<void> serve(helix::UniqueLane lane, vsock::VsockStack *stack) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::println("vsock: Dispatch error");
 		}
 	}
