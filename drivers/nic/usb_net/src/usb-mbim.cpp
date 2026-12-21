@@ -165,8 +165,8 @@ struct HandleDevice {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 		}else{
 			throw std::runtime_error("Invalid serveDevice request!");
 		}
@@ -182,6 +182,8 @@ async::detached serveDevice(helix::UniqueLane lane, smarter::shared_ptr<CdcWdmDe
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "usb_net: dispatch error" << std::endl;
 			continue;
 		}
