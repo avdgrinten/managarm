@@ -11,6 +11,8 @@
 
 namespace nic::wlan {
 
+inline constexpr int channelCount2Ghz = 14;
+
 enum class [[nodiscard]] Error {
 	notEnoughSpace,
 	unsupported,
@@ -102,6 +104,47 @@ private:
 	size_t maxEntries_;
 	std::unordered_map<MacAddress, std::shared_ptr<Bss>> map_;
 	std::shared_mutex mutex_;
+};
+
+using RegulatoryFlags = uint32_t;
+inline constexpr RegulatoryFlags regulatoryDisabled = 1;
+inline constexpr RegulatoryFlags regulatoryPassive = 2;
+
+struct RegulatoryRules {
+	RegulatoryFlags flags;
+	int maxDbm;
+};
+
+struct RegulatoryDatabase {
+	RegulatoryDatabase() {
+		// By default we can expect to be able to transmit on channels 1-11 on most
+		// areas of the world. Channels 12 and 13 can be transmitted on if there are
+		// APs there and channel 14 is Japan only.
+		for(int i = 0; i < 11; ++i)
+			rules_[i] = {0, 20};
+
+		rules_[11] = {regulatoryPassive, 20};
+		rules_[12] = {regulatoryPassive, 20};
+		rules_[13] = {regulatoryDisabled, 0};
+	}
+
+	RegulatoryRules getRules(int channel) {
+		if(channel <= 0 || channel > channelCount2Ghz)
+			return {regulatoryDisabled, 0};
+
+		std::shared_lock lock{mutex_};
+		return rules_[channel - 1];
+	}
+
+	void setRules(int channel, RegulatoryRules rules) {
+		assert(channel > 0 && channel <= channelCount2Ghz);
+
+		std::unique_lock lock{mutex_};
+		rules_[channel - 1] = rules;
+	}
+private:
+	std::shared_mutex mutex_;
+	RegulatoryRules rules_[channelCount2Ghz];
 };
 
 } // namespace nic::wlan
