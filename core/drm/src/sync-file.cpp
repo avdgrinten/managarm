@@ -55,8 +55,8 @@ struct drm_core::SyncFile::HandleIoctl {
 			helix_ng::extractCredentials(),
 			helix_ng::extractCredentials()
 		);
-		HEL_CHECK(extractProcess.error());
-		HEL_CHECK(extractOther.error());
+		FRG_CO_TRY(checkClientIpc(extractProcess.error()));
+		FRG_CO_TRY(checkClientIpc(extractOther.error()));
 
 		managarm::fs::SyncFileMergeReply resp;
 
@@ -88,7 +88,7 @@ struct drm_core::SyncFile::HandleIoctl {
 		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -126,7 +126,7 @@ struct drm_core::SyncFile::HandleIoctl {
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(infos.data(), infos.size() * sizeof(sync_fence_info))
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		// The client controls the buffer (and it may be too small or not mapped).
 		(void)sendInfos;
 		co_return {};
@@ -145,7 +145,7 @@ struct drm_core::SyncFile::HandleIoctl {
 		auto [sendResp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 };
