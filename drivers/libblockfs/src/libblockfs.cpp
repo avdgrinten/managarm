@@ -131,7 +131,7 @@ struct HandlePartition {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -159,8 +159,8 @@ struct HandlePartition {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 		}else if(req.req_type() == managarm::fs::CntReqType::DEV_OPEN) {
 			helix::UniqueLane local_lane, remote_lane;
 			std::tie(local_lane, remote_lane) = helix::createStream();
@@ -179,13 +179,13 @@ struct HandlePartition {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 		}else{
 			std::cout << "Unexpected request type " + std::to_string((int)req.req_type()) << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -209,7 +209,7 @@ struct HandlePartition {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -237,7 +237,7 @@ struct HandlePartition {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -253,7 +253,7 @@ struct HandlePartition {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -275,8 +275,8 @@ struct HandlePartition {
 			helix_ng::sendBuffer(ser.data(), ser.size()),
 			helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(push_node.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(push_node.error()));
 		co_return {};
 	}
 
@@ -307,7 +307,7 @@ struct HandlePartition {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -363,7 +363,7 @@ struct HandlePartition {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -404,7 +404,7 @@ struct HandlePartition {
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size()));
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -470,7 +470,7 @@ struct HandlePartition {
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size()));
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -497,7 +497,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 				if(loop.value()) {
@@ -506,7 +506,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 			}
@@ -521,7 +521,7 @@ struct HandlePartition {
 				auto ser = resp.SerializeAsString();
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size()));
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 			if(new_entry.value()) {
@@ -534,7 +534,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 				// POSIX only allows replacing a directory with a directory and a
@@ -547,7 +547,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 				if(!sourceIsDir && targetIsDir) {
@@ -556,7 +556,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 			}
@@ -607,7 +607,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 				if(!isEmpty.value()) {
@@ -616,7 +616,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 			}
@@ -631,7 +631,7 @@ struct HandlePartition {
 				auto ser = resp.SerializeAsString();
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size()));
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 			replacedEntry = new_entry.value();
@@ -647,7 +647,7 @@ struct HandlePartition {
 				auto ser = resp.SerializeAsString();
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size()));
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 				co_return {};
 			}
 
@@ -665,7 +665,7 @@ struct HandlePartition {
 					auto ser = resp.SerializeAsString();
 					auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 						helix_ng::sendBuffer(ser.data(), ser.size()));
-					HEL_CHECK(send_resp.error());
+					FRG_CO_TRY(checkClientIpc(send_resp.error()));
 					co_return {};
 				}
 			}
@@ -675,7 +675,7 @@ struct HandlePartition {
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size()));
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 
@@ -690,7 +690,7 @@ struct HandlePartition {
 			auto ser = resp.SerializeAsString();
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size()));
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			co_return {};
 		}
 		// Report the replaced entry so that the client can drop its state for it.
@@ -718,7 +718,7 @@ struct HandlePartition {
 		auto ser = resp.SerializeAsString();
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size()));
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		co_return {};
 	}
 
@@ -753,7 +753,7 @@ struct HandlePartition {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		co_return {};
 	}
 
@@ -770,14 +770,14 @@ struct HandlePartition {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		} else {
 			std::cout << "\e[31m" "libblockfs: Unknown ioctl() message with ID "
 					<< req.command() << "\e[39m" << std::endl;
 
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -801,6 +801,8 @@ async::detached servePartition(helix::UniqueLane lane, gpt::Partition *partition
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "libblockfs: dispatch error on partition lane" << std::endl;
 			continue;
 		}
@@ -826,7 +828,7 @@ struct HandleDevice {
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(sendResp.error());
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
 		co_return {};
 	}
 
@@ -850,13 +852,13 @@ struct HandleDevice {
 				helix_ng::sendBuffer(ser.data(), ser.size()),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_node.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_node.error()));
 		}else{
 			std::cout << "Unexpected request type " + std::to_string((int)req.req_type()) << " to device" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -875,7 +877,7 @@ struct HandleDevice {
 			conversation,
 			helix_ng::sendBuffer(ser.data(), ser.size())
 		);
-		HEL_CHECK(send_resp.error());
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		co_return {};
 	}
 
@@ -891,14 +893,14 @@ struct HandleDevice {
 					conversation,
 					helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 		} else {
 			std::cout << "\e[31m" "libblockfs: Unknown ioctl() message with ID "
 					<< req.command() << "\e[39m" << std::endl;
 
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -915,6 +917,8 @@ async::detached serveDevice(helix::UniqueLane lane, raw::RawFs *rawFs) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "libblockfs: dispatch error on device lane" << std::endl;
 			continue;
 		}

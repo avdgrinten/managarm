@@ -3,6 +3,7 @@
 #include <print>
 #include <string>
 
+#include <core/dispatch.hpp>
 #include <protocols/mbus/client.hpp>
 
 #include "bragi/helpers-std.hpp"
@@ -36,8 +37,10 @@ async::detached serveSwapTarget(helix::UniqueLane lane, std::shared_ptr<SwapTarg
 		    co_await helix_ng::exchangeMsgs(lane, helix_ng::accept(helix_ng::recvInline()));
 		if (isEndOfLane(accept.error()))
 			co_return;
-		HEL_CHECK(accept.error());
-		HEL_CHECK(recvHead.error());
+		if (!checkClientIpc(accept.error()))
+			continue;
+		if (!checkClientIpc(recvHead.error()))
+			continue;
 
 		auto preamble = bragi::read_preamble(recvHead);
 		if (preamble.id() != managarm::swap::ManageRequest::message_id)
@@ -85,9 +88,7 @@ async::detached serveSwapTarget(helix::UniqueLane lane, std::shared_ptr<SwapTarg
 		auto [sendHead] = co_await helix_ng::exchangeMsgs(
 		    accept.descriptor(), helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		if (isEndOfLane(sendHead.error()))
-			co_return;
-		HEL_CHECK(sendHead.error());
+		(void)checkClientIpc(sendHead.error());
 	}
 }
 
