@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include <bragi/helpers-std.hpp>
+#include <core/dispatch.hpp>
 #include <helix/dispatcher-pool.hpp>
 #include <helix/memory.hpp>
 #include <protocols/fs/client.hpp>
@@ -322,8 +323,10 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 				|| accept.error() == kHelErrEndOfLane)
 			co_return;
 
-		HEL_CHECK(accept.error());
-		HEL_CHECK(recv_req.error());
+		if(!checkClientIpc(accept.error()))
+			continue;
+		if(!checkClientIpc(recv_req.error()))
+			continue;
 		auto conversation = accept.descriptor();
 
 		auto preamble = bragi::read_preamble(recv_req);
@@ -331,7 +334,7 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 			std::println("posix: error decoding preamble");
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			(void)checkClientIpc(dismiss.error());
 			continue;
 		}
 		auto id = preamble.id();
@@ -346,7 +349,8 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 				conversation,
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(recv_handle.error());
+			if(!checkClientIpc(recv_handle.error()))
+				continue;
 
 			auto creds = helix_ng::CredentialsView{req.passthrough_credentials()};
 			auto maybeProcess = findProcessWithCredentials(creds);
@@ -374,7 +378,7 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 			);
-			HEL_CHECK(send_resp.error());
+			(void)checkClientIpc(send_resp.error());
 		} else if(id == bragi::message_id<managarm::posix::AccessProcessMemoryRequest>) {
 			auto req = *bragi::parse_head_only<managarm::posix::AccessProcessMemoryRequest>(recv_req);
 			recv_req.reset();
@@ -389,7 +393,7 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				(void)checkClientIpc(send_resp.error());
 				continue;
 			}
 
@@ -399,7 +403,7 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				(void)checkClientIpc(send_resp.error());
 				continue;
 			}
 
@@ -419,12 +423,12 @@ async::result<void> serveServerLane(helix::UniqueDescriptor lane) {
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 				helix_ng::pushDescriptor(area->memory, rights)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_memory.error());
+			(void)checkClientIpc(send_resp.error());
+			(void)checkClientIpc(push_memory.error());
 		} else {
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			(void)checkClientIpc(dismiss.error());
 		}
 	}
 }
