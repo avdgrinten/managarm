@@ -5,6 +5,9 @@
 #include <expected>
 #include <span>
 #include <netserver/nic.hpp>
+#include <memory>
+#include <shared_mutex>
+#include <unordered_map>
 
 namespace nic::wlan {
 
@@ -67,6 +70,38 @@ public:
 	arch::bit_value<uint16_t> sequenceControl{0};
 
 	std::span<uint8_t> data;
+};
+
+struct Bss {
+	MacAddress address;
+};
+
+struct BssCache {
+	explicit BssCache(size_t maxEntries) : maxEntries_{maxEntries} {}
+
+	void clear() {
+		std::unique_lock lock{mutex_};
+		map_.clear();
+	}
+
+	std::shared_ptr<Bss> getBss(MacAddress address) {
+		std::shared_lock lock{mutex_};
+		auto it = map_.find(address);
+		return it != map_.end() ? it->second : nullptr;
+	}
+
+	void putBss(std::shared_ptr<Bss> bss) {
+		std::unique_lock lock{mutex_};
+
+		if(map_.size() == maxEntries_)
+			return;
+
+		map_[bss->address] = bss;
+	}
+private:
+	size_t maxEntries_;
+	std::unordered_map<MacAddress, std::shared_ptr<Bss>> map_;
+	std::shared_mutex mutex_;
 };
 
 } // namespace nic::wlan
