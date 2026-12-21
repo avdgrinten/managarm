@@ -245,10 +245,15 @@ HandleRequest::operator()(managarm::posix::VmRemapRequest &&req,
 
 	auto address = co_await self->vmContext()->remapFile(
 			reinterpret_cast<void *>(req.address()), req.size(), req.new_size());
+	if(!address) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmRemapResponse>(conversation,
+				address.error() | toPosixProtoError));
+		co_return {};
+	}
 
 	managarm::posix::VmRemapResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);
-	resp.set_offset(reinterpret_cast<uintptr_t>(address));
+	resp.set_offset(reinterpret_cast<uintptr_t>(*address));
 
 	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})

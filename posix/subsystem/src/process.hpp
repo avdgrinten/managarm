@@ -96,7 +96,7 @@ struct VmContext {
 			intptr_t offset, size_t size, bool copyOnWrite, uint32_t nativeFlags,
 			bool mayWrite = true);
 
-	async::result<void *> remapFile(void *old_pointer, size_t old_size, size_t new_size);
+	async::result<std::expected<void *, Error>> remapFile(void *old_pointer, size_t old_size, size_t new_size);
 
 	async::result<std::expected<void, Error>> protectFile(void *pointer, size_t size,
 			uint32_t protectionFlags);

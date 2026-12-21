@@ -397,7 +397,7 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 	co_return pointer;
 }
 
-async::result<void *> VmContext::remapFile(void *oldPointer,
+async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointer,
 		size_t oldSize, size_t newSize) {
 	size_t alignedOldSize = (oldSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
 	size_t alignedNewSize = (newSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
@@ -413,7 +413,8 @@ async::result<void *> VmContext::remapFile(void *oldPointer,
 	assert(!it->second.copyOnWrite);
 
 	auto memory = co_await it->second.file->accessMemory();
-	assert(memory);
+	if(!memory)
+		co_return std::unexpected{memory.error()};
 
 	// Perform the actual mapping.
 	// POSIX specifies that non-page-size mappings are rounded up and filled with zeros.
