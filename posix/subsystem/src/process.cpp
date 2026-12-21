@@ -678,6 +678,46 @@ mode_t FsContext::setUmask(mode_t mask) {
 }
 
 // ----------------------------------------------------------------------------
+// UtsContext.
+// ----------------------------------------------------------------------------
+
+std::shared_ptr<UtsContext> UtsContext::create() {
+	return std::make_shared<UtsContext>();
+}
+
+std::shared_ptr<UtsContext> UtsContext::clone(std::shared_ptr<UtsContext> original) {
+	auto context = std::make_shared<UtsContext>();
+
+	std::lock_guard lock{original->_mutex};
+	context->_hostname = original->_hostname;
+	context->_domainname = original->_domainname;
+
+	return context;
+}
+
+std::string UtsContext::getHostname() {
+	std::lock_guard lock{_mutex};
+	return _hostname;
+}
+
+std::string UtsContext::getDomainname() {
+	std::lock_guard lock{_mutex};
+	return _domainname;
+}
+
+void UtsContext::setHostname(std::string name) {
+	assert(name.size() <= maxNameLength);
+	std::lock_guard lock{_mutex};
+	_hostname = std::move(name);
+}
+
+void UtsContext::setDomainname(std::string name) {
+	assert(name.size() <= maxNameLength);
+	std::lock_guard lock{_mutex};
+	_domainname = std::move(name);
+}
+
+// ----------------------------------------------------------------------------
 // FileContext.
 // ----------------------------------------------------------------------------
 
@@ -1913,6 +1953,7 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	process->_vmContext = VmContext::create(std::move(hierarchy));
 	process->_fsContext = FsContext::create();
 	process->_fileContext = FileContext::create();
+	process->_utsContext = UtsContext::create();
 	process->threadGroup()->_signalContext = SignalContext::create();
 
 	{
@@ -2015,6 +2056,7 @@ Process::fork(std::shared_ptr<Process> original) {
 	process->_vmContext = co_await VmContext::clone(std::move(hierarchy), original->_vmContext);
 	process->_fsContext = FsContext::clone(original->_fsContext);
 	process->_fileContext = FileContext::clone(original->_fileContext);
+	process->_utsContext = original->_utsContext;
 	process->threadGroup()->_signalContext = SignalContext::clone(original->threadGroup()->_signalContext);
 
 	HelHandle thread_memory;
@@ -2127,6 +2169,8 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 		process->_fileContext = original->_fileContext;
 	else
 		process->_fileContext = FileContext::clone(original->_fileContext);
+
+	process->_utsContext = original->_utsContext;
 
 	// Under CLONE_THREAD, the group is already published; only a new group is initialized here.
 	if (!(args->flags & CLONE_THREAD)) {
@@ -2369,6 +2413,7 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 	std::shared_ptr<VmContext> vmContext;
 	std::shared_ptr<FsContext> fsContext;
 	std::shared_ptr<FileContext> fileContext;
+	std::shared_ptr<UtsContext> utsContext;
 	auto clientFileTable = std::move(_clientFileTable);
 	{
 		std::lock_guard lock{taskMutex_};
@@ -2376,11 +2421,13 @@ async::result<void> Process::terminate(bool *lastInGroup) {
 		vmContext = std::move(_vmContext);
 		fsContext = std::move(_fsContext);
 		fileContext = std::move(_fileContext);
+		utsContext = std::move(_utsContext);
 	}
 	threadDescriptor = {};
 	vmContext = nullptr;
 	fsContext = nullptr;
 	fileContext = nullptr;
+	utsContext = nullptr;
 	clientFileTable = nullptr;
 	//_signalContext = nullptr; // TODO: Migrate the notifications to PID 1.
 	_currentGeneration = nullptr;

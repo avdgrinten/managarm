@@ -692,12 +692,13 @@ async::result<void> BootIdNode::store(std::string) {
 	co_return;
 }
 
-async::result<std::expected<std::string, Error>> HostnameNode::show(Process *) {
+async::result<std::expected<std::string, Error>> HostnameNode::show(Process *process) {
 	// See man 5 proc for more details.
 	// Based on the man page from Linux man-pages 6.01, updated on 2022-10-09.
-	std::stringstream stream;
-	stream << "managarm\n";
-	co_return stream.str();
+	auto utsContext = process->utsContext();
+	if(!utsContext)
+		co_return std::unexpected{Error::noSuchProcess};
+	co_return utsContext->getHostname() + "\n";
 }
 
 async::result<void> HostnameNode::store(std::string) {

@@ -395,4 +395,126 @@ HandleRequest::operator()(managarm::posix::GetMemoryInformationRequest &&req,
 	co_return {};
 }
 
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::UnameRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+	logBragiRequest(req);
+
+	logRequest(logRequests, self, "UNAME");
+
+	auto utsContext = self->utsContext();
+
+	managarm::posix::UnameResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+	resp.set_sysname("Managarm");
+	resp.set_nodename(utsContext->getHostname());
+	resp.set_release("0.0.1-rolling");
+	resp.set_version("Managarm is not Managram");
+#if defined(__x86_64__)
+	resp.set_machine("x86_64");
+#elif defined(__aarch64__)
+	resp.set_machine("aarch64");
+#elif defined(__riscv) && __riscv_xlen == 64
+	resp.set_machine("riscv64");
+#else
+#	error "Unknown architecture"
+#endif
+	resp.set_domainname(utsContext->getDomainname());
+
+	auto [sendResp, sendTail] = co_await helix_ng::exchangeMsgs(
+		conversation,
+		helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
+	);
+	HEL_CHECK(sendResp.error());
+	HEL_CHECK(sendTail.error());
+	logBragiReply(resp);
+	co_return {};
+}
+
+namespace {
+
+// Checks the name passed to sethostname() or setdomainname() and returns the name to store.
+std::expected<std::string, managarm::posix::Errors>
+checkUtsName(const std::shared_ptr<Process> &self, std::string name) {
+	if(!self->threadGroup()->isRoot())
+		return std::unexpected{managarm::posix::Errors::INSUFFICIENT_PERMISSION};
+
+	if(name.size() > UtsContext::maxNameLength)
+		return std::unexpected{managarm::posix::Errors::ILLEGAL_ARGUMENTS};
+	if(auto nul = name.find('\0'); nul != std::string::npos)
+		name.resize(nul);
+	return name;
+}
+
+} // namespace
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::SetHostnameRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+
+	auto tailRes = co_await dispatchTail(req, conversation, preamble);
+	if(!tailRes)
+		co_return std::unexpected(tailRes.error());
+	logBragiRequest(req);
+
+	logRequest(logRequests, self, "SETHOSTNAME", "name={}", req.name());
+
+	auto name = checkUtsName(self, std::move(req.name()));
+	if(!name) {
+		co_await sendErrorResponse<managarm::posix::SetHostnameResponse>(conversation, name.error());
+		co_return {};
+	}
+
+	self->utsContext()->setHostname(std::move(name.value()));
+
+	managarm::posix::SetHostnameResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+
+	auto [sendResp] = co_await helix_ng::exchangeMsgs(
+		conversation,
+		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+	);
+	HEL_CHECK(sendResp.error());
+	logBragiReply(resp);
+	co_return {};
+}
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::SetDomainnameRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+
+	auto tailRes = co_await dispatchTail(req, conversation, preamble);
+	if(!tailRes)
+		co_return std::unexpected(tailRes.error());
+	logBragiRequest(req);
+
+	logRequest(logRequests, self, "SETDOMAINNAME", "name={}", req.name());
+
+	auto name = checkUtsName(self, std::move(req.name()));
+	if(!name) {
+		co_await sendErrorResponse<managarm::posix::SetDomainnameResponse>(conversation, name.error());
+		co_return {};
+	}
+
+	self->utsContext()->setDomainname(std::move(name.value()));
+
+	managarm::posix::SetDomainnameResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+
+	auto [sendResp] = co_await helix_ng::exchangeMsgs(
+		conversation,
+		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+	);
+	HEL_CHECK(sendResp.error());
+	logBragiReply(resp);
+	co_return {};
+}
+
 } // namespace requests
