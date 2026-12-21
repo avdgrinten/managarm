@@ -32,11 +32,12 @@ namespace {
 
 namespace proto = protocols::usb;
 
-async::result<void> StorageDevice::initialize(int config_num, int intf_num) {
+async::result<frg::expected<proto::UsbError>>
+StorageDevice::initialize(int config_num, int intf_num) {
 	// I own a USB key that does not support the READ6 command. ~AvdG
 	enableRead6 = false;
 
-	auto descriptor = (co_await usbDevice_.configurationDescriptor(0)).unwrap();
+	auto descriptor = FRG_CO_TRY(co_await usbDevice_.configurationDescriptor(0));
 
 	std::optional<int> in_endp_number;
 	std::optional<int> out_endp_number;
@@ -58,13 +59,15 @@ async::result<void> StorageDevice::initialize(int config_num, int intf_num) {
 	if(logDebug)
 		std::cout << "block-usb: Setting up configuration" << std::endl;
 
-	auto config = (co_await usbDevice_.useConfiguration(0, config_num)).unwrap();
-	auto intf = (co_await config.useInterface(intf_num, 0)).unwrap();
-	endp_in_ = (co_await intf.getEndpoint(proto::PipeType::in, in_endp_number.value())).unwrap();
-	endp_out_ = (co_await intf.getEndpoint(proto::PipeType::out, out_endp_number.value())).unwrap();
+	auto config = FRG_CO_TRY(co_await usbDevice_.useConfiguration(0, config_num));
+	auto intf = FRG_CO_TRY(co_await config.useInterface(intf_num, 0));
+	endp_in_ = FRG_CO_TRY(co_await intf.getEndpoint(proto::PipeType::in, in_endp_number.value()));
+	endp_out_ = FRG_CO_TRY(co_await intf.getEndpoint(proto::PipeType::out, out_endp_number.value()));
 
 	if(logDebug)
 		std::cout << "block-usb: Device is ready" << std::endl;
+
+	co_return frg::success;
 }
 
 async::result<frg::expected<scsi::Error, size_t>> StorageDevice::sendScsiCommand(const scsi::CommandInfo &info) {
@@ -254,7 +257,13 @@ async::result<bool> setupDevice(mbus_ng::Entity entity) {
 		std::cout << "block-usb: Detected USB device" << std::endl;
 
 	auto storage_device = new StorageDevice(device, entity.id());
-	co_await storage_device->initialize(config_number.value(), intf_number.value());
+	auto initResult = co_await storage_device->initialize(config_number.value(), intf_number.value());
+	if(!initResult) {
+		std::cout << "block-usb: mbus ID " << entity.id()
+				<< ": Failed to initialize device" << std::endl;
+		delete storage_device;
+		co_return false;
+	}
 
 	auto probeResult = co_await storage_device->probe();
 	if(!probeResult) {
