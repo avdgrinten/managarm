@@ -1385,8 +1385,12 @@ async::detached serveDevice(sound::Device *device,
 			helix_ng::accept(
 				helix_ng::recvInline())
 		);
-		HEL_CHECK(accept.error());
-		HEL_CHECK(recv_req.error());
+		if(accept.error() == kHelErrLaneShutdown || accept.error() == kHelErrEndOfLane)
+			co_return;
+		if(!checkClientIpc(accept.error()))
+			continue;
+		if(!checkClientIpc(recv_req.error()))
+			continue;
 
 		auto conversation = accept.descriptor();
 		managarm::fs::CntRequest req;
@@ -1405,8 +1409,8 @@ async::detached serveDevice(sound::Device *device,
 				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 				helix_ng::pushDescriptor(remote_lane, kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_pt.error());
+			(void)checkClientIpc(send_resp.error());
+			(void)checkClientIpc(push_pt.error());
 		} else {
 			throw std::runtime_error("Invalid serveDevice request!");
 		}
