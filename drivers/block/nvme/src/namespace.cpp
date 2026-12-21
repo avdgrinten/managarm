@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <arch/bit.hpp>
 #include <asm/ioctl.h>
+#include <core/dispatch.hpp>
 #include <format>
 #include <linux/nvme_ioctl.h>
 #include <iostream>
@@ -122,7 +123,8 @@ async::result<void> Namespace::handleIoctl(managarm::fs::GenericIoctlRequest &re
 			conversation,
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 		);
-		HEL_CHECK(send_resp.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
 	} else if(req.command() == NVME_IOCTL_ADMIN_CMD) {
 		nvme_admin_cmd param;
 
@@ -130,7 +132,8 @@ async::result<void> Namespace::handleIoctl(managarm::fs::GenericIoctlRequest &re
 				conversation,
 				helix_ng::recvBuffer(&param, sizeof(param))
 		);
-		HEL_CHECK(recv_buffer.error());
+		if(!checkClientIpc(recv_buffer.error()))
+			co_return;
 
 		auto cmd = std::make_unique<Command>();
 		auto &cmdBuf = cmd->getCommandBuffer().common;
@@ -154,7 +157,8 @@ async::result<void> Namespace::handleIoctl(managarm::fs::GenericIoctlRequest &re
 				conversation,
 				helix_ng::recvBuffer(data_buf.data(), param.data_len)
 		);
-		HEL_CHECK(recv_data.error());
+		if(!checkClientIpc(recv_data.error()))
+			co_return;
 
 		co_await cmd->setupBuffer(controller_, data_buf, controller_->dataTransferPolicy());
 
@@ -171,14 +175,16 @@ async::result<void> Namespace::handleIoctl(managarm::fs::GenericIoctlRequest &re
 			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
 			helix_ng::sendBuffer(data_buf.data(), data_size)
 		);
-		HEL_CHECK(send_resp.error());
-		HEL_CHECK(send_data.error());
+		if(!checkClientIpc(send_resp.error()))
+			co_return;
+		if(!checkClientIpc(send_data.error()))
+			co_return;
 	} else {
 		std::cout << "\e[31m" "libblockfs: Unknown ioctl() message with ID "
 				<< req.command() << "\e[39m" << std::endl;
 
 		auto [dismiss] = co_await helix_ng::exchangeMsgs(
 			conversation, helix_ng::dismiss());
-		HEL_CHECK(dismiss.error());
+		(void)checkClientIpc(dismiss.error());
 	}
 }
