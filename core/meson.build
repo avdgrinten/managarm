@@ -10,6 +10,7 @@ headers = [
 	'include/core/dispatch.hpp',
 	'include/core/logging.hpp',
 	'include/core/id-allocator.hpp',
+	'include/core/ipc-errors.hpp',
 	'include/core/kernel-logs.hpp',
 	'include/core/memory-info.hpp',
 	'include/core/netlink.hpp',
