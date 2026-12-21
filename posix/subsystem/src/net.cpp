@@ -1,6 +1,7 @@
 #include "net.hpp"
 
 #include <async/oneshot-event.hpp>
+#include <core/ipc-errors.hpp>
 #include <protocols/mbus/client.hpp>
 #include <protocols/fs/client.hpp>
 
@@ -34,8 +35,9 @@ async::result<void> enumerateNetserver() {
 			helix_ng::sendBuffer(req_data.data(), req_data.size())
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
+	// Without netserver, only socket requests fail.
+	if(!checkServerIpc({offer.error(), send_req.error()}))
+		std::cout << "posix: Failed to initialize netserver's posix lane" << std::endl;
 }
 
 async::result<helix::BorrowedLane> getNetLane() {
