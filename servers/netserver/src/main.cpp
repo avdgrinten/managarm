@@ -723,7 +723,7 @@ struct HandleRequest {
 		logBragiRequest(req);
 
 		auto sendError = [&] (managarm::fs::Errors err)
-				-> async::result<void> {
+				-> async::result<std::expected<void, DispatchError>> {
 			managarm::fs::SvrResponse resp;
 			resp.set_error(err);
 			auto buff = resp.SerializeAsString();
@@ -732,8 +732,9 @@ struct HandleRequest {
 					helix_ng::sendBuffer(
 						buff.data(), buff.size())
 				);
-			HEL_CHECK(send.error());
+			FRG_CO_TRY(checkClientIpc(send.error()));
 			logBragiSerializedReply(buff);
+			co_return {};
 		};
 
 		if (req.req_type() == managarm::fs::CntReqType::CREATE_SOCKET) {
@@ -747,7 +748,7 @@ struct HandleRequest {
 				auto err = ip4().serveSocket(std::move(localCtrl),
 						std::move(localPt), req.type(), req.protocol(), req.flags());
 				if(err != managarm::fs::Errors::SUCCESS) {
-					co_await sendError(err);
+					FRG_CO_TRY(co_await sendError(err));
 					co_return {};
 				}
 			} else if(req.domain() == AF_NETLINK) {
@@ -757,12 +758,12 @@ struct HandleRequest {
 				auto err = raw().serveSocket(std::move(localCtrl),
 						std::move(localPt), req.type(), req.protocol(), req.flags());
 				if(err != managarm::fs::Errors::SUCCESS) {
-					co_await sendError(err);
+					FRG_CO_TRY(co_await sendError(err));
 					co_return {};
 				}
 			} else {
 				std::cout << "mlibc: unexpected socket domain " << req.domain() << std::endl;
-				co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT);
+				FRG_CO_TRY(co_await sendError(managarm::fs::Errors::ILLEGAL_ARGUMENT));
 				co_return {};
 			}
 
@@ -775,9 +776,9 @@ struct HandleRequest {
 					helix_ng::pushDescriptor(remoteCtrl, kHelRightInvoke | kHelRightManage),
 					helix_ng::pushDescriptor(remotePt, kHelRightInvoke | kHelRightManage)
 				);
-			HEL_CHECK(sendResp.error());
-			HEL_CHECK(pushCtrl.error());
-			HEL_CHECK(pushPt.error());
+			FRG_CO_TRY(checkClientIpc(sendResp.error()));
+			FRG_CO_TRY(checkClientIpc(pushCtrl.error()));
+			FRG_CO_TRY(checkClientIpc(pushPt.error()));
 			logBragiSerializedReply(ser);
 		} else {
 			std::cout << "netserver: received unknown request type: "
@@ -786,7 +787,7 @@ struct HandleRequest {
 				conversation,
 				helix_ng::dismiss()
 			);
-			HEL_CHECK(dismiss.error());
+			FRG_CO_TRY(checkClientIpc(dismiss.error()));
 		}
 		co_return {};
 	}
@@ -827,8 +828,8 @@ struct HandleRequest {
 				co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadTail(ifconf_resp, frg::stl_allocator{})
 				);
-			HEL_CHECK(send_head.error());
-			HEL_CHECK(send_tail.error());
+			FRG_CO_TRY(checkClientIpc(send_head.error()));
+			FRG_CO_TRY(checkClientIpc(send_tail.error()));
 			logBragiReply(ifconf_resp);
 
 			co_return {};
@@ -936,8 +937,8 @@ struct HandleRequest {
 			co_await helix_ng::exchangeMsgs(conversation,
 				helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
 			);
-		HEL_CHECK(send.error());
-		HEL_CHECK(send_tail.error());
+		FRG_CO_TRY(checkClientIpc(send.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
 		logBragiReply(resp);
 		co_return {};
 	}
@@ -969,6 +970,8 @@ async::detached serve(helix::UniqueLane lane) {
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "netserver: dispatch error" << std::endl;
 			continue;
 		}
