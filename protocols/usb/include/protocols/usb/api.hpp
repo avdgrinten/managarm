@@ -20,7 +20,8 @@ enum class [[nodiscard]] UsbError {
 	babble,
 	timeout,
 	unsupported,
-	other
+	other,
+	disconnected ///< The server of the device is gone (e.g. since the device was removed)
 };
 
 enum class DeviceSpeed {
