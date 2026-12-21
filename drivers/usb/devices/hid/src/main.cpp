@@ -859,8 +859,9 @@ void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit)
 	}
 }
 
-async::detached HidDevice::run(proto::Device device, int config_num, int intf_num) {
-	auto devdesc_data = (co_await device.deviceDescriptor()).unwrap();
+async::result<frg::expected<proto::UsbError>>
+HidDevice::run(proto::Device device, int config_num, int intf_num) {
+	auto devdesc_data = FRG_CO_TRY(co_await device.deviceDescriptor());
 	auto devdesc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(devdesc_data.data());
 	auto manufacturer = co_await device.getString(devdesc->manufacturer);
 	auto product = co_await device.getString(devdesc->product);
@@ -879,7 +880,7 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 	_eventDev = std::make_shared<EventDevice>(name,
 		devdesc->idVendor, devdesc->idProduct);
 
-	auto descriptor = (co_await device.configurationDescriptor(0)).unwrap();
+	auto descriptor = FRG_CO_TRY(co_await device.configurationDescriptor(0));
 
 	std::vector<size_t> report_descs;
 	std::optional<int> in_endp_number;
@@ -890,7 +891,7 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 	auto configDesc = proto::configDescriptorFrom(cfg);
 	if(!configDesc || configDesc->configValue != config_num) {
 		std::cout << "usb-hid: Configuration value mismatch" << std::endl;
-		co_return;
+		co_return proto::UsbError::other;
 	}
 
 	for(auto [intf, body] : proto::groupByInterface(cfg)) {
@@ -951,8 +952,8 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 
 		arch::dma_buffer buffer{device.bufferPool(), report_descs[i]};
 
-		(co_await device.transfer(proto::ControlTransfer{proto::kXferToHost,
-				get_descriptor, buffer})).unwrap();
+		FRG_CO_TRY(co_await device.transfer(proto::ControlTransfer{proto::kXferToHost,
+				get_descriptor, buffer}));
 
 		auto p = reinterpret_cast<uint8_t *>(buffer.data());
 		auto limit = reinterpret_cast<uint8_t *>(buffer.data()) + report_descs[i];
@@ -983,8 +984,8 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 			}
 		}
 
-	auto config = (co_await device.useConfiguration(0, config_num)).unwrap();
-	auto intf = (co_await config.useInterface(intf_num, 0)).unwrap();
+	auto config = FRG_CO_TRY(co_await device.useConfiguration(0, config_num));
+	auto intf = FRG_CO_TRY(co_await config.useInterface(intf_num, 0));
 
 	if (!interfaceEntities_.contains(intf.num())) {
 		mbus_ng::Properties interfaceDescriptor = {
@@ -1031,7 +1032,7 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 		}
 	}(_eventDev, std::move(entity));
 
-	auto endp = (co_await intf.getEndpoint(proto::PipeType::in, in_endp_number.value())).unwrap();
+	auto endp = FRG_CO_TRY(co_await intf.getEndpoint(proto::PipeType::in, in_endp_number.value()));
 
 	// Read reports from the USB device.
 	std::cout << "usb-hid: Entering report loop" << std::endl;
@@ -1051,7 +1052,7 @@ async::detached HidDevice::run(proto::Device device, int config_num, int intf_nu
 		arch::dma_buffer report{device.bufferPool(), in_endp_pktsize};
 		proto::InterruptTransfer transfer{proto::XferFlags::kXferToHost, report};
 		transfer.allowShortPackets = true;
-		auto length = (co_await endp.transfer(transfer)).unwrap();
+		auto length = FRG_CO_TRY(co_await endp.transfer(transfer));
 
 		// Some devices (e.g. bochs) send empty packets instead of NAKs.
 		if(!length)
@@ -1163,7 +1164,12 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 			<< ", alternative: " << intf_alternative.value() << std::endl;
 
 	HidDevice* hid_device = new HidDevice(entity.id());
-	hid_device->run(device, config_number, intf_number.value());
+	auto result = co_await hid_device->run(device, config_number, intf_number.value());
+	// We do not support removing devices yet; the evdev device remains but does not report events.
+	if(!result)
+		std::cout << "usb-hid: Stopping device with mbus ID " << entity.id()
+				<< (result.error() == proto::UsbError::disconnected
+						? " since it disconnected" : " due to a USB error") << std::endl;
 }
 
 async::detached observeDevices() {
