@@ -1,6 +1,8 @@
 #pragma once
 
 #include <expected>
+#include <print>
+#include <source_location>
 #include <vector>
 
 #include <async/result.hpp>
@@ -8,12 +10,41 @@
 #include <bragi/helpers-std.hpp>
 #include <helix/ipc.hpp>
 
+#include <core/logging.hpp>
+
 enum class [[nodiscard]] DispatchError {
 	none, ///< No error
-	shutdown, ///< The IPC lane was shut down (e.g. due to a client exit)
-	ipcError, ///< An IPC error occured
+	shutdown, ///< The accepting IPC lane was shut down (e.g. due to a client exit)
+	conversationClosed, ///< The client closed the conversation (or the server shut it down)
+	ipcError, ///< The client violated the IPC protocol
 	malformedMessage, ///< The received message could not be decoded
 };
+
+//! Checks the result of an IPC action on a conversation with an untrusted client.
+//!
+//! Errors that the client can provoke are returned as DispatchError (and logged,
+//! unless the client merely went away). All other errors are bugs in the server and panic.
+inline std::expected<void, DispatchError>
+checkClientIpc(HelError error, std::source_location loc = std::source_location::current()) {
+	switch(error) {
+	case kHelErrNone:
+		return {};
+	// kHelErrLaneShutdown only results from a shutdown of the server's own end.
+	case kHelErrEndOfLane:
+	case kHelErrLaneShutdown:
+		return std::unexpected{DispatchError::conversationClosed};
+	case kHelErrTransmissionMismatch:
+	case kHelErrDismissed:
+	case kHelErrBufferTooSmall:
+	case kHelErrRemoteFault:
+		std::println("{}:{}: IPC error from client: {}",
+				loc.file_name(), loc.line(), _helErrorString(error));
+		return std::unexpected{DispatchError::ipcError};
+	default:
+		logPanic("{}:{}: Unexpected IPC error: {}",
+				loc.file_name(), loc.line(), _helErrorString(error));
+	}
+}
 
 // Helper function for dispatchRequests().
 template <typename Message, typename Visitor, typename ...Args>
@@ -37,8 +68,8 @@ doDispatch(helix_ng::RecvInlineResult &recvHead, helix::BorrowedDescriptor conve
 inline async::result<DispatchError>
 dismissUnknownRequest(helix::BorrowedDescriptor conversation) {
 	auto [dismiss] = co_await helix_ng::exchangeMsgs(conversation, helix_ng::dismiss());
-	if (dismiss.error() != kHelErrNone)
-		co_return DispatchError::ipcError;
+	if (auto res = checkClientIpc(dismiss.error()); !res)
+		co_return res.error();
 	co_return DispatchError::malformedMessage;
 }
 
@@ -107,13 +138,13 @@ dispatchRequest(helix::BorrowedLane lane, Visitor &&visitor, Args &&...args) {
 	);
 
 	// Note: only accept can ever return in DispatchError::shutdown.
-	//       Failures in any other message item are always protocol violations (and hence ipcError).
+	//       Failures in any other message item are caused by the client.
 	if (accept.error() == kHelErrLaneShutdown || accept.error() == kHelErrEndOfLane)
 		co_return std::unexpected(DispatchError::shutdown);
 	if (accept.error() != kHelErrNone)
 		co_return std::unexpected(DispatchError::ipcError);
-	if (recvHead.error() != kHelErrNone)
-		co_return std::unexpected(DispatchError::ipcError);
+	if (auto res = checkClientIpc(recvHead.error()); !res)
+		co_return std::unexpected(res.error());
 
 	auto conversation = accept.descriptor();
 
@@ -171,13 +202,13 @@ dispatchRequest(helix::BorrowedLane lane, DetachHandlers, Visitor visitor, Args 
 	);
 
 	// Note: only accept can ever return in DispatchError::shutdown.
-	//       Failures in any other message item are always protocol violations (and hence ipcError).
+	//       Failures in any other message item are caused by the client.
 	if (accept.error() == kHelErrLaneShutdown || accept.error() == kHelErrEndOfLane)
 		co_return std::unexpected(DispatchError::shutdown);
 	if (accept.error() != kHelErrNone)
 		co_return std::unexpected(DispatchError::ipcError);
-	if (recvHead.error() != kHelErrNone)
-		co_return std::unexpected(DispatchError::ipcError);
+	if (auto res = checkClientIpc(recvHead.error()); !res)
+		co_return std::unexpected(res.error());
 
 	auto conversation = accept.descriptor();
 
@@ -254,11 +285,13 @@ dispatchTail(Message &msg, helix::BorrowedDescriptor conversation, bragi::preamb
 		std::forward<Items>(items)...
 	);
 
-	bool anyError = [&]<std::size_t ...Is>(std::index_sequence<Is...>) {
-		return ((results.template get<Is>().error() != kHelErrNone) || ...);
+	auto check = [&]<std::size_t ...Is>(std::index_sequence<Is...>) {
+		std::expected<void, DispatchError> res;
+		(void)((res = checkClientIpc(results.template get<Is>().error())) && ...);
+		return res;
 	}(std::make_index_sequence<1 + sizeof...(Items)>{});
-	if (anyError)
-		co_return std::unexpected(DispatchError::ipcError);
+	if (!check)
+		co_return std::unexpected(check.error());
 
 	bragi::limited_reader reader{tail.data(), tail.size()};
 	if (!msg.decode_tail(reader))
