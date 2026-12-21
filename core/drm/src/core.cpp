@@ -407,7 +407,7 @@ struct ServeDeviceVisitor {
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
 					helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
 				);
-				HEL_CHECK(send_resp.error());
+				FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			}
 
 			helix::UniqueLane local_lane, remote_lane;
@@ -431,10 +431,10 @@ struct ServeDeviceVisitor {
 				helix_ng::pushDescriptor(file->statusPageMemory(), kHelRightRead | kHelRightAssign),
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			);
-			HEL_CHECK(send_resp.error());
-			HEL_CHECK(push_pt.error());
-			HEL_CHECK(push_page.error());
-			HEL_CHECK(pull_posix_lane.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(push_pt.error()));
+			FRG_CO_TRY(checkClientIpc(push_page.error()));
+			FRG_CO_TRY(checkClientIpc(pull_posix_lane.error()));
 
 			// POSIX sends an equivalent lane on every open. Keep the first one: closing it would
 			// fail exchanges on it that were submitted but not yet processed by the kernel.
@@ -458,6 +458,8 @@ async::detached serveDrmDevice(std::shared_ptr<drm_core::Device> device,
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
 				co_return;
+			if(res.error() == DispatchError::conversationClosed)
+				continue;
 			std::cout << "core/drm: dispatch error" << std::endl;
 			continue;
 		}
