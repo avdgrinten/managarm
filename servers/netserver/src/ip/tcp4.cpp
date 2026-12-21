@@ -356,7 +356,7 @@ struct Tcp4Socket {
 				conversation,
 				helix_ng::sendBuffer(ser.data(), ser.size())
 			);
-			HEL_CHECK(send_resp.error());
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 
 			co_return {};
 		}
