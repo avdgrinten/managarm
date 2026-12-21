@@ -32,7 +32,7 @@ struct File {
 	async::result<std::expected<int64_t, Error>> seekEof(int64_t offset);
 
 	async::result<ReadResult> readSome(void *data, size_t max_length, async::cancellation_token);
-	async::result<size_t> writeSome(const void *data, size_t max_length);
+	async::result<std::expected<size_t, Error>> writeSome(const void *data, size_t max_length);
 
 	async::result<frg::expected<Error, PollWaitResult>>
 	pollWait(uint64_t sequence, int mask, async::cancellation_token cancellation = {});
@@ -40,7 +40,7 @@ struct File {
 	async::result<frg::expected<Error, PollStatusResult>>
 	pollStatus();
 
-	async::result<helix::UniqueDescriptor> accessMemory();
+	async::result<std::expected<helix::UniqueDescriptor, Error>> accessMemory();
 
 	static async::result<frg::expected<Error, File>> createSocket(helix::BorrowedLane lane,
 		int domain, int type, int proto, int flags);

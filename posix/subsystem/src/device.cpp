@@ -140,10 +140,16 @@ private:
 	writeAll(Process *, const void *data, size_t length) override {
 		size_t progress = 0;
 		while(progress < length) {
-			size_t chunk = co_await _file.writeSome(
+			auto chunk = co_await _file.writeSome(
 					reinterpret_cast<const char *>(data) + progress,
 					length - progress);
-			progress += chunk;
+			if(!chunk) {
+				// Like Linux, report partial writes; the next write returns the error.
+				if(progress)
+					co_return progress;
+				co_return chunk.error() | toPosixError;
+			}
+			progress += chunk.value();
 		}
 		co_return length;
 	}
@@ -202,7 +208,7 @@ private:
 
 	FutureMaybe<std::expected<helix::UniqueDescriptor, Error>> accessMemory() override {
 		auto memory = co_await _file.accessMemory();
-		co_return std::move(memory);
+		co_return std::move(memory).transform_error(toPosixError);
 	}
 
 	async::result<Error> synchronize(protocols::fs::SynchronizeFlags flags) override {

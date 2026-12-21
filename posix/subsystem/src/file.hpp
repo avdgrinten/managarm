@@ -835,7 +835,7 @@ struct PassthroughFile : File {
 
 	FutureMaybe<std::expected<helix::UniqueDescriptor, Error>> accessMemory() override {
 		auto memory = co_await _file.accessMemory();
-		co_return std::move(memory);
+		co_return std::move(memory).transform_error(toPosixError);
 	}
 
 	helix::BorrowedDescriptor getPassthroughLane() override {

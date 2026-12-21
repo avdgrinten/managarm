@@ -77,8 +77,10 @@ async::result<Error> synchronize(helix::BorrowedDescriptor lane, SynchronizeFlag
 	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
 		co_return e.error() | toFsProtoError;
 
-	auto resp = *bragi::parse_head_only<managarm::fs::SynchronizeResponse>(recvResp);
-	co_return resp.error() | toFsProtoError;
+	auto resp = bragi::parse_head_only<managarm::fs::SynchronizeResponse>(recvResp);
+	if(!resp)
+		co_return Error::ioError;
+	co_return resp->error() | toFsProtoError;
 }
 
 File::File(helix::UniqueDescriptor lane)
@@ -105,12 +107,12 @@ async::result<std::expected<int64_t, Error>> File::seekAbsolute(int64_t offset) 
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(buffer, recv_resp.actualLength());
+	if(!resp.ParseFromArray(buffer, recv_resp.actualLength()))
+		co_return std::unexpected{Error::ioError};
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return std::unexpected{resp.error() | toFsProtoError};
 	co_return resp.offset();
@@ -132,14 +134,15 @@ async::result<std::expected<int64_t, Error>> File::seekRelative(int64_t offset) 
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
-	auto resp = *bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
-	if(resp.error() != managarm::fs::Errors::SUCCESS)
-		co_return std::unexpected{resp.error() | toFsProtoError};
-	co_return resp.offset();
+	auto resp = bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
+	if(!resp)
+		co_return std::unexpected{Error::ioError};
+	if(resp->error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp->error() | toFsProtoError};
+	co_return resp->offset();
 }
 
 async::result<std::expected<int64_t, Error>> File::seekEof(int64_t offset) {
@@ -158,14 +161,15 @@ async::result<std::expected<int64_t, Error>> File::seekEof(int64_t offset) {
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
-	auto resp = *bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
-	if(resp.error() != managarm::fs::Errors::SUCCESS)
-		co_return std::unexpected{resp.error() | toFsProtoError};
-	co_return resp.offset();
+	auto resp = bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
+	if(!resp)
+		co_return std::unexpected{Error::ioError};
+	if(resp->error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp->error() | toFsProtoError};
+	co_return resp->offset();
 }
 
 async::result<ReadResult>
@@ -190,24 +194,25 @@ File::readSome(void *data, size_t max_length, async::cancellation_token ct) {
 
 	// Fails if the server closed the lane (e.g., because the file was closed meanwhile).
 	if(auto e = checkServerIpc({offer.error(), send_req.error(), imbue_creds.error(),
-			recv_resp.error(), recv_data.error()}); !e)
+			recv_resp.error()}); !e)
 		co_return std::unexpected{e.error() | toFsProtoError};
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(buffer, recv_resp.actualLength());
+	if(!resp.ParseFromArray(buffer, recv_resp.actualLength()))
+		co_return std::unexpected{Error::ioError};
+	// Servers do not necessarily send data on failure.
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
+
+	if(auto e = checkServerIpc(recv_data.error()); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 	auto actualLength = recv_data.actualLength();
-
-	if (resp.error() == managarm::fs::Errors::INTERRUPTED)
-		co_return std::unexpected{Error::interrupted};
-
-	if (resp.error() == managarm::fs::Errors::END_OF_FILE || (max_length && actualLength == 0))
+	if(max_length && actualLength == 0)
 		co_return std::unexpected{Error::endOfFile};
-
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
 	co_return actualLength;
 }
 
-async::result<size_t> File::writeSome(const void *data, size_t maxLength) {
+async::result<std::expected<size_t, Error>> File::writeSome(const void *data, size_t maxLength) {
 	managarm::fs::WriteRequest req;
 	req.set_size(maxLength);
 
@@ -222,18 +227,18 @@ async::result<size_t> File::writeSome(const void *data, size_t maxLength) {
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(imbueCreds.error());
-	HEL_CHECK(sendData.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), imbueCreds.error(),
+			sendData.error(), recvResp.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recvResp.data(), recvResp.length());
+	if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+		co_return std::unexpected{Error::ioError};
 	recvResp.reset();
 	if(resp.error() == managarm::fs::Errors::END_OF_FILE)
 		co_return 0;
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
 	co_return resp.size();
 }
 
@@ -261,7 +266,8 @@ async::result<frg::expected<Error, PollWaitResult>> File::pollWait(uint64_t sequ
 		co_return e.error() | toFsProtoError;
 
 	managarm::fs::FilePollResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.size());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.size()))
+		co_return Error::ioError;
 
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return static_cast<Error>(resp.error());
@@ -284,19 +290,19 @@ async::result<frg::expected<Error, PollStatusResult>> File::pollStatus() {
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(buffer, recv_resp.actualLength());
+	if(!resp.ParseFromArray(buffer, recv_resp.actualLength()))
+		co_return Error::ioError;
 
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return static_cast<Error>(resp.error());
 	co_return PollStatusResult(resp.sequence(), resp.status());
 }
 
-async::result<helix::UniqueDescriptor> File::accessMemory() {
+async::result<std::expected<helix::UniqueDescriptor, Error>> File::accessMemory() {
 	managarm::fs::CntRequest req;
 	req.set_req_type(managarm::fs::CntReqType::MMAP);
 
@@ -315,14 +321,18 @@ async::result<helix::UniqueDescriptor> File::accessMemory() {
 			)
 		);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
-	HEL_CHECK(recv_memory.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(buffer, recv_resp.actualLength());
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
+	if(!resp.ParseFromArray(buffer, recv_resp.actualLength()))
+		co_return std::unexpected{Error::ioError};
+	// Servers do not push the memory on failure.
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
+
+	if(auto e = checkServerIpc(recv_memory.error()); !e)
+		co_return std::unexpected{e.error() | toFsProtoError};
 	co_return recv_memory.descriptor();
 }
 
@@ -344,18 +354,18 @@ async::result<frg::expected<Error, File>> File::createSocket(helix::BorrowedLane
 			helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return static_cast<Error>(resp.error());
 
-	HEL_CHECK(pull_ctrl.error());
-	HEL_CHECK(pull_pt.error());
+	if(auto e = checkServerIpc({pull_ctrl.error(), pull_pt.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	File file{pull_pt.descriptor()};
 	file.ctrlLane_ = pull_ctrl.descriptor();
@@ -376,14 +386,13 @@ async::result<Error> File::connect(const struct sockaddr *addr_ptr, socklen_t ad
 	    )
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(imbue_creds.error());
-	HEL_CHECK(send_addr.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), imbue_creds.error(),
+			send_addr.error(), recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 
 	co_return static_cast<Error>(resp.error());
@@ -409,16 +418,13 @@ File::sendto(const void *buf, size_t len, int flags, const struct sockaddr *addr
 	        )
 	    );
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_head.error());
-	HEL_CHECK(send_tail.error());
-	HEL_CHECK(send_data.error());
-	HEL_CHECK(imbue_creds.error());
-	HEL_CHECK(send_addr.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_head.error(), send_tail.error(),
+			send_data.error(), imbue_creds.error(), send_addr.error(), recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::SendMsgReply resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
@@ -448,17 +454,20 @@ File::recvfrom(void *buf, size_t len, int flags, struct sockaddr *addr_ptr, sock
 	        )
 	    );
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(imbue_creds.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), imbue_creds.error(),
+			recv_resp.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	managarm::fs::RecvMsgReply resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return static_cast<Error>(resp.error());
+
+	if(auto e = checkServerIpc({recv_addr.error(), recv_data.error(), recv_ctrl.error()}); !e)
+		co_return e.error() | toFsProtoError;
 
 	co_return resp.ret_val();
 }
