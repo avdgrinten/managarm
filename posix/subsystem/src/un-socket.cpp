@@ -145,6 +145,7 @@ public:
 		// Dropped after releasing the mutex: packets can carry files, whose disposal can
 		// close other sockets.
 		std::deque<Packet> packets;
+		std::shared_ptr<MountView> bindMount;
 		smarter::shared_ptr<FsNode> bindNode;
 		std::vector<smarter::shared_ptr<OpenFile>> wake;
 		{
@@ -159,6 +160,7 @@ public:
 				assert(it != globalBindMap.end() && it->second == this);
 				globalBindMap.erase(it);
 				bindNode = std::move(_bindNode);
+				bindMount = std::move(_bindMount);
 			}
 
 			if(_currentState == State::connected) {
@@ -866,6 +868,7 @@ public:
 			if(!res.second)
 				co_return protocols::fs::Error::addressInUse;
 			_bindNode = node->getTarget();
+			_bindMount = resolver.currentView();
 			_nameType = nameType;
 			_sockpath = std::move(sockpath);
 			co_return protocols::fs::Error::none;
@@ -1362,6 +1365,9 @@ private:
 
 	// Protected by unSocketMutex.
 	std::string _sockpath;
+
+	// Protected by unSocketMutex.
+	std::shared_ptr<MountView> _bindMount;
 
 	// Node that we are bound to, keeps our globalBindMap key alive.
 	// Protected by unSocketMutex.

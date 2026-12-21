@@ -7,18 +7,19 @@
 #include <linux/limits.h>
 #include <algorithm>
 #include <iostream>
+#include <map>
 
 namespace requests {
 
 namespace {
 
 void collectSuperblocks(const std::shared_ptr<MountView> &mount,
-		std::set<FsSuperblock *> &superblocks) {
+		std::map<FsSuperblock *, std::shared_ptr<MountView>> &superblocks) {
 	auto origin = mount->getOrigin();
 	if(origin) {
 		auto target = origin->getTarget();
 		if(target)
-			superblocks.insert(target->superblock());
+			superblocks.try_emplace(target->superblock(), mount);
 	}
 
 	for(auto &child : mount->mounts())
@@ -1114,9 +1115,9 @@ HandleRequest::operator()(managarm::posix::SynchronizeRequest &&req,
 	} else if(req.scope() == managarm::posix::SynchronizeScope::ALL) {
 		auto devices = blockRegistry.devices();
 
-		std::set<FsSuperblock *> superblocks;
+		std::map<FsSuperblock *, std::shared_ptr<MountView>> superblocks;
 		collectSuperblocks(rootPath().first, superblocks);
-		for(auto superblock : superblocks) {
+		for(auto &[superblock, view] : superblocks) {
 			// Synchronizing a block device also covers the file system mounted on it.
 			auto devno = superblock->deviceNumber();
 			DeviceId id(major(devno), minor(devno));

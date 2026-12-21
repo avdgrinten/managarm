@@ -23,6 +23,14 @@ void LinkReclaimer::touch(LinkMetaObjectBase *meta) {
 	_lru.push_front(meta);
 }
 
+void LinkReclaimer::setCapacity(size_t capacity) {
+	std::unique_lock lock{_mutex};
+
+	_capacity = capacity;
+	trim();
+	runDestructors(lock);
+}
+
 void LinkReclaimer::reclaim(LinkMetaObjectBase *meta) {
 	std::unique_lock lock{_mutex};
 	if(meta->reclaimState == LinkMetaObjectBase::ReclaimState::destructing)

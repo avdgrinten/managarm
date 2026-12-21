@@ -89,6 +89,8 @@ struct LinkReclaimer {
 	// Links that are still referenced elsewhere are reclaimed once these external references go away.
 	void reclaim(LinkMetaObjectBase *meta);
 
+	void setCapacity(size_t capacity);
+
 protected:
 	~LinkReclaimer() = default;
 

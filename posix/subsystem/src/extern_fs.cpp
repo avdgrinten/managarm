@@ -169,6 +169,8 @@ struct Superblock final : FsSuperblock, LinkReclaimer {
 		return fsType_;
 	}
 
+	async::result<bool> inactive() override;
+
 	dev_t deviceNumber() override {
 		if(!device_)
 			return makedev(0, deviceMinor_);
@@ -1335,6 +1337,45 @@ Superblock::Superblock(helix::UniqueLane lane, std::shared_ptr<UnixDevice> devic
 		_nameCacheBuckets.resize(nameCacheBuckets);
 	if(!device_)
 		deviceMinor_ = allocateUnnamedDeviceId();
+}
+
+async::result<bool> Superblock::inactive() {
+	// TODO: this is to prevent sysfs from being destroyed.
+	// In the future, as part of bind mount work, this would be better implemented as a permanent hold for sysfs.
+	if(!device_)
+		co_return false;
+
+	setCapacity(0);
+
+	bool empty;
+	{
+		std::lock_guard lock{_mutex};
+		empty = _activeStructural.empty() && _activePeripheralNodes.empty() && _activeLinks.empty();
+	}
+	if(!empty) {
+		std::cout << "posix: Failed to inactive a " << fsType_ << " superblock. Please open a bug report." << std::endl;
+		setCapacity(nameCacheCapacity);
+		co_return false;
+	}
+
+	managarm::fs::UnmountRequest req;
+
+	auto [offer, sendReq, recvResp] = co_await helix_ng::exchangeMsgs(_lane,
+		helix_ng::offer(
+			helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+			helix_ng::recvInline())
+	);
+	HEL_CHECK(offer.error());
+	HEL_CHECK(sendReq.error());
+	HEL_CHECK(recvResp.error());
+
+	auto resp = bragi::parse_head_only<managarm::fs::UnmountResponse>(recvResp);
+	recvResp.reset();
+	assert(resp);
+	if(resp->error() != managarm::fs::Errors::SUCCESS)
+		std::cout << "posix: Failed to unmount " << fsType_ << " superblock" << std::endl;
+
+	co_return true;
 }
 
 async::result<Error> Superblock::synchronize(protocols::fs::SynchronizeFlags flags) {
