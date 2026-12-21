@@ -24,13 +24,13 @@ HypervisorPageSpace::~HypervisorPageSpace() {
 Operations::Operations(HypervisorPageSpace *pageSpace) : pageSpace_{pageSpace} {}
 
 void Operations::retire(RetireNode *node) {
-	asm volatile("hfence.gvma");
+	asm volatile("hfence.gvma" : : : "memory");
 	node->complete();
 }
 
 bool Operations::submitShootdown(ShootNode *node) {
 	for (VirtualAddr i = node->address; i < node->address + node->size; i += kPageSize) {
-		asm volatile("hfence.gvma %0" : : "r"(i >> 2));
+		asm volatile("hfence.gvma %0" : : "r"(i >> 2) : "memory");
 	}
 
 	node->complete();
