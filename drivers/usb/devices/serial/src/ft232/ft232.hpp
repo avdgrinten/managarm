@@ -8,9 +8,9 @@
 struct Ft232 final : Controller {
 	Ft232(protocols::usb::Device hw) : Controller{std::move(hw)} {};
 
-	async::result<void> initialize() override;
+	async::result<frg::expected<protocols::usb::UsbError>> initialize() override;
 	async::result<protocols::usb::UsbError> send(protocols::usb::BulkTransfer transfer) override;
-	async::result<void> setConfiguration(struct termios &new_config) override;
+	async::result<frg::expected<protocols::usb::UsbError>> setConfiguration(struct termios &new_config) override;
 
 	size_t sendFifoSize() override;
 
