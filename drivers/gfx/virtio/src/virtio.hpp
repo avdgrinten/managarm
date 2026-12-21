@@ -13,6 +13,7 @@
 #include <async/oneshot-event.hpp>
 #include <async/mutex.hpp>
 #include <async/result.hpp>
+#include <core/dispatch.hpp>
 #include <core/drm/core.hpp>
 #include <core/drm/range-allocator.hpp>
 #include <core/virtio/core.hpp>
@@ -249,7 +250,7 @@ private:
 	async::result<managarm::fs::Errors> _ioctlResourceCreate(File &file,
 			managarm::fs::DrmVirtgpuResourceCreateRequest &req,
 			managarm::fs::DrmVirtgpuResourceCreateReply &resp);
-	async::result<managarm::fs::Errors> _ioctlExecbuffer(File &file,
+	async::result<std::expected<managarm::fs::Errors, DispatchError>> _ioctlExecbuffer(File &file,
 			managarm::fs::DrmVirtgpuExecbufferRequest &req, managarm::fs::DrmVirtgpuExecbufferReply &resp,
 			helix::BorrowedDescriptor conversation);
 	async::result<managarm::fs::Errors> _ioctlTransfer(File &file,
