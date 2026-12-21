@@ -9,6 +9,7 @@
 #include <async/result.hpp>
 #include <frg/expected.hpp>
 #include <hel.h>
+#include <core/ipc-errors.hpp>
 #include <protocols/fs/common.hpp>
 #include <protocols/fs/server.hpp>
 #include <protocols/fs/client.hpp>
@@ -285,6 +286,15 @@ struct ToPosixError {
 	auto operator() (E e) const { return e | *this; }
 };
 constexpr ToPosixError toPosixError;
+
+inline Error operator|(ServerIpcError e, ToPosixError) {
+	switch(e) {
+		case ServerIpcError::serverGone: return Error::ioError;
+		case ServerIpcError::notSupported: return Error::notSupported;
+		case ServerIpcError::cancelled: return Error::interrupted;
+		case ServerIpcError::protocolViolation: return Error::ioError;
+	}
+}
 
 inline Error operator|(protocols::fs::Error e, ToPosixError) {
 	switch(e) {
