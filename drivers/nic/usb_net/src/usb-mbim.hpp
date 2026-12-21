@@ -28,13 +28,13 @@ struct UsbMbimNic : UsbNic {
 		protocols::usb::Interface intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
 		size_t config_index);
 
-	async::result<void> initialize() override;
+	async::result<frg::expected<protocols::usb::UsbError>> initialize() override;
 	async::detached receiveEncapsulated();
 	async::detached listenForNotifications() override;
 
 	async::result<void> send(nic::PacketBuffer packet) override;
 
-	async::result<void> writeCommand(arch::dma_buffer_view request);
+	async::result<frg::expected<protocols::usb::UsbError>> writeCommand(arch::dma_buffer_view request);
 private:
 	async::detached receiveFrames();
 

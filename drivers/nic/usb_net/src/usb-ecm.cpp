@@ -20,7 +20,12 @@ async::detached UsbEcmNic::listenForNotifications() {
 		arch::dma_buffer report{device_.bufferPool(), 16};
 		protocols::usb::InterruptTransfer transfer{protocols::usb::XferFlags::kXferToHost, report};
 		transfer.allowShortPackets = true;
-		auto length = (co_await ctrl_ep_.transfer(transfer)).unwrap();
+		auto lengthOrError = co_await ctrl_ep_.transfer(transfer);
+		if(!lengthOrError) {
+			giveUp(lengthOrError.error());
+			co_return;
+		}
+		auto length = lengthOrError.value();
 
 		assert(length >= sizeof(NotificationHeader));
 
@@ -30,7 +35,7 @@ async::detached UsbEcmNic::listenForNotifications() {
 			using Notification = NotificationHeader::Notification;
 
 			case Notification::NETWORK_CONNECTION:
-				l1_up_ = (notification->wValue == 1);
+				l1_up_ = !failed_ && notification->wValue == 1;
 				break;
 			case Notification::CONNECTION_SPEED_CHANGE: {
 				auto change = reinterpret_cast<protocols::usb::CdcConnectionSpeedChange *>(report.subview(sizeof(protocols::usb::CdcNotificationHeader)).data());
@@ -47,7 +52,7 @@ async::detached UsbEcmNic::listenForNotifications() {
 	co_return;
 }
 
-async::result<void> UsbEcmNic::initialize() {
+async::result<frg::expected<protocols::usb::UsbError>> UsbEcmNic::initialize() {
 	arch::dma_object<protocols::usb::SetupPacket> ctrl_msg{&dmaPool_};
 	ctrl_msg->type = protocols::usb::setup_type::byClass | protocols::usb::setup_type::targetInterface;
 	ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::SET_ETHERNET_PACKET_FILTER);
@@ -58,9 +63,10 @@ async::result<void> UsbEcmNic::initialize() {
 	auto res = co_await device_.transfer(protocols::usb::ControlTransfer{
 		protocols::usb::kXferToDevice, ctrl_msg, {}
 	});
-	assert(res);
+	if(!res)
+		co_return res.error();
 
-	auto config_val = (co_await device_.currentConfigurationValue()).value();
+	auto config_val = FRG_CO_TRY(co_await device_.currentConfigurationValue());
 
 	mbus_ng::Properties descriptor = {
 		{"drvcore.mbus-parent", mbus_ng::StringItem{std::to_string(entity_)}},
@@ -108,6 +114,8 @@ async::result<void> UsbEcmNic::initialize() {
 
 	listenForNotifications();
 	receiveFrames();
+
+	co_return frg::success;
 }
 
 async::detached UsbEcmNic::receiveFrames() {
@@ -116,7 +124,10 @@ async::detached UsbEcmNic::receiveFrames() {
 
 	while(true) {
 		auto res = co_await data_in_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToHost, buffer});
-		assert(res);
+		if(!res) {
+			giveUp(res.error());
+			co_return;
+		}
 
 		if(res.value() != 0)
 			feedPacket(buffer.subview(0, res.value()));
@@ -125,8 +136,8 @@ async::detached UsbEcmNic::receiveFrames() {
 
 async::result<void> UsbEcmNic::send(nic::PacketBuffer packet) {
 	auto payload = packet.view();
-	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, payload});
-	assert(res);
+	// Like on other lossy links, the frame is lost if the transfer fails.
+	(void)co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, payload});
 	co_return;
 }
 

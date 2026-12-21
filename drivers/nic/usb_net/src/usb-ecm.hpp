@@ -9,7 +9,7 @@ struct UsbEcmNic : UsbNic {
 		protocols::usb::Interface ctrl_intf, protocols::usb::Endpoint ctrl_ep,
 		protocols::usb::Interface intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out);
 
-	async::result<void> initialize() override;
+	async::result<frg::expected<protocols::usb::UsbError>> initialize() override;
 	async::detached listenForNotifications() override;
 
 	async::result<void> send(nic::PacketBuffer packet) override;
