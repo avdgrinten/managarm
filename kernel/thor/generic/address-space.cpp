@@ -855,8 +855,14 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 
 		// Calling touchRange() on stale mappings is allowed,
 		// so we do not enter a critical section here.
-		FRG_CO_TRY(co_await mapping->view->touchRange(
-				mapping->viewOffset + offset, kPageSize, fetchFlags, ct));
+		auto touchOutcome = co_await mapping->view->touchRange(
+				mapping->viewOffset + offset, kPageSize, fetchFlags, ct);
+		if(!touchOutcome) {
+			// Distinguish missing pages from addresses without a mapping.
+			if(touchOutcome.error() == Error::fault)
+				co_return Error::noBacking;
+			co_return touchOutcome.error();
+		}
 
 		auto caching = cachingOverride(mapping->slice->getCachingFlags());
 

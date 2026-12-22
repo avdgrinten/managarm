@@ -123,6 +123,7 @@ HelError translateError(Error error) {
 	case Error::endOfLane: return kHelErrEndOfLane;
 	case Error::dismissed: return kHelErrDismissed;
 	case Error::fault: return kHelErrFault;
+	case Error::noBacking: return kHelErrFault;
 	case Error::remoteFault: return kHelErrRemoteFault;
 	case Error::noMemory: return kHelErrNoMemory;
 	case Error::noHardwareSupport: return kHelErrNoHardwareSupport;
@@ -3140,6 +3141,9 @@ HelError helLoadRegisters(HelHandle handle, int set, void *image) {
 				break;
 			case thor::PageFaultType::OutOfMemory:
 				regs[1] = kHelPageFaultOutOfMemory;
+				break;
+			case thor::PageFaultType::NoBacking:
+				regs[1] = kHelPageFaultNoBacking;
 				break;
 			case thor::PageFaultType::None:
 				regs[1] = 0;

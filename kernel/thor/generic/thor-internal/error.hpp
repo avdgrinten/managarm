@@ -17,6 +17,8 @@ enum class [[nodiscard]] Error {
 	endOfLane,
 	dismissed,
 	fault,
+	// The address is mapped but the memory object does not provide a page for it.
+	noBacking,
 	remoteFault,
 	noMemory,
 	noHardwareSupport,

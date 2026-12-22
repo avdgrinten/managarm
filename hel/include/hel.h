@@ -633,7 +633,10 @@ enum HelRegisterSets {
 enum HelPageFaultFlags {
 	kHelPageFaultMapError = 1,
 	kHelPageFaultAccessError = 2,
-	kHelPageFaultOutOfMemory = 3
+	kHelPageFaultOutOfMemory = 3,
+	//! The address is mapped but the memory object does not provide a page for it
+	//! (e.g., since it is past the end of the object).
+	kHelPageFaultNoBacking = 4
 };
 
 //! Register-related information returned by helQueryRegisterInfo

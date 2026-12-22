@@ -523,6 +523,7 @@ void handlePageFault(FaultImageAccessor image, uintptr_t address, Word errorCode
 		case Error::fault: info.pageFaultType = PageFaultType::NotMapped; break;
 		case Error::badPermissions: info.pageFaultType = PageFaultType::BadPermissions; break;
 		case Error::noMemory: info.pageFaultType = PageFaultType::OutOfMemory; break;
+		case Error::noBacking: info.pageFaultType = PageFaultType::NoBacking; break;
 		default:
 			info.pageFaultType = PageFaultType::None;
 			infoLogger() << "thor: unhandled page fault error 0x" << frg::hex_fmt{std::to_underlying(handledError.error())} << frg::endlog;
