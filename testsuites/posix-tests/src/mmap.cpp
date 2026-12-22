@@ -728,23 +728,227 @@ DEFINE_TEST(mremap_fixed_mapping, ([] {
 	}
 }))
 
-// Managarm does not support these yet, but they must fail gracefully.
-DEFINE_TEST(mremap_anonymous_and_partial, ([] {
-	for (int sharing : {MAP_PRIVATE, MAP_SHARED}) {
-		for (size_t offset : {size_t{0}, pageSize}) {
-			void *mem = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | sharing, -1, 0);
-			assert_errno("mmap", mem != MAP_FAILED);
-			auto old = static_cast<volatile unsigned char *>(offsetBy(mem, offset));
-			*old = 0xA5;
-
-			void *moved = mremap(offsetBy(mem, offset), pageSize, pageSize * 3, MREMAP_MAYMOVE);
-			if (moved != MAP_FAILED) {
-				assert(*static_cast<volatile unsigned char *>(moved) == 0xA5);
-				assert_errno("munmap", !munmap(moved, pageSize * 3));
-			} else {
-				assert(*old == 0xA5);
-			}
-			assert_errno("munmap", !munmap(mem, pageSize * 2));
-		}
+namespace {
+	volatile unsigned char &at(void *mem, size_t page) {
+		return static_cast<volatile unsigned char *>(mem)[page * pageSize];
 	}
+
+	void *mapPages(size_t pages, int flags, int fd = -1) {
+		void *mem = mmap(nullptr, pages * pageSize, PROT_READ | PROT_WRITE, flags, fd, 0);
+		assert_errno("mmap", mem != MAP_FAILED);
+		return mem;
+	}
+
+	void *remapPages(void *mem, size_t oldPages, size_t newPages) {
+		void *moved = mremap(mem, oldPages * pageSize, newPages * pageSize, MREMAP_MAYMOVE);
+		assert_errno("mremap", moved != MAP_FAILED);
+		return moved;
+	}
+
+	void unmapPages(void *mem, size_t pages) {
+		assert_errno("munmap", !munmap(mem, pages * pageSize));
+	}
+} // namespace anonymous
+
+DEFINE_TEST(mremap_grow_repeatedly, ([] {
+	void *mem = mapPages(1, MAP_ANONYMOUS | MAP_PRIVATE);
+	at(mem, 0) = 1;
+	for (size_t pages = 1; pages < 256; pages *= 2) {
+		// Growing in place is not always possible.
+		void *obstacle = nullptr;
+		if (pages & 0x55) {
+			obstacle = mmap(offsetBy(mem, pages * pageSize), pageSize, PROT_READ,
+					MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+			assert_errno("mmap", obstacle != MAP_FAILED);
+		}
+
+		mem = remapPages(mem, pages, pages * 2);
+		for (size_t i = 0; i < pages; i++)
+			assert(at(mem, i) == static_cast<unsigned char>(i + 1));
+		for (size_t i = pages; i < pages * 2; i++) {
+			assert(!at(mem, i));
+			at(mem, i) = i + 1;
+		}
+		if (obstacle)
+			unmapPages(obstacle, 1);
+	}
+
+	assert(remapPages(mem, 256, 256) == mem);
+	assert(remapPages(mem, 256, 3) == mem);
+	assert(at(mem, 2) == 3);
+	runChecks([&] {
+		assert(ensureNotReadable(offsetBy(mem, 3 * pageSize)));
+	});
+	unmapPages(mem, 3);
+}))
+
+// Pages that were unmapped must not reappear.
+DEFINE_TEST(mremap_grow_after_unmap, ([] {
+	for (bool shrink : {false, true}) {
+		void *mem = mapPages(4, MAP_ANONYMOUS | MAP_PRIVATE);
+		for (size_t i = 0; i < 4; i++)
+			at(mem, i) = 0xA5;
+
+		if (shrink) {
+			assert(remapPages(mem, 4, 1) == mem);
+		} else {
+			unmapPages(offsetBy(mem, pageSize), 3);
+		}
+		mem = remapPages(mem, 1, 4);
+
+		assert(at(mem, 0) == 0xA5);
+		for (size_t i = 1; i < 4; i++)
+			assert(!at(mem, i));
+		unmapPages(mem, 4);
+	}
+}))
+
+DEFINE_TEST(mremap_grow_part, ([] {
+	void *mem = mapPages(4, MAP_ANONYMOUS | MAP_PRIVATE);
+	for (size_t i = 0; i < 4; i++)
+		at(mem, i) = i + 1;
+
+	void *moved = remapPages(offsetBy(mem, pageSize), 1, 3);
+	assert(at(moved, 0) == 2);
+	assert(!at(moved, 1) && !at(moved, 2));
+	for (size_t i = 0; i < 3; i++)
+		at(moved, i) = 0xA5;
+
+	assert(at(mem, 0) == 1 && at(mem, 2) == 3 && at(mem, 3) == 4);
+	runChecks([&] {
+		assert(ensureNotReadable(offsetBy(mem, pageSize)));
+		assert(ensureReadable(offsetBy(mem, 2 * pageSize)));
+		assert(at(moved, 0) == 0xA5 && at(moved, 2) == 0xA5);
+	});
+
+	// Grow the remaining part before the hole as well.
+	void *first = remapPages(mem, 1, 4);
+	assert(at(first, 0) == 1);
+	for (size_t i = 1; i < 4; i++)
+		assert(!at(first, i));
+
+	unmapPages(first, 4);
+	unmapPages(moved, 3);
+	if (first != mem)
+		unmapPages(mem, 1);
+	unmapPages(offsetBy(mem, 2 * pageSize), 2);
+}))
+
+DEFINE_TEST(mremap_multiple_protections, ([] {
+	void *mem = mapPages(3, MAP_ANONYMOUS | MAP_PRIVATE);
+	for (size_t i = 0; i < 3; i++)
+		at(mem, i) = i + 1;
+	assert_errno("mprotect", !mprotect(offsetBy(mem, pageSize), pageSize, PROT_READ));
+
+	// Only a single mapping can grow.
+	assert(mremap(mem, 3 * pageSize, 4 * pageSize, MREMAP_MAYMOVE) == MAP_FAILED);
+
+	void *moved = remapPages(offsetBy(mem, pageSize), 1, 2);
+	assert(at(moved, 0) == 2 && !at(moved, 1));
+	runChecks([&] {
+		assert(ensureNotWritable(moved));
+		assert(ensureNotWritable(offsetBy(moved, pageSize)));
+	});
+	assert(at(mem, 0) == 1 && at(mem, 2) == 3);
+	unmapPages(moved, 2);
+	unmapPages(mem, 3);
+
+	// The part that is unmapped by shrinking can span multiple mappings.
+	mem = mapPages(3, MAP_ANONYMOUS | MAP_PRIVATE);
+	assert_errno("mprotect", !mprotect(offsetBy(mem, pageSize), pageSize, PROT_READ));
+	assert(remapPages(mem, 3, 1) == mem);
+	runChecks([&] {
+		assert(ensureWritable(mem));
+		assert(ensureNotReadable(offsetBy(mem, pageSize)));
+		assert(ensureNotReadable(offsetBy(mem, 2 * pageSize)));
+	});
+	unmapPages(mem, 1);
+}))
+
+DEFINE_TEST(mremap_private_file, ([] {
+	int fd = openTestFile(4 * pageSize);
+	for (size_t i = 0; i < 4; i++) {
+		unsigned char value = i + 1;
+		assert_errno("pwrite", pwrite(fd, &value, 1, i * pageSize) == 1);
+	}
+
+	void *mem = mapPages(2, MAP_PRIVATE, fd);
+	at(mem, 0) = 0xA5;
+	at(mem, 1) = 0xA5;
+	unmapPages(offsetBy(mem, pageSize), 1);
+
+	mem = remapPages(mem, 1, 5);
+	assert(at(mem, 0) == 0xA5);
+	for (size_t i = 1; i < 4; i++)
+		assert(at(mem, i) == i + 1);
+	assert(raisesSigbus(offsetBy(mem, 4 * pageSize), false));
+
+	at(mem, 3) = 0xA5;
+	unsigned char value;
+	assert_errno("pread", pread(fd, &value, 1, 3 * pageSize) == 1);
+	assert(value == 4);
+
+	unmapPages(mem, 5);
+	close(fd);
+}))
+
+DEFINE_TEST(mremap_shared_anonymous, ([] {
+	void *mem = mapPages(2, MAP_ANONYMOUS | MAP_SHARED);
+	at(mem, 0) = 1;
+	at(mem, 1) = 2;
+
+	pid_t pid = fork();
+	assert_errno("fork", pid != -1);
+	if (!pid) {
+		void *moved = remapPages(mem, 1, 3);
+		assert(at(moved, 0) == 1 && at(moved, 1) == 2);
+		at(moved, 1) = 3;
+		// The memory itself does not grow.
+		assert(raisesSigbus(offsetBy(moved, 2 * pageSize), true));
+		_exit(0);
+	}
+
+	int status;
+	assert_errno("waitpid", waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && !WEXITSTATUS(status));
+	assert(at(mem, 0) == 1 && at(mem, 1) == 3);
+	unmapPages(mem, 2);
+}))
+
+DEFINE_TEST(mremap_after_fork, ([] {
+	void *mem = mapPages(3, MAP_ANONYMOUS | MAP_PRIVATE);
+	for (size_t i = 0; i < 3; i++)
+		at(mem, i) = i + 1;
+	// Split the mapping such that its parts share their memory.
+	assert_errno("mprotect", !mprotect(offsetBy(mem, 2 * pageSize), pageSize, PROT_READ));
+
+	runChecks([&] {
+		void *moved = remapPages(mem, 2, 4);
+		assert(at(moved, 0) == 1 && at(moved, 1) == 2);
+		assert(!at(moved, 2) && !at(moved, 3));
+		at(moved, 0) = 0xA5;
+		at(moved, 2) = 0xA5;
+		assert(at(mem, 2) == 3);
+		unmapPages(moved, 4);
+	});
+	unmapPages(offsetBy(mem, 2 * pageSize), 1);
+}))
+
+DEFINE_TEST(mremap_grow_after_replacement, ([] {
+	void *mem = mapPages(4, MAP_ANONYMOUS | MAP_PRIVATE);
+	for (size_t i = 0; i < 4; i++)
+		at(mem, i) = 0xA5;
+
+	void *tail = offsetBy(mem, 2 * pageSize);
+	void *replacement = mmap(tail, 2 * pageSize, PROT_READ,
+			MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED, -1, 0);
+	assert_errno("mmap", replacement == tail);
+	assert(!at(mem, 2) && !at(mem, 3));
+	unmapPages(replacement, 2);
+
+	// There is enough space to grow in place.
+	assert(remapPages(mem, 2, 4) == mem);
+	assert(at(mem, 0) == 0xA5 && at(mem, 1) == 0xA5);
+	assert(!at(mem, 2) && !at(mem, 3));
+	unmapPages(mem, 4);
 }))
