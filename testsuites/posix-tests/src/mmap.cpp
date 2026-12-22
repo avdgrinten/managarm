@@ -652,3 +652,99 @@ DEFINE_TEST(mmap_invalid_offsets, ([] {
 	}
 	close(fd);
 }))
+
+DEFINE_TEST(mmap_unusable_hints, ([] {
+	auto wrapping = reinterpret_cast<void *>(-pageSize);
+	for (int sharing : {MAP_PRIVATE, MAP_SHARED}) {
+		for (size_t size : {pageSize, pageSize * 2}) {
+			// Without MAP_FIXED, the address is only a hint.
+			void *mem = mmap(wrapping, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | sharing, -1, 0);
+			assert_errno("mmap", mem != MAP_FAILED);
+			assert(ensureWritable(mem));
+			assert_errno("munmap", !munmap(mem, size));
+
+			errno = 0;
+			assert(mmap(wrapping, size, PROT_READ, MAP_ANONYMOUS | MAP_FIXED | sharing, -1, 0) == MAP_FAILED);
+			assert(errno == ENOMEM);
+		}
+	}
+}))
+
+// Privileged processes can map address zero on Linux.
+#if !defined(__linux__)
+DEFINE_TEST(mmap_fixed_null, ([] {
+	for (int fixed : {MAP_FIXED, MAP_FIXED_NOREPLACE}) {
+		errno = 0;
+		assert(mmap(nullptr, pageSize, PROT_READ, MAP_ANONYMOUS | MAP_PRIVATE | fixed, -1, 0) == MAP_FAILED);
+		assert(errno == EPERM);
+	}
+}))
+#endif
+
+DEFINE_TEST(mremap_invalid_arguments, ([] {
+	int fd = openTestFile(pageSize);
+	void *mem = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	assert_errno("mmap", mem != MAP_FAILED);
+	*static_cast<volatile unsigned char *>(mem) = 0xA5;
+
+	for (size_t size : {size_t{0}, SIZE_MAX}) {
+		errno = 0;
+		assert(mremap(mem, pageSize, size, MREMAP_MAYMOVE) == MAP_FAILED);
+		assert(errno == EINVAL);
+	}
+
+	errno = 0;
+	assert(mremap(offsetBy(mem, 1), pageSize, pageSize * 2, MREMAP_MAYMOVE) == MAP_FAILED);
+	assert(errno == EINVAL);
+
+	// The error depends on the version of Linux.
+	assert(mremap(mem, pageSize, SIZE_MAX / 2 & ~(pageSize - 1), MREMAP_MAYMOVE) == MAP_FAILED);
+
+	// The rejected calls must leave the mapping intact.
+	assert(*static_cast<volatile unsigned char *>(mem) == 0xA5);
+	assert_errno("munmap", !munmap(mem, pageSize));
+	close(fd);
+}))
+
+DEFINE_TEST(mremap_fixed_mapping, ([] {
+	for (int fixed : {MAP_FIXED, MAP_FIXED_NOREPLACE}) {
+		int fd = openTestFile(pageSize * 2);
+		void *address = mmap(nullptr, pageSize, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+		assert_errno("mmap", address != MAP_FAILED);
+		if (fixed == MAP_FIXED_NOREPLACE)
+			assert_errno("munmap", !munmap(address, pageSize));
+
+		void *mem = mmap(address, pageSize, PROT_READ | PROT_WRITE, MAP_SHARED | fixed, fd, 0);
+		assert_errno("mmap", mem == address);
+		*static_cast<volatile unsigned char *>(mem) = 0xA5;
+
+		mem = mremap(mem, pageSize, pageSize * 2, MREMAP_MAYMOVE);
+		assert_errno("mremap", mem != MAP_FAILED);
+		assert(*static_cast<volatile unsigned char *>(mem) == 0xA5);
+		assert(ensureWritable(offsetBy(mem, pageSize)));
+
+		assert_errno("munmap", !munmap(mem, pageSize * 2));
+		close(fd);
+	}
+}))
+
+// Managarm does not support these yet, but they must fail gracefully.
+DEFINE_TEST(mremap_anonymous_and_partial, ([] {
+	for (int sharing : {MAP_PRIVATE, MAP_SHARED}) {
+		for (size_t offset : {size_t{0}, pageSize}) {
+			void *mem = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | sharing, -1, 0);
+			assert_errno("mmap", mem != MAP_FAILED);
+			auto old = static_cast<volatile unsigned char *>(offsetBy(mem, offset));
+			*old = 0xA5;
+
+			void *moved = mremap(offsetBy(mem, offset), pageSize, pageSize * 3, MREMAP_MAYMOVE);
+			if (moved != MAP_FAILED) {
+				assert(*static_cast<volatile unsigned char *>(moved) == 0xA5);
+				assert_errno("munmap", !munmap(moved, pageSize * 3));
+			} else {
+				assert(*old == 0xA5);
+			}
+			assert_errno("munmap", !munmap(mem, pageSize * 2));
+		}
+	}
+}))
