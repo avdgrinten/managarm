@@ -331,11 +331,24 @@ void testSwapCopyOnWrite() {
 		std::this_thread::sleep_for(std::chrono::milliseconds{10});
 	std::this_thread::sleep_for(std::chrono::milliseconds{1000});
 
+	// Discard a copy that is swapped out.
+	auto discardCopy = [&] (size_t pg) {
+		auto result = async::run(helix_ng::invalidateMemory(child, pg * pageSize, pageSize,
+				kHelInvalidateNoWriteback), helix::currentDispatcher);
+		HEL_CHECK(result.error());
+	};
+	discardCopy(4);
+
 	// Fault the child's copies back in.
 	HEL_CHECK(helMapMemory(child.getHandle(), kHelNullHandle, nullptr,
 			0, viewPages * pageSize, kHelMapProtRead, &window));
 	for(size_t pg = 0; pg < viewPages; pg++)
-		assert(checkPattern(reinterpret_cast<uint8_t *>(window) + pg * pageSize, pg, pg % 2 ? 0 : 2));
+		assert(checkPattern(reinterpret_cast<uint8_t *>(window) + pg * pageSize, pg,
+				pg % 2 || pg == 4 ? 0 : 2));
+
+	// Discard a copy that is mapped.
+	discardCopy(6);
+	assert(checkPattern(reinterpret_cast<uint8_t *>(window) + 6 * pageSize, 6, 0));
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, viewPages * pageSize));
 
 	// Copy one shared page in the parent, so that exactly one further

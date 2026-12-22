@@ -1,6 +1,8 @@
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstring>
+#include <thread>
 
 #include <async/algorithm.hpp>
 #include <async/result.hpp>
@@ -343,4 +345,189 @@ async::result<void> testIndirectMemory() {
 
 DEFINE_TEST(indirectMemory, ([] {
 	async::run(testIndirectMemory(), helix::currentDispatcher);
+}))
+
+namespace {
+
+async::result<void> testCopyOnWriteInvalidateAndResize() {
+	uint32_t flags = kHelMapProtRead | kHelMapProtWrite;
+	auto flat = [] (helix::Mapping &mapping) { return static_cast<volatile char *>(mapping.get()); };
+
+	HelHandle sourceHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 3 * kHelPageSize, 0, nullptr, &sourceHandle));
+	helix::UniqueDescriptor source{sourceHandle};
+	{
+		helix::Mapping mapping{source, 0, 3 * kHelPageSize};
+		for(size_t i = 0; i < 3; i++)
+			flat(mapping)[i * kHelPageSize] = 'a' + i;
+	}
+
+	HelHandle parentHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, source.getHandle(),
+			0, 2 * kHelPageSize, &parentHandle));
+	helix::UniqueDescriptor parent{parentHandle};
+	helix::Mapping parentMapping{parent, 0, 3 * kHelPageSize, flags | kHelMapBeyondEnd};
+	auto parentWindow = flat(parentMapping);
+	parentWindow[0] = 'x';
+	parentWindow[kHelPageSize] = 'x';
+
+	auto forkResult = co_await helix_ng::forkMemory(
+			helix::BorrowedDescriptor{core::getProcessHierarchy()}, parent);
+	HEL_CHECK(forkResult.error());
+	auto child = forkResult.descriptor();
+	helix::Mapping childMapping{child, 0, 2 * kHelPageSize, flags};
+	auto childWindow = flat(childMapping);
+	childWindow[0] = 'y';
+
+	auto invalidate = [] (helix::BorrowedDescriptor memory, uintptr_t offset, size_t size,
+			uint32_t flags = kHelInvalidateNoWriteback) -> async::result<HelError> {
+		auto result = co_await helix_ng::invalidateMemory(memory, offset, size, flags);
+		co_return result.error();
+	};
+	assert(co_await invalidate(child, 0, kHelPageSize, 0) == kHelErrIllegalArgs);
+	assert(co_await invalidate(child, 0, 3 * kHelPageSize) == kHelErrBufferTooSmall);
+
+	// Discard a page that the child owns.
+	HEL_CHECK(co_await invalidate(child, 0, kHelPageSize));
+	assert(childWindow[0] == 'a');
+	assert(childWindow[kHelPageSize] == 'x');
+	assert(parentWindow[0] == 'x');
+
+	// Discard a page that is shared due to the fork.
+	HEL_CHECK(co_await invalidate(parent, kHelPageSize, kHelPageSize));
+	assert(parentWindow[kHelPageSize] == 'b');
+	assert(childWindow[kHelPageSize] == 'x');
+	parentWindow[kHelPageSize] = 'z';
+	assert(parentWindow[kHelPageSize] == 'z');
+
+	{
+		helix::LockMemoryView lockMemory;
+		auto &&submit = helix::submitLockMemoryView(parent, &lockMemory, 0, kHelPageSize,
+				helix::Dispatcher::global());
+		co_await submit.async_wait();
+		HEL_CHECK(lockMemory.error());
+		auto lock = lockMemory.descriptor();
+		assert(co_await invalidate(parent, 0, 2 * kHelPageSize) == kHelErrIllegalState);
+		assert(parentWindow[0] == 'x');
+	}
+	HEL_CHECK(co_await invalidate(parent, 0, 2 * kHelPageSize));
+	assert(parentWindow[0] == 'a');
+	assert(parentWindow[kHelPageSize] == 'b');
+
+	// Growing exposes more of the source.
+	parentWindow[0] = 'x';
+	auto growResult = co_await helix_ng::resizeMemory(parent, 3 * kHelPageSize);
+	HEL_CHECK(growResult.error());
+	assert(parentWindow[0] == 'x');
+	assert(parentWindow[2 * kHelPageSize] == 'c');
+	parentWindow[2 * kHelPageSize] = 'w';
+	assert(parentWindow[2 * kHelPageSize] == 'w');
+
+	auto shrinkResult = co_await helix_ng::resizeMemory(parent, kHelPageSize);
+	assert(shrinkResult.error() == kHelErrIllegalArgs);
+}
+
+} // anonymous namespace
+
+DEFINE_TEST(copyOnWriteInvalidateAndResize, ([] {
+	async::run(testCopyOnWriteInvalidateAndResize(), helix::currentDispatcher);
+}))
+
+namespace {
+
+// Uses more pages than the kernel discards at once.
+async::result<void> testCopyOnWriteInvalidateMany() {
+	constexpr size_t numPages = 1200;
+	constexpr size_t lockedPage = 700;
+
+	HelHandle sourceHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), numPages * kHelPageSize, 0, nullptr, &sourceHandle));
+	helix::UniqueDescriptor source{sourceHandle};
+	HelHandle parentHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, source.getHandle(),
+			0, numPages * kHelPageSize, &parentHandle));
+	helix::UniqueDescriptor parent{parentHandle};
+	helix::Mapping parentMapping{parent, 0, numPages * kHelPageSize};
+	auto parentWindow = static_cast<volatile char *>(parentMapping.get());
+	for(size_t i = 0; i < numPages; i++)
+		parentWindow[i * kHelPageSize] = 'x';
+
+	auto forkResult = co_await helix_ng::forkMemory(
+			helix::BorrowedDescriptor{core::getProcessHierarchy()}, parent);
+	HEL_CHECK(forkResult.error());
+	auto child = forkResult.descriptor();
+	helix::Mapping childMapping{child, 0, numPages * kHelPageSize};
+	auto childWindow = static_cast<volatile char *>(childMapping.get());
+
+	// Mix pages that are owned by the parent with pages that are shared.
+	for(size_t i = 0; i < numPages; i += 3)
+		parentWindow[i * kHelPageSize] = 'x';
+
+	{
+		helix::LockMemoryView lockMemory;
+		auto &&submit = helix::submitLockMemoryView(parent, &lockMemory,
+				lockedPage * kHelPageSize, kHelPageSize, helix::Dispatcher::global());
+		co_await submit.async_wait();
+		HEL_CHECK(lockMemory.error());
+		auto lock = lockMemory.descriptor();
+
+		auto result = co_await helix_ng::invalidateMemory(parent, 0, numPages * kHelPageSize,
+				kHelInvalidateNoWriteback);
+		assert(result.error() == kHelErrIllegalState);
+		for(size_t i = 0; i < numPages; i++)
+			assert(parentWindow[i * kHelPageSize] == (i < lockedPage ? 0 : 'x'));
+	}
+
+	auto result = co_await helix_ng::invalidateMemory(parent, 0, numPages * kHelPageSize,
+			kHelInvalidateNoWriteback);
+	HEL_CHECK(result.error());
+	for(size_t i = 0; i < numPages; i++) {
+		assert(!parentWindow[i * kHelPageSize]);
+		assert(childWindow[i * kHelPageSize] == 'x');
+	}
+}
+
+} // anonymous namespace
+
+DEFINE_TEST(copyOnWriteInvalidateMany, ([] {
+	async::run(testCopyOnWriteInvalidateMany(), helix::currentDispatcher);
+}))
+
+// Discards pages while another thread faults them in.
+DEFINE_TEST(copyOnWriteInvalidateRace, ([] {
+	constexpr size_t numPages = 16;
+
+	HelHandle sourceHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), numPages * kHelPageSize, 0, nullptr, &sourceHandle));
+	helix::UniqueDescriptor source{sourceHandle};
+	HelHandle copyHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, source.getHandle(),
+			0, numPages * kHelPageSize, &copyHandle));
+	helix::UniqueDescriptor copy{copyHandle};
+	helix::Mapping mapping{copy, 0, numPages * kHelPageSize};
+	auto window = static_cast<volatile char *>(mapping.get());
+
+	std::atomic<bool> stop{false};
+	std::thread writer{[&] {
+		while(!stop.load(std::memory_order_relaxed)) {
+			for(size_t i = 0; i < numPages; i++) {
+				window[i * kHelPageSize] = 'x';
+				auto value = window[i * kHelPageSize];
+				assert(!value || value == 'x');
+			}
+		}
+	}};
+	for(int i = 0; i < 2000; i++) {
+		auto result = async::run(helix_ng::invalidateMemory(copy, 0, numPages * kHelPageSize,
+				kHelInvalidateNoWriteback), helix::currentDispatcher);
+		HEL_CHECK(result.error());
+	}
+	stop.store(true, std::memory_order_relaxed);
+	writer.join();
+
+	auto result = async::run(helix_ng::invalidateMemory(copy, 0, numPages * kHelPageSize,
+			kHelInvalidateNoWriteback), helix::currentDispatcher);
+	HEL_CHECK(result.error());
+	for(size_t i = 0; i < numPages; i++)
+		assert(!window[i * kHelPageSize]);
 }))
