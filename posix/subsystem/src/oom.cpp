@@ -1,4 +1,3 @@
-#include <signal.h>
 #include <stdio.h>
 #include <optional>
 #include <print>
@@ -7,7 +6,6 @@
 
 #include <async/algorithm.hpp>
 #include <async/basic.hpp>
-#include <async/oneshot-event.hpp>
 #include <hel-syscalls.h>
 #include <hel.h>
 #include <helix/ipc.hpp>
@@ -64,12 +62,6 @@ std::optional<Victim> selectVictim() {
 	return victim;
 }
 
-async::detached killGroup(std::shared_ptr<ThreadGroup> group,
-		std::shared_ptr<async::oneshot_event> done) {
-	co_await group->terminateGroup(TerminationBySignal{SIGKILL});
-	done->raise();
-}
-
 // Kills processes until the kernel does not stall on allocations of POSIX processes anymore.
 async::result<void> resolveStall() {
 	bool loggedNoVictim = false;
@@ -104,14 +96,13 @@ async::result<void> resolveStall() {
 
 		// Termination waits for all threads of the group, but threads that wait for memory
 		// within the kernel do not terminate.
-		auto done = std::make_shared<async::oneshot_event>();
-		killGroup(std::move(victim->group), done);
+		victim->group->killGroup();
 		co_await async::race_and_cancel(
 			async::lambda([&](async::cancellation_token c) -> async::result<void> {
 				co_await helix_ng::sleepFor(killTimeoutNs, c);
 			}),
 			async::lambda([&](async::cancellation_token c) -> async::result<void> {
-				co_await done->wait(c);
+				co_await victim->group->awaitNotifyTypeChange(c);
 			})
 		);
 

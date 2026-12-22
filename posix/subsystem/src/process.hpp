@@ -882,7 +882,7 @@ public:
 	// This kills the kernel thread that currently corresponds the process
 	// and waits for signal and request handling to exit.
 	// This MUST only be called from the Process's observation loop.
-	// Note that terminateGroup() must be called separately as needed.
+	// Note that the group is terminated separately as needed: see requestTermination().
 	async::result<void> terminate(bool *lastInGroup = nullptr);
 
 	struct WaitResult {
@@ -1086,7 +1086,24 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	// Callers must hold processGraphMutex exclusively.
 	void associateProcessLocked(std::shared_ptr<Process> process);
 
+	// Claims the termination state and forces all threads of the group to terminate.
+	// Returns false if the group is terminating already; otherwise, the caller has to run
+	// completeTermination(). A thread of the group calls its own terminate() in between.
+	// Cancellation callbacks of the threads run inline, so the caller must not hold any lock.
+	bool requestTermination(TerminationState state);
+
+	// Waits until all threads of the group terminated, then hands the children over to init and
+	// notifies the parent.
+	async::result<void> completeTermination();
+
+	// requestTermination() and completeTermination() for callers that are not threads of the group
+	// (anymore).
 	async::result<void> terminateGroup(TerminationState state);
+
+	// Terminates the group as SIGKILL does, unless it is terminating already. No thread of the
+	// group returns to user mode afterwards; the termination completes in the background.
+	// The caller must not hold any lock (see requestTermination()).
+	void killGroup();
 
 	bool isReaped() const {
 		std::shared_lock lock{processGraphMutex};
@@ -1294,7 +1311,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	void issueThreadGroupSignal(int sn, SignalInfo info);
 
 	// Stops the group on behalf of a thread that dequeued a stop signal whose action is to stop.
-	// Does nothing if SIGCONT or SIGKILL was generated since the signal was dequeued.
+	// Does nothing if SIGCONT was generated since the signal was dequeued.
 	void initiateStop(SignalItem *item, Process *initiator);
 
 	bool isStopped() {
@@ -1404,6 +1421,7 @@ private:
 	static void finishRetire_(Retired retired);
 
 	// Issues a signal to the queue of the group or to the queue of one of its threads.
+	// SIGKILL is not queued but terminates the group, so the caller must not hold any lock.
 	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
 
 	// Queues SIGCHLD for the parent, which must exist; the caller raises the parent's signal bell.
@@ -1531,8 +1549,8 @@ private:
 	uint64_t currentSignalSeq_ = 1;
 	// ThreadGroup-wide signal queue for signals with no thread to accept them.
 	SignalQueue signalQueue_;
-	// Incremented when SIGCONT or SIGKILL is generated, which cancels the stops of signals that
-	// were dequeued before.
+	// Incremented when SIGCONT is generated, which cancels the stops of signals that were
+	// dequeued before.
 	// Protected by signalMutex_.
 	uint64_t stopCancelSeq_ = 0;
 	// Signal that stopped the group; zero if the group is not stopped.

@@ -1067,7 +1067,15 @@ void SignalQueue::discardSignals(uint64_t mask) {
 void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 	auto bit = signalBit(sn);
 
-	if (!(bit & (stopSignals | signalBit(SIGCONT) | signalBit(SIGKILL)))) {
+	// SIGKILL cannot be caught, blocked or ignored, so nothing has to dequeue it.
+	if (sn == SIGKILL) {
+		// Like Linux, never kill init.
+		if (pid() != 1)
+			killGroup();
+		return;
+	}
+
+	if (!(bit & (stopSignals | signalBit(SIGCONT)))) {
 		{
 			std::lock_guard lock{signalMutex_};
 			queue.issueSignal(sn, info, ++currentSignalSeq_);
@@ -1077,7 +1085,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 	}
 
 	// Stop signals and SIGCONT discard each other when they are generated, and SIGCONT continues
-	// the group even if it is blocked or ignored. SIGKILL has to reach a stopped group as well.
+	// the group even if it is blocked or ignored.
 	bool continued = false;
 	std::shared_ptr<ThreadGroup> parent;
 	{
@@ -1094,8 +1102,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 			if (bit & stopSignals) {
 				discard(signalBit(SIGCONT));
 			} else {
-				if (sn == SIGCONT)
-					discard(stopSignals);
+				discard(stopSignals);
 				stopCancelSeq_++;
 				continued = std::exchange(stopSigno_, 0);
 			}
@@ -1105,7 +1112,7 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 
 		if (continued) {
 			// A stop that the parent never saw is not reported as continued either.
-			if (sn == SIGCONT && stopReported_)
+			if (stopReported_)
 				parent = reportStopStateChangeLocked_(ContinuedBySignal{});
 			stopReported_ = false;
 		}
@@ -1117,6 +1124,15 @@ void ThreadGroup::issueSignal_(SignalQueue &queue, int sn, SignalInfo info) {
 		parent->raiseNotifyBell();
 		parent->signalQueue_.signalBell_.raise();
 	}
+}
+
+void ThreadGroup::killGroup() {
+	if (!requestTermination(TerminationBySignal{SIGKILL}))
+		return;
+
+	async::detach([] (std::shared_ptr<ThreadGroup> self) -> async::result<void> {
+		co_await self->completeTermination();
+	}(shared_from_this()));
 }
 
 void ThreadGroup::issueThreadGroupSignal(int sn, SignalInfo info) {
@@ -1380,8 +1396,13 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 	}
 
 	if (handling.killed) {
+		// Claimed before terminate(), such that a termination that is requested meanwhile cannot
+		// replace the state.
+		auto tg = process->threadGroup();
+		bool claimed = tg->requestTermination(TerminationBySignal{item->signalNumber});
 		co_await process->terminate();
-		co_await process->threadGroup()->terminateGroup(TerminationBySignal{item->signalNumber});
+		if (claimed)
+			co_await tg->completeTermination();
 		delete item;
 		co_return true;
 	}
@@ -1744,7 +1765,7 @@ HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 }
 
 void Process::startServe() {
-	// terminateGroup() may have killed the thread that exec() replaced.
+	// requestTermination() may have killed the thread that exec() replaced.
 	if (forceTermination)
 		killThread();
 	HEL_CHECK(helResume(_threadDescriptor.getHandle()));
@@ -2024,7 +2045,7 @@ bool Process::publishChild_(Process *original, std::shared_ptr<Process> process,
 		std::shared_ptr<ThreadGroup> newGroup, bool cloneParent) {
 	auto originalGroup = original->threadGroup();
 	std::unique_lock lock{processGraphMutex};
-	// Refuse to add threads or children to a group that is exiting: terminateGroup() would
+	// Refuse to add threads or children to a group that is exiting: requestTermination() would
 	// miss the thread, or it might already have reparented the group's children.
 	if (!std::holds_alternative<std::monostate>(originalGroup->_state))
 		return false;
@@ -2102,7 +2123,7 @@ Process::fork(std::shared_ptr<Process> original) {
 
 	process->_currentGeneration = std::make_shared<Generation>();
 
-	// The thread exists before it is published, such that terminateGroup() can kill it.
+	// The thread exists before it is published, such that requestTermination() can kill it.
 	if(!publishChild_(original.get(), process, threadGroup, false))
 		co_return std::unexpected{Error::interrupted};
 
@@ -2259,7 +2280,7 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 
 	process->_currentGeneration = std::make_shared<Generation>();
 
-	// The thread exists before it is published, such that terminateGroup() can kill it.
+	// The thread exists before it is published, such that requestTermination() can kill it.
 	if(!publishChild_(original.get(), process, newGroup, args->flags & CLONE_PARENT)) {
 		// terminate() never runs for this thread but others may keep using the address space.
 		closeClientDescriptor(process->_vmContext->getUniverse(), process->_clientPosixLane);
@@ -2858,7 +2879,7 @@ Error ThreadGroup::setRegid(uint64_t rgid, uint64_t egid) {
 	return Error::success;
 }
 
-async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
+bool ThreadGroup::requestTermination(TerminationState state) {
 	bool firstCall;
 	{
 		std::unique_lock lock{processGraphMutex};
@@ -2871,24 +2892,33 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 		}
 	}
 	if (!firstCall)
-		co_return;
+		return false;
 
-	// Cause all remaining processes to terminate and wait for them.
-	// Note that the process that caused the thread group termination has already called terminate() by now,
-	// so we do not need to worry about that process deadlocking if it waits for terminateGroup().
+	// Cause all remaining processes to terminate.
 	// No threads are added from now on since fork() and clone() check _state.
+	for (auto &process : threads()) {
+		if (process->forceTermination.exchange(true))
+			continue;
+		process->killThread();
+		// No lock is held here, hence the cancellation callbacks may run inline.
+		process->terminationRequested.cancel();
+	}
+	return true;
+}
+
+async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
+	if (!requestTermination(std::move(state)))
+		co_return;
+	co_await completeTermination();
+}
+
+async::result<void> ThreadGroup::completeTermination() {
+	// Wait for all remaining processes to terminate.
+	// A thread of the group that waits for this function has already called terminate() by now,
+	// so we do not need to worry about it waiting for itself.
 	while (true) {
 		auto seq = processTerminationSeq_.load(std::memory_order_acquire);
-		auto remaining = threads();
-		for (auto &process : remaining) {
-			if (process->forceTermination.exchange(true))
-				continue;
-			process->killThread();
-			// No lock is held here, hence the cancellation callbacks may run inline.
-			process->terminationRequested.cancel();
-		}
-
-		if (remaining.empty())
+		if (threads().empty())
 			break;
 		co_await processTerminationEvent_.async_wait_if([&] {
 			return processTerminationSeq_.load(std::memory_order_acquire) == seq;
@@ -2968,7 +2998,7 @@ async::result<void> ThreadGroup::terminateGroup(TerminationState state) {
 	}
 
 	if (!parent) {
-		std::println("posix: terminateGroup() called on init process");
+		std::println("posix: completeTermination() called on init process");
 		co_return;
 	}
 
