@@ -121,6 +121,15 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 					0, size, false, nativeFlags, mayWrite);
 		}
 	}else{
+		// Linux fails with EOVERFLOW.
+		uint64_t limit;
+		if(req.rel_offset() < 0
+				|| __builtin_add_overflow(static_cast<uint64_t>(req.rel_offset()),
+						req.size() + (kHelPageSize - 1), &limit)) {
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
+			co_return {};
+		}
+
 		auto memory = co_await file->accessMemory();
 		if(!memory) {
 			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation,
