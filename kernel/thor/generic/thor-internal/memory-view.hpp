@@ -1553,6 +1553,8 @@ struct CowPage {
 	ManagedSpace::ManagedPage *swapPage = nullptr;
 	CowState state = CowState::null;
 	unsigned int lockCount = 0;
+	// Number of in-flight accessRange() calls; these hold their own reference to the page.
+	unsigned int accessCount = 0;
 };
 
 struct CopyOnWriteMemory final : MemoryView /*, MemoryObserver */ {

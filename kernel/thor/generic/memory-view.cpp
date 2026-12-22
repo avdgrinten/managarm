@@ -4474,7 +4474,7 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 				continue;
 			}
 
-			if(page->lockCount /*|| disableCow */) {
+			if(page->lockCount || page->accessCount /*|| disableCow */) {
 				// The page is locked. We *need* to keep it in the old address space.
 				lockedCopies.push(frg::make_tuple(pg, page));
 			}else{
@@ -4676,9 +4676,8 @@ std::expected<size_t, Error> CopyOnWriteMemory::accessRange(uintptr_t offset, si
 			auto page = *it;
 			if(page->state != CowState::hasCopy)
 				return 0;
-			// The lock keeps fork() from sharing the page during the access.
-			// It is not mirrored into the swap page since ManagedSpace::accessRange() locks that.
-			page->lockCount++;
+			// This keeps fork() from sharing the page during the access.
+			page->accessCount++;
 			ownedPage = std::move(page);
 		} else {
 			if(flags & fetchRequireMutable)
@@ -4713,8 +4712,8 @@ std::expected<size_t, Error> CopyOnWriteMemory::accessRange(uintptr_t offset, si
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
 
-		assert(ownedPage->lockCount > 0);
-		ownedPage->lockCount--;
+		assert(ownedPage->accessCount > 0);
+		ownedPage->accessCount--;
 	}
 	return outcome;
 }
