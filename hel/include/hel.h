@@ -575,7 +575,11 @@ enum HelMapFlags {
 	//! Requires kHelRightManage on the memory object.
 	kHelMapNoDirtyTracking = UINT32_C(1) << 14,
 	//! Default, except for DMA spaces, which are filled from the bottom.
-	kHelMapPreferTop = UINT32_C(1) << 15
+	kHelMapPreferTop = UINT32_C(1) << 15,
+	//! Allows the mapping to extend past the end of the memory object.
+	//! Accesses past the end fault until the object is resized to cover them.
+	//! Not supported for memory slices and DMA spaces.
+	kHelMapBeyondEnd = UINT32_C(1) << 16
 };
 
 enum HelSliceFlags {

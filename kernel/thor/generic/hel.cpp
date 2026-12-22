@@ -1777,6 +1777,9 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 	if(flags & kHelMapNoDirtyTracking)
 		map_flags |= AddressSpace::kMapNoDirtyTracking;
 
+	if(flags & kHelMapBeyondEnd)
+		map_flags |= AddressSpace::kMapBeyondEnd;
+
 	smarter::shared_ptr<MemorySlice> slice;
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	bool isVspace = false;
@@ -1804,6 +1807,9 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 			auto sliceOutcome = desc.resolveObject<DescriptorType::memorySlice>(requiredRights);
 			if(!sliceOutcome)
 				return std::unexpected{sliceOutcome.error()};
+			// Slices restrict access to a part of the memory object.
+			if(flags & kHelMapBeyondEnd)
+				return std::unexpected{Error::illegalArgs};
 			slice = std::move(*sliceOutcome);
 		}else if(desc.is<DescriptorType::memoryView>()) {
 			auto viewOutcome = desc.resolveObject<DescriptorType::memoryView>(requiredRights);
