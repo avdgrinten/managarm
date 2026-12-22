@@ -702,9 +702,10 @@ HandleRequest::operator()(managarm::posix::FdGetLockRequest &&req,
 		co_return {};
 	}
 
+	bool ofd = req.owner() == managarm::posix::LockOwner::FILE_DESCRIPTION;
 	auto conflict = file->associatedLink()->getTarget()->recordLocks.test({
-		.owner = fileContext.get(),
-		.pid = self->pid(),
+		.owner = ofd ? static_cast<const void *>(file.get()) : fileContext.get(),
+		.pid = ofd ? -1 : self->pid(),
 		.exclusive = req.type() == F_WRLCK,
 		.first = range->first,
 		.last = range->last,
@@ -765,20 +766,22 @@ HandleRequest::operator()(managarm::posix::FdSetLockRequest &&req,
 	}
 
 	auto node = file->associatedLink()->getTarget();
+	bool ofd = req.owner() == managarm::posix::LockOwner::FILE_DESCRIPTION;
+	auto owner = ofd ? static_cast<const void *>(file.get()) : fileContext.get();
 	auto error = Error::success;
 	if(req.type() == F_UNLCK) {
-		node->recordLocks.unlock(fileContext.get(), range->first, range->last);
+		node->recordLocks.unlock(owner, range->first, range->last);
 	}else{
 		error = co_await node->recordLocks.lock({
-			.owner = fileContext.get(),
-			.pid = self->pid(),
+			.owner = owner,
+			.pid = ofd ? -1 : self->pid(),
 			.exclusive = req.type() == F_WRLCK,
 			.first = range->first,
 			.last = range->last,
 		}, req.wait(), cancellation);
 
 		// If the FD was closed concurrently, the close may have missed the new lock.
-		if(error == Error::success && fileContext->getFile(req.fd()).get() != file.get()) {
+		if(!ofd && error == Error::success && fileContext->getFile(req.fd()).get() != file.get()) {
 			fileContext->releaseRecordLocks(file.get());
 			error = Error::badFileDescriptor;
 		}

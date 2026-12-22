@@ -17,9 +17,9 @@
 inline constexpr int64_t recordLockMaxOffset = std::numeric_limits<int64_t>::max();
 
 struct RecordLock {
-	// Only used to compare for identity.
+	// FileContext or (for OFD locks) File. Only used to compare for identity.
 	const void *owner;
-	// Reported by F_GETLK.
+	// Reported by F_GETLK; -1 for OFD locks.
 	pid_t pid;
 	bool exclusive;
 	int64_t first;
@@ -27,7 +27,7 @@ struct RecordLock {
 	int64_t last;
 };
 
-// Byte range locks of a file (i.e., the locks taken by fcntl(F_SETLK)).
+// Byte range locks of a file (i.e., the locks taken by fcntl(F_SETLK) and fcntl(F_OFD_SETLK)).
 struct RecordLockManager {
 	// Returns the first lock that conflicts with the given one.
 	std::optional<RecordLock> test(const RecordLock &request);

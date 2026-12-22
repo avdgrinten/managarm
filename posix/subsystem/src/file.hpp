@@ -612,10 +612,7 @@ public:
 
 private:
 	// Called when the FileHandle refcount becomes zero.
-	void dispose() {
-		_isOpen.store(false, std::memory_order_release);
-		handleClose();
-	}
+	void dispose();
 
 public:
 	// MountView that was used to open the file.

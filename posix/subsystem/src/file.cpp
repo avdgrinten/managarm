@@ -332,6 +332,12 @@ async::result<std::expected<size_t, Error>> File::pread(Process *, int64_t, void
 	co_return std::unexpected{Error::seekOnPipe};
 }
 
+void File::dispose() {
+	_isOpen.store(false, std::memory_order_release);
+	_link->getTarget()->recordLocks.unlock(this);
+	handleClose();
+}
+
 void File::handleClose() {
 	std::cout << "posix \e[1;34m" << structName()
 			<< "\e[0m: Object does not implement handleClose()" << std::endl;
