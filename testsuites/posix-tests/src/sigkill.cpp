@@ -55,6 +55,17 @@ void *execSleep(void *) {
 	_exit(127);
 }
 
+// Some of these calls receive the reply of the server in several messages.
+void *requestForever(void *) {
+	while(true) {
+		char buffer[256];
+		gid_t groups[64];
+		(void)ttyname_r(STDIN_FILENO, buffer, sizeof(buffer));
+		(void)getgroups(64, groups);
+		(void)getcwd(buffer, sizeof(buffer));
+	}
+}
+
 // The signal must terminate a child that is in execve() nearly all the time.
 void killDuringExecve(int signo) {
 	for(int i = 0; i < 40; i++) {
@@ -120,5 +131,25 @@ DEFINE_TEST(exit_races_execve_of_sibling_thread, ([] {
 		assert(!ret);
 		expectKilled(pid);
 		execWins++;
+	}
+}))
+
+DEFINE_TEST(exit_races_requests_of_sibling_thread, ([] {
+	for(int i = 0; i < 100; i++) {
+		pid_t pid = fork();
+		assert(pid >= 0);
+		if(!pid) {
+			pthread_t thread;
+			int ret = pthread_create(&thread, nullptr, &requestForever, nullptr);
+			assert(!ret);
+
+			// Hit a different stage of some request in each iteration.
+			usleep(1000 + i * 10);
+			_exit(42);
+		}
+
+		int status = reapWithTimeout(pid);
+		assert(WIFEXITED(status));
+		assert(WEXITSTATUS(status) == 42);
 	}
 }))

@@ -39,10 +39,14 @@ src = [
 
 deps = [cli11_dep, frigg]
 
-# These tests inspect hel handles.
+# These tests inspect hel handles or talk to posix directly.
 if host_machine.system() == 'managarm'
-	src += 'src/client-handles.cpp'
-	deps += [hel_dep, posix_extra_dep]
+	src += [
+		'src/client-handles.cpp',
+		'src/unfinished-requests.cpp',
+		cxxbragi.process(protos/'posix/posix.bragi'),
+	]
+	deps += [helix_dep, posix_extra_dep]
 endif
 
 if host_machine.system() in ['linux', 'managarm']
