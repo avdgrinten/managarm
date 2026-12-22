@@ -1,6 +1,7 @@
 #pragma once
 
 #include <arch/variable.hpp>
+#include <bitset>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -8,6 +9,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace nic::wlan {
 
@@ -16,6 +18,8 @@ inline constexpr int channelCount2Ghz = 14;
 enum class [[nodiscard]] Error {
 	notEnoughSpace,
 	unsupported,
+	busy,
+	malformed,
 };
 
 struct Header {
@@ -42,6 +46,7 @@ public:
 			associationResponse = 1,
 			probeRequest = 4,
 			probeResponse = 5,
+			beacon = 8,
 			disassociation = 10,
 			authentication = 11,
 			deauthentication = 12,
@@ -74,8 +79,19 @@ public:
 	std::span<uint8_t> data;
 };
 
+struct BssCapabilities {
+	[[nodiscard]] std::expected<void, Error> fromPacket(Header &packet);
+
+	arch::bit_value<uint16_t> capabilities{0};
+	std::bitset<128> rates;
+	std::bitset<128> basicRates;
+	std::vector<uint8_t> ssid;
+	int channel = 0;
+};
+
 struct Bss {
 	MacAddress address;
+	BssCapabilities capabilities;
 };
 
 struct BssCache {
@@ -145,6 +161,55 @@ struct RegulatoryDatabase {
 private:
 	std::shared_mutex mutex_;
 	RegulatoryRules rules_[channelCount2Ghz];
+};
+
+struct LinkCapabilities {
+	bool supportsChannel(int channel) {
+		return channel > 0 && channel <= channelCount2Ghz && channels.test(channel - 1);
+	}
+
+	std::bitset<channelCount2Ghz> channels;
+};
+
+class Link : public nic::Link {
+public:
+	Link(unsigned int mtu, arch::dma_pool *dmaPool, LinkCapabilities capabilities)
+	: nic::Link{mtu, dmaPool}, capabilities_{capabilities} {
+		configureName("wlan");
+	}
+
+	std::expected<void, Error> scan();
+
+protected:
+	virtual async::result<std::expected<void, Error>> setChannel(int channel) = 0;
+	void processWlanPacket(std::span<uint8_t> packet);
+
+private:
+	enum class State {
+		down,
+		scanning
+	};
+
+	struct ScanState {
+		std::atomic<int> channel = 0;
+		std::atomic<bool> accepting = false;
+	};
+
+	std::shared_ptr<Link> self_() {
+		return std::static_pointer_cast<Link>(shared_from_this());
+	}
+
+	async::result<void> scanNextChannel_(std::shared_ptr<Link> self, int channel, uint64_t nsWait);
+	void processScanResult_(Header &header, BssCapabilities &bssCapabilities);
+
+	void processDataPacket_(Header &header);
+	void processManagementPacket_(Header &header);
+
+	LinkCapabilities capabilities_;
+	std::atomic<State> state_;
+	RegulatoryDatabase regulatoryDatabase_;
+	BssCache bssCache_{1000};
+	std::atomic<std::shared_ptr<ScanState>> scanState_;
 };
 
 } // namespace nic::wlan

@@ -16,6 +16,7 @@ src = [
 	'src/netlink/packets.cpp',
 	'src/netlink/queries.cpp',
 	'src/wlan/packet.cpp',
+	'src/wlan/scan.cpp',
 ]
 
 inc = [ 'include', 'src' ]

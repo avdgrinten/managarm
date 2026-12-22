@@ -2,6 +2,10 @@
 #include <utility>
 
 namespace {
+	bool addressedTo(nic::wlan::Header &header, nic::MacAddress &mac) {
+		return nic::isGroupMac(header.addresses[0]) || header.addresses[0] == mac;
+	}
+
 	arch::bit_value<uint16_t> getLe16(std::span<uint8_t> packet, size_t off) {
 		return arch::bit_value<uint16_t>{static_cast<uint16_t>(packet[off] | (packet[off + 1] << 8))};
 	}
@@ -11,9 +15,100 @@ namespace {
 		packet[off] = v & 0xff;
 		packet[off + 1] = v >> 8;
 	}
+
+	enum class ElementId : uint8_t {
+		ssid = 0,
+		supportedRates = 1,
+		channel = 3,
+		extendedSupportedRates = 50,
+	};
 }
 
 namespace nic::wlan {
+
+void Link::processDataPacket_(Header &) {
+	return;
+}
+
+void Link::processManagementPacket_(Header &header) {
+	switch(header.frameControl & Header::fcManagementSubtype) {
+		case Header::Subtype::Management::probeResponse:
+		case Header::Subtype::Management::beacon: {
+			BssCapabilities bssCapabilities;
+			if(!bssCapabilities.fromPacket(header))
+				return;
+
+			processScanResult_(header, bssCapabilities);
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+void Link::processWlanPacket(std::span<uint8_t> packet) {
+	Header header;
+	if(!header.deserialize(packet))
+		return;
+
+	if(!addressedTo(header, mac_))
+		return;
+
+	switch(header.frameControl & Header::fcType) {
+		case Header::Type::management:
+			processManagementPacket_(header);
+			break;
+		case Header::Type::data:
+			processDataPacket_(header);
+			break;
+	}
+}
+
+std::expected<void, Error> BssCapabilities::fromPacket(Header &packet) {
+	constexpr size_t ssidLength = 32;
+
+	auto data = packet.data;
+	if(data.size() < 12)
+		return std::unexpected{Error::malformed};
+
+	capabilities = getLe16(data, 10);
+
+	auto elements = data.subspan(12);
+	while(!elements.empty()) {
+		if(elements.size() < 2 || elements.size() - 2 < elements[1])
+			return std::unexpected{Error::malformed};
+
+		auto id = static_cast<ElementId>(elements[0]);
+		auto body = elements.subspan(2, elements[1]);
+		elements = elements.subspan(2 + body.size());
+
+		switch(id) {
+			case ElementId::ssid:
+				if(body.size() > ssidLength)
+					return std::unexpected{Error::malformed};
+
+				ssid.assign(body.begin(), body.end());
+				break;
+			case ElementId::supportedRates:
+			case ElementId::extendedSupportedRates:
+				// TODO: there's some other useful info here
+				for(uint8_t rate : body) {
+					rates.set(rate & 0x7f);
+					if(rate & 0x80)
+						basicRates.set(rate & 0x7f);
+				}
+				break;
+			case ElementId::channel:
+				if(body.size() != 1)
+					return std::unexpected{Error::malformed};
+
+				channel = body[0];
+				break;
+		}
+	}
+
+	return {};
+}
 
 std::expected<size_t, Error> Header::size() {
 	switch(frameControl & fcType) {
