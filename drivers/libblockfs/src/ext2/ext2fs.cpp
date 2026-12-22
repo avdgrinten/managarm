@@ -385,6 +385,9 @@ Inode::insertEntry(std::string name, int64_t ino, blockfs::FileType type) {
 	if(type == kTypeDirectory)
 		diskInode()->linksCount++;
 
+	// The insertion below does not maintain the HTREE index (and may overwrite its root).
+	diskInode()->flags &= ~EXT4_INDEX_FL;
+
 	updateInodeChecksum(fs, diskInode(), number);
 
 	diskInodeWindow.markDirty();
