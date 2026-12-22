@@ -976,14 +976,10 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> MemoryView::for
 	co_return Error::illegalObject;
 }
 
-namespace {
-
 // The do*() helpers perform the synchronous part of the copy functions.
 // They must not be inlined into the coroutines: otherwise, clang can keep a function_ref to a
 // closure on the native stack across a co_await (llvm/llvm-project#149604, fixed in LLVM 22).
 
-// Copies until the end of the range or until a page is missing.
-// Returns the number of bytes that were copied.
 [[gnu::noinline]] std::expected<size_t, Error> doCopyTo(MemoryView *view, uintptr_t offset,
 		const void *pointer, size_t size, FetchFlags flags) {
 	size_t progress = 0;
@@ -1003,7 +999,6 @@ namespace {
 	return progress;
 }
 
-// Like doCopyTo() but in the opposite direction.
 [[gnu::noinline]] std::expected<size_t, Error> doCopyFrom(MemoryView *view, uintptr_t offset,
 		void *pointer, size_t size, FetchFlags flags) {
 	size_t progress = 0;
@@ -1022,6 +1017,8 @@ namespace {
 	}
 	return progress;
 }
+
+namespace {
 
 // Like doCopyTo() but sets srcMissing to indicate which of the two pages is missing.
 [[gnu::noinline]] std::expected<size_t, Error> doCopyBetweenViews(

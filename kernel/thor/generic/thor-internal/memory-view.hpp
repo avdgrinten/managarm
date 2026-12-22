@@ -547,6 +547,15 @@ private:
 	frg::intrusive_shared_ptr<EvictionQueue, Allocator> evictionQueue_;
 };
 
+// Copies until the end of the range or until a page is missing.
+// Returns the number of bytes that were copied.
+std::expected<size_t, Error> doCopyTo(MemoryView *view, uintptr_t offset,
+		const void *pointer, size_t size, FetchFlags flags);
+
+// Like doCopyTo() but in the opposite direction.
+std::expected<size_t, Error> doCopyFrom(MemoryView *view, uintptr_t offset,
+		void *pointer, size_t size, FetchFlags flags);
+
 struct SliceRange {
 	MemoryView *view;
 	uintptr_t displacement;
