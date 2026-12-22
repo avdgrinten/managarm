@@ -464,15 +464,19 @@ private:
 struct OpenFile final : File {
 private:
 	async::result<frg::expected<Error, off_t>> seek(off_t offset, VfsSeek whence) override {
+		std::expected<int64_t, protocols::fs::Error> result;
 		if(whence == VfsSeek::absolute) {
-			co_await _file.seekAbsolute(offset);
-			co_return offset;
+			result = co_await _file.seekAbsolute(offset);
 		} else if(whence == VfsSeek::relative) {
-			co_return co_await _file.seekRelative(offset);
+			result = co_await _file.seekRelative(offset);
 		} else if(whence == VfsSeek::eof) {
-			co_return co_await _file.seekEof(offset);
+			result = co_await _file.seekEof(offset);
+		} else {
+			co_return Error::illegalArguments;
 		}
-		co_return Error::illegalArguments;
+		if(!result)
+			co_return result.error() | toPosixError;
+		co_return result.value();
 	}
 
 	async::result<frg::expected<Error, size_t>>

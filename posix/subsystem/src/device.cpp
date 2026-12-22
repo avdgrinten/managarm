@@ -116,8 +116,10 @@ struct DeviceFile : FileWithDefaults {
 private:
 	async::result<frg::expected<Error, off_t>> seek(off_t offset, VfsSeek whence) override {
 		assert(whence == VfsSeek::absolute);
-		co_await _file.seekAbsolute(offset);
-		co_return offset;
+		auto result = co_await _file.seekAbsolute(offset);
+		if(!result)
+			co_return result.error() | toPosixError;
+		co_return result.value();
 	}
 
 	// TODO: Ensure that the process is null? Pass credentials of the thread in the request?
