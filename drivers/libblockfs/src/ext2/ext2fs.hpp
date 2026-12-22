@@ -232,6 +232,7 @@ enum {
 };
 
 enum {
+	EXT4_INCOMPAT_FILETYPE = 0x2,
 	EXT4_INCOMPAT_EXTENTS = 0x40,
 	EXT4_INCOMPAT_64BIT = 0x80,
 	EXT4_INCOMPAT_FLEX_BG = 0x200,
@@ -240,8 +241,31 @@ enum {
 };
 
 enum {
+	EXT4_RO_COMPAT_SPARSE_SUPER = 0x1,
+	EXT4_RO_COMPAT_LARGE_FILE = 0x2,
+	EXT4_RO_COMPAT_HUGE_FILE = 0x8,
+	EXT4_RO_COMPAT_DIR_NLINK = 0x20,
+	EXT4_RO_COMPAT_EXTRA_ISIZE = 0x40,
 	EXT4_RO_COMPAT_METADATA_CSUM = 0x400
 };
+
+// Directory entries are always read and written with a file type.
+constexpr uint32_t requiredIncompatFeatures = EXT4_INCOMPAT_FILETYPE;
+
+constexpr uint32_t supportedIncompatFeatures = EXT4_INCOMPAT_FILETYPE
+		| EXT4_INCOMPAT_EXTENTS
+		| EXT4_INCOMPAT_64BIT
+		| EXT4_INCOMPAT_FLEX_BG
+		| EXT4_INCOMPAT_CSUM_SEED;
+
+// TODO: METADATA_CSUM is not supported since we do not maintain all checksums and unused inode counts yet.
+// Use mke2fs -t ext4 -O ^metadata_csum,^has_journal to create an ext4 file system that we can mount.
+// Disabling the journal is optional, but we neither write nor replay it.
+constexpr uint32_t supportedRoCompatFeatures = EXT4_RO_COMPAT_SPARSE_SUPER
+		| EXT4_RO_COMPAT_LARGE_FILE
+		| EXT4_RO_COMPAT_HUGE_FILE
+		| EXT4_RO_COMPAT_DIR_NLINK
+		| EXT4_RO_COMPAT_EXTRA_ISIZE;
 
 struct DiskGroupDesc {
 	uint32_t blockBitmap;

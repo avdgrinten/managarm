@@ -1067,6 +1067,17 @@ async::result<std::expected<void, protocols::fs::Error>> FileSystem::init() {
 	if(sb.magic != 0xEF53)
 		co_return std::unexpected{protocols::fs::Error::illegalArguments};
 
+	auto missingIncompat = requiredIncompatFeatures & ~sb.featureIncompat;
+	auto unsupportedIncompat = sb.featureIncompat & ~supportedIncompatFeatures;
+	// TODO: Unsupported ro_compat features only need to prevent writes, but we cannot enforce read-only mounts yet.
+	auto unsupportedRoCompat = sb.featureRoCompat & ~supportedRoCompatFeatures;
+	if(missingIncompat || unsupportedIncompat || unsupportedRoCompat) {
+		std::println("ext2fs: Refusing to mount, missing incompat features: {:#x},"
+				" unsupported incompat features: {:#x}, unsupported ro_compat features: {:#x}",
+				missingIncompat, unsupportedIncompat, unsupportedRoCompat);
+		co_return std::unexpected{protocols::fs::Error::illegalArguments};
+	}
+
 	inodeSize = sb.inodeSize;
 	blockShift = 10 + sb.logBlockSize;
 	blockSize = 1024 << sb.logBlockSize;
