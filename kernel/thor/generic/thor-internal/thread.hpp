@@ -61,6 +61,7 @@ enum class PageFaultType {
 	NotMapped,
 	BadPermissions,
 	OutOfMemory,
+	NoBacking,
 };
 
 struct InterruptInfo {

@@ -123,6 +123,7 @@ HelError translateError(Error error) {
 	case Error::endOfLane: return kHelErrEndOfLane;
 	case Error::dismissed: return kHelErrDismissed;
 	case Error::fault: return kHelErrFault;
+	case Error::noBacking: return kHelErrFault;
 	case Error::remoteFault: return kHelErrRemoteFault;
 	case Error::noMemory: return kHelErrNoMemory;
 	case Error::noHardwareSupport: return kHelErrNoHardwareSupport;
@@ -1777,6 +1778,9 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 	if(flags & kHelMapNoDirtyTracking)
 		map_flags |= AddressSpace::kMapNoDirtyTracking;
 
+	if(flags & kHelMapBeyondEnd)
+		map_flags |= AddressSpace::kMapBeyondEnd;
+
 	smarter::shared_ptr<MemorySlice> slice;
 	smarter::shared_ptr<VirtualSpace, BindableHandle> space;
 	bool isVspace = false;
@@ -1804,6 +1808,9 @@ std::expected<MapMemoryOperands, Error> resolveMapMemory(HelHandle memory_handle
 			auto sliceOutcome = desc.resolveObject<DescriptorType::memorySlice>(requiredRights);
 			if(!sliceOutcome)
 				return std::unexpected{sliceOutcome.error()};
+			// Slices restrict access to a part of the memory object.
+			if(flags & kHelMapBeyondEnd)
+				return std::unexpected{Error::illegalArgs};
 			slice = std::move(*sliceOutcome);
 		}else if(desc.is<DescriptorType::memoryView>()) {
 			auto viewOutcome = desc.resolveObject<DescriptorType::memoryView>(requiredRights);
@@ -3134,6 +3141,9 @@ HelError helLoadRegisters(HelHandle handle, int set, void *image) {
 				break;
 			case thor::PageFaultType::OutOfMemory:
 				regs[1] = kHelPageFaultOutOfMemory;
+				break;
+			case thor::PageFaultType::NoBacking:
+				regs[1] = kHelPageFaultNoBacking;
 				break;
 			case thor::PageFaultType::None:
 				regs[1] = 0;

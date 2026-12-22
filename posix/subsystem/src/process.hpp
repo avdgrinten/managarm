@@ -96,7 +96,7 @@ struct VmContext {
 			intptr_t offset, size_t size, bool copyOnWrite, uint32_t nativeFlags,
 			bool mayWrite = true);
 
-	async::result<void *> remapFile(void *old_pointer, size_t old_size, size_t new_size);
+	async::result<std::expected<void *, Error>> remapFile(void *old_pointer, size_t old_size, size_t new_size);
 
 	async::result<std::expected<void, Error>> protectFile(void *pointer, size_t size,
 			uint32_t protectionFlags);
@@ -391,11 +391,16 @@ struct SegfaultSignal {
 	bool mapError = false;
 };
 
+struct BusSignal {
+	uintptr_t offendingAddress = 0;
+};
+
 using SignalInfo = std::variant<
 	UserSignal,
 	TimerSignal,
 	ChildSignal,
-	SegfaultSignal
+	SegfaultSignal,
+	BusSignal
 >;
 
 using SignalFlags = uint32_t;
@@ -514,6 +519,7 @@ struct CompileSignalInfo {
 	void operator() (const TimerSignal &info) const;
 	void operator() (const ChildSignal &info) const;
 	void operator() (const SegfaultSignal &info) const;
+	void operator() (const BusSignal &info) const;
 
 	siginfo_t *si;
 };
@@ -523,6 +529,7 @@ struct CompileSignalFdInfo {
 	void operator() (const TimerSignal &info) const;
 	void operator() (const ChildSignal &info) const;
 	void operator() (const SegfaultSignal &info) const;
+	void operator() (const BusSignal &info) const;
 
 	signalfd_siginfo *si;
 };

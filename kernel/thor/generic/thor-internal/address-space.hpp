@@ -780,7 +780,8 @@ public:
 		kMapPopulate = 0x200,
 		kMapDontRequireBacking = 0x400,
 		kMapFixedNoReplace = 0x800,
-		kMapNoDirtyTracking = 0x1000
+		kMapNoDirtyTracking = 0x1000,
+		kMapBeyondEnd = 0x2000
 	};
 
 	enum FaultFlags : uint32_t {

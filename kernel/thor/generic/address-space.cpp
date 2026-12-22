@@ -131,7 +131,6 @@ Mapping::Mapping(
 		viewOffset{viewOffset},
 		flags{flags} {
 	assert(viewOffset >= slice->offset());
-	assert(viewOffset + length <= slice->offset() + slice->length());
 }
 
 Mapping::~Mapping() {
@@ -471,8 +470,11 @@ VirtualSpace::map(smarter::borrowed_ptr<MemorySlice> slice,
 	size_t endOffset;
 	if (!(frg::safe_int{offset} + frg::safe_int{length}).into(endOffset))
 		co_return Error::illegalArgs;
-	if(endOffset > slice->length())
+	if(!(flags & kMapBeyondEnd) && endOffset > slice->length())
 		co_return Error::bufferTooSmall;
+	// Pages past the end cannot be locked and accesses to them fault.
+	if((flags & kMapBeyondEnd) && faultless_)
+		co_return Error::illegalArgs;
 
 	// Take the lock first such that a failure leaves the space untouched.
 	bool holdsLock = false;
@@ -853,8 +855,14 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 
 		// Calling touchRange() on stale mappings is allowed,
 		// so we do not enter a critical section here.
-		FRG_CO_TRY(co_await mapping->view->touchRange(
-				mapping->viewOffset + offset, kPageSize, fetchFlags, ct));
+		auto touchOutcome = co_await mapping->view->touchRange(
+				mapping->viewOffset + offset, kPageSize, fetchFlags, ct);
+		if(!touchOutcome) {
+			// Distinguish missing pages from addresses without a mapping.
+			if(touchOutcome.error() == Error::fault)
+				co_return Error::noBacking;
+			co_return touchOutcome.error();
+		}
 
 		auto caching = cachingOverride(mapping->slice->getCachingFlags());
 
