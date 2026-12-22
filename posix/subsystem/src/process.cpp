@@ -228,6 +228,7 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 			if(!inserted)
 				continue;
 			it->second = std::make_shared<CopyMemory>();
+			it->second->size = area.copyView->size;
 			spawn([] (VmContext *context, CopyMemory *memory, CopyMemory *fork) -> async::result<void> {
 				auto forkResult = co_await helix_ng::forkMemory(context->_hierarchy, memory->descriptor);
 				HEL_CHECK(forkResult.error());
@@ -393,7 +394,7 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 		if(error == kHelErrBadDescriptor)
 			co_return Error::illegalArguments;
 		HEL_CHECK(error);
-		copyView = std::make_shared<CopyMemory>(helix::UniqueDescriptor{handle});
+		copyView = std::make_shared<CopyMemory>(helix::UniqueDescriptor{handle}, alignedSize);
 	}
 
 	Area area;
@@ -453,70 +454,151 @@ namespace {
 
 async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointer,
 		size_t oldSize, size_t newSize) {
-	size_t alignedOldSize = (oldSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+	auto address = reinterpret_cast<uintptr_t>(oldPointer);
+	if(address & (kHelPageSize - 1))
+		co_return std::unexpected{Error::illegalArguments};
+	auto alignedOldSize = alignedRangeSize(address, oldSize);
+	// Like on Linux, new sizes that wrap to zero when they are rounded up are invalid.
 	size_t alignedNewSize = (newSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
-	// Like on Linux, this includes sizes that wrap to zero when they are rounded up.
-	if(!alignedNewSize)
+	// TODO: Linux duplicates shared mappings if the old size is zero.
+	if(!alignedOldSize || !*alignedOldSize || !alignedNewSize)
 		co_return std::unexpected{Error::illegalArguments};
 
+	// Files of unmapped areas are dropped after unlocking since that can close them.
+	std::vector<smarter::shared_ptr<File, FileHandle>> dropped;
 	co_await _mutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
-//	std::cout << "posix: Remapping " << oldPointer << std::endl;
-	// TODO: Support parts of areas, private mappings and anonymous memory.
-	auto it = _areaTree.find(reinterpret_cast<uintptr_t>(oldPointer));
-	if(it == _areaTree.end() || it->second.areaSize != alignedOldSize
-			|| it->second.copyOnWrite || !it->second.file)
+	// Like on Linux, everything except for the range that is unmapped by shrinking
+	// needs to be part of a single area.
+	auto it = _areaTree.upper_bound(address);
+	if(it == _areaTree.begin())
 		co_return std::unexpected{Error::illegalArguments};
+	--it;
+	auto displacement = address - it->first;
+	auto keptSize = std::min(*alignedOldSize, alignedNewSize);
+	if(it->second.serverOwned || displacement >= it->second.areaSize
+			|| keptSize > it->second.areaSize - displacement)
+		co_return std::unexpected{Error::illegalArguments};
+
+	if(alignedNewSize > *alignedOldSize)
+		co_return co_await growArea_(it, displacement, *alignedOldSize, alignedNewSize, dropped);
+
+	if(alignedNewSize < *alignedOldSize)
+		co_await unmapRange_(address + alignedNewSize, *alignedOldSize - alignedNewSize, dropped);
+	co_return oldPointer;
+}
+
+async::result<std::expected<void *, Error>> VmContext::growArea_(
+		std::map<uintptr_t, Area>::iterator it, size_t displacement, size_t oldSize, size_t newSize,
+		std::vector<smarter::shared_ptr<File, FileHandle>> &dropped) {
+	auto &area = it->second;
+	auto address = it->first + displacement;
 
 	uint64_t limit;
-	if(__builtin_add_overflow(static_cast<uint64_t>(it->second.offset), alignedNewSize, &limit))
+	if(__builtin_add_overflow(static_cast<uint64_t>(area.offset) + displacement, newSize, &limit))
 		co_return std::unexpected{Error::illegalArguments};
 
-	auto memory = co_await it->second.file->accessMemory();
-	if(!memory)
-		co_return std::unexpected{memory.error()};
+	Area grown;
+	grown.copyOnWrite = area.copyOnWrite;
+	grown.mayWrite = area.mayWrite;
+	grown.areaSize = newSize;
+	grown.nativeFlags = area.nativeFlags & ~(kHelMapFixed | kHelMapFixedNoReplace);
+	grown.fileView = area.fileView.dup();
+	grown.copyView = area.copyView;
+	grown.file = area.file;
+	grown.offset = area.offset + displacement;
+	grown.effectiveOffset = area.effectiveOffset + displacement;
+	// Shared memory does not grow; as on Linux, accesses past its end fault.
+	if(!grown.copyOnWrite)
+		grown.nativeFlags |= kHelMapBeyondEnd;
 
-	// Perform the actual mapping.
-	// POSIX specifies that non-page-size mappings are rounded up and filled with zeros.
-	auto mapResult = co_await helix_ng::mapMemory(*memory, _space,
-			nullptr, it->second.offset, alignedNewSize,
-			it->second.nativeFlags & ~(kHelMapFixed | kHelMapFixedNoReplace));
+	auto growOffset = grown.effectiveOffset + oldSize;
+	auto growSize = newSize - oldSize;
+
+	// Private memory can only grow if no other area uses the offsets behind the old range.
+	// In this case, these offsets do not have modified private pages (see discardCopies_()).
+	bool canExtend = !grown.copyOnWrite || std::ranges::none_of(_areaTree, [&] (const auto &entry) {
+		auto &other = entry.second;
+		uintptr_t otherOffset = other.effectiveOffset;
+		return other.copyView == grown.copyView
+				&& otherOffset < growOffset + growSize
+				&& growOffset < otherOffset + other.areaSize;
+	});
+
+	// Copy-on-write memory is only resized after it was mapped successfully,
+	// since the cost of fork() depends on the size of the memory object.
+	auto resizeCopy = [] (Area &area) -> async::result<void> {
+		if(!area.copyOnWrite)
+			co_return;
+		auto size = area.effectiveOffset + area.areaSize;
+		if(size <= area.copyView->size)
+			co_return;
+		auto result = co_await helix_ng::resizeMemory(area.copyView->descriptor, size);
+		HEL_CHECK(result.error());
+		area.copyView->size = size;
+	};
+
+	// Try to grow in place first.
+	auto growAddress = address + oldSize;
+	if(canExtend && displacement + oldSize == area.areaSize && growSize <= UINTPTR_MAX - growAddress) {
+		auto mapResult = co_await helix_ng::mapMemory(
+				grown.copyOnWrite ? grown.copyView->descriptor : grown.fileView, _space,
+				reinterpret_cast<void *>(growAddress), growOffset, growSize,
+				grown.nativeFlags | kHelMapFixedNoReplace | kHelMapBeyondEnd);
+		if(mapResult.error() != kHelErrAlreadyExists && mapResult.error() != kHelErrNoMemory) {
+			HEL_CHECK(mapResult.error());
+			area.areaSize += growSize;
+			area.nativeFlags = grown.nativeFlags;
+			co_await resizeCopy(area);
+			co_return reinterpret_cast<void *>(address);
+		}
+	}
+
+	// Map the memory at its new address before unmapping the old range,
+	// such that this can fail without side effects.
+	auto mapResult = co_await helix_ng::mapMemory(
+			grown.copyOnWrite ? grown.copyView->descriptor : grown.fileView, _space,
+			nullptr, grown.effectiveOffset, newSize,
+			(canExtend ? grown.nativeFlags : 0) | kHelMapBeyondEnd);
 	if(mapResult.error() == kHelErrNoMemory)
 		co_return std::unexpected{Error::noMemory};
 	HEL_CHECK(mapResult.error());
 	auto pointer = mapResult.pointer();
-//	std::cout << "posix: VM_REMAP returns " << pointer << std::endl;
 
-	// Unmap the old area.
-	auto unmapResult = co_await helix_ng::unmapMemory(_space, oldPointer, alignedOldSize);
-	HEL_CHECK(unmapResult.error());
+	if(canExtend) {
+		co_await resizeCopy(grown);
 
-	// Construct the new area from the old one.
-	Area area;
-	area.copyOnWrite = it->second.copyOnWrite;
-	area.serverOwned = it->second.serverOwned;
-	area.mayWrite = it->second.mayWrite;
-	area.areaSize = alignedNewSize;
-	area.nativeFlags = it->second.nativeFlags;
-	area.fileView = std::move(it->second.fileView);
-	area.copyView = std::move(it->second.copyView);
-	area.file = std::move(it->second.file);
-	area.offset = it->second.offset;
-	// TODO: This needs to be revised when we implement remapFile() for anonymous mappings.
-	area.effectiveOffset = it->second.offset;
-	_areaTree.erase(it);
+		auto unmapResult = co_await helix_ng::unmapMemory(_space, reinterpret_cast<void *>(address), oldSize);
+		HEL_CHECK(unmapResult.error());
+		// The private pages now belong to the grown area.
+		removeAreas_(address, oldSize, dropped);
+	}else{
+		// Continue with a fork of the memory that only retains the pages of the old range.
+		// Unmap the old range first such that no writes are lost.
+		auto unmapResult = co_await helix_ng::unmapMemory(_space, reinterpret_cast<void *>(address), oldSize);
+		HEL_CHECK(unmapResult.error());
 
-	// Perform some sanity checking.
-	auto address = reinterpret_cast<uintptr_t>(pointer);
-	auto succ = _areaTree.lower_bound(address + alignedNewSize);
-	if(succ != _areaTree.begin()) {
-		auto pred = std::prev(succ);
-		assert(pred->first + pred->second.areaSize <= address);
+		auto forkResult = co_await helix_ng::forkMemory(_hierarchy, grown.copyView->descriptor);
+		HEL_CHECK(forkResult.error());
+		grown.copyView = std::make_shared<CopyMemory>(forkResult.descriptor(), grown.copyView->size);
+		co_await discardCopies_(removeAreas_(address, oldSize, dropped));
+
+		auto discard = [&] (uintptr_t offset, size_t size) -> async::result<void> {
+			auto result = co_await helix_ng::invalidateMemory(grown.copyView->descriptor,
+					offset, size, kHelInvalidateNoWriteback);
+			HEL_CHECK(result.error());
+		};
+		co_await discard(0, grown.effectiveOffset);
+		co_await discard(growOffset, grown.copyView->size - growOffset);
+		co_await resizeCopy(grown);
+
+		auto replaceResult = co_await helix_ng::mapMemory(grown.copyView->descriptor, _space,
+				pointer, grown.effectiveOffset, newSize, grown.nativeFlags | kHelMapFixed);
+		HEL_CHECK(replaceResult.error());
 	}
 
-	_areaTree.insert({address, std::move(area)});
-
+	_areaTree.emplace(reinterpret_cast<uintptr_t>(pointer), std::move(grown));
 	co_return pointer;
 }
 

@@ -113,6 +113,7 @@ private:
 	// Copy-on-write memory object. Areas that were split share it.
 	struct CopyMemory {
 		helix::UniqueDescriptor descriptor;
+		size_t size = 0;
 	};
 
 	struct Area {
@@ -148,6 +149,13 @@ private:
 	// Unmaps a page-aligned range and removes its areas.
 	// The caller holds _mutex and drops the files of removed areas after releasing it.
 	async::result<void> unmapRange_(uintptr_t address, size_t size,
+			std::vector<smarter::shared_ptr<File, FileHandle>> &dropped);
+
+	// Grows the range of oldSize bytes at the given displacement into the area.
+	// Returns the new address of the range.
+	// The caller holds _mutex and drops the files of removed areas after releasing it.
+	async::result<std::expected<void *, Error>> growArea_(std::map<uintptr_t, Area>::iterator it,
+			size_t displacement, size_t oldSize, size_t newSize,
 			std::vector<smarter::shared_ptr<File, FileHandle>> &dropped);
 
 	// Maps the memory of an area and enters the area into the area tree.
