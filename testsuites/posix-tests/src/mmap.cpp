@@ -1,5 +1,6 @@
 #include <cassert>
 
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <signal.h>
@@ -496,4 +497,158 @@ DEFINE_TEST(munmap_mprotect_wrapping_range, ([] {
 	assert(memory[0] == 0xA5);
 	memory[0] = 0x5A;
 	assert_errno("munmap", !munmap(base, pageSize));
+}))
+
+namespace {
+	volatile sig_atomic_t busCode;
+	void *volatile busAddress;
+
+	void busHandler(int, siginfo_t *si, void *) {
+		busCode = si->si_code;
+		busAddress = si->si_addr;
+		siglongjmp(restoreEnv, 1);
+	}
+
+	bool raisesSigbus(void *ptr, bool write) {
+		struct sigaction sa, old_sa;
+		sigemptyset(&sa.sa_mask);
+		sa.sa_sigaction = busHandler;
+		sa.sa_flags = SA_SIGINFO;
+		assert_errno("sigaction", !sigaction(SIGBUS, &sa, &old_sa));
+
+		busCode = 0;
+		busAddress = nullptr;
+		bool succeeded = write ? ensureWritable(ptr) : ensureReadable(ptr);
+		assert_errno("sigaction", !sigaction(SIGBUS, &old_sa, nullptr));
+		if (succeeded)
+			return false;
+
+		assert(busCode == BUS_ADRERR);
+		assert(busAddress == ptr);
+		return true;
+	}
+
+	int openTestFile(size_t size) {
+		char path[] = "/var/tmp/posix-tests.XXXXXX";
+		int fd = mkstemp(path);
+		assert_errno("mkstemp", fd != -1);
+		assert_errno("unlink", !unlink(path));
+		assert_errno("ftruncate", !ftruncate(fd, size));
+		return fd;
+	}
+
+	int openTestMemfd(size_t size) {
+		int fd = memfd_create("posix-tests", 0);
+		assert_errno("memfd_create", fd != -1);
+		assert_errno("ftruncate", !ftruncate(fd, size));
+		return fd;
+	}
+} // namespace anonymous
+
+DEFINE_TEST(mmap_beyond_eof, ([] {
+	for (auto open : {openTestFile, openTestMemfd}) {
+		for (int sharing : {MAP_PRIVATE, MAP_SHARED}) {
+			int fd = open(100);
+
+			void *mem = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, sharing, fd, 0);
+			assert_errno("mmap", mem != MAP_FAILED);
+			void *beyond = offsetBy(mem, pageSize);
+
+			assert(ensureReadable(mem));
+			assert(ensureWritable(mem));
+			assert(raisesSigbus(beyond, false));
+			assert(raisesSigbus(beyond, true));
+
+			// Growing the file makes the new page accessible.
+			assert_errno("ftruncate", !ftruncate(fd, pageSize * 2));
+			assert(ensureReadable(beyond));
+			assert(ensureWritable(beyond));
+
+			assert_errno("munmap", !munmap(mem, pageSize * 2));
+			close(fd);
+		}
+	}
+}))
+
+DEFINE_TEST(mmap_beyond_eof_of_empty_file, ([] {
+	int fd = openTestFile(0);
+
+	void *mem = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	assert_errno("mmap", mem != MAP_FAILED);
+	assert(raisesSigbus(mem, false));
+
+	assert_errno("ftruncate", !ftruncate(fd, 1));
+	assert(ensureReadable(mem));
+
+	assert_errno("munmap", !munmap(mem, pageSize));
+	close(fd);
+}))
+
+DEFINE_TEST(mmap_fork_after_truncate, ([] {
+	int fd = openTestFile(pageSize * 2);
+
+	void *mem = mmap(nullptr, pageSize * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	assert_errno("mmap", mem != MAP_FAILED);
+	assert(ensureWritable(offsetBy(mem, pageSize)));
+	assert_errno("ftruncate", !ftruncate(fd, pageSize));
+
+	pid_t pid = fork();
+	assert_errno("fork", pid != -1);
+	if (!pid) {
+		assert(ensureWritable(mem));
+		assert(raisesSigbus(offsetBy(mem, pageSize), false));
+		_exit(0);
+	}
+
+	int status;
+	assert_errno("waitpid", waitpid(pid, &status, 0) == pid);
+	assert(WIFEXITED(status) && !WEXITSTATUS(status));
+
+	assert_errno("munmap", !munmap(mem, pageSize * 2));
+	close(fd);
+}))
+
+DEFINE_TEST(mremap_beyond_eof, ([] {
+	int fd = openTestFile(100);
+
+	void *mem = mmap(nullptr, pageSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	assert_errno("mmap", mem != MAP_FAILED);
+	mem = mremap(mem, pageSize, pageSize * 2, MREMAP_MAYMOVE);
+	assert_errno("mremap", mem != MAP_FAILED);
+
+	assert(ensureWritable(mem));
+	assert(raisesSigbus(offsetBy(mem, pageSize), false));
+
+	assert_errno("munmap", !munmap(mem, pageSize * 2));
+	close(fd);
+}))
+
+DEFINE_TEST(mmap_sigbus_default_action, ([] {
+	int fd = openTestFile(0);
+
+	pid_t pid = fork();
+	assert_errno("fork", pid != -1);
+	if (!pid) {
+		void *mem = mmap(nullptr, pageSize, PROT_READ, MAP_SHARED, fd, 0);
+		assert_errno("mmap", mem != MAP_FAILED);
+		(void)*static_cast<volatile char *>(mem);
+		_exit(0);
+	}
+
+	int status;
+	assert_errno("waitpid", waitpid(pid, &status, 0) == pid);
+	assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGBUS);
+	close(fd);
+}))
+
+DEFINE_TEST(mmap_invalid_offsets, ([] {
+	int fd = openTestFile(pageSize);
+
+	for (int sharing : {MAP_PRIVATE, MAP_SHARED}) {
+		for (off_t pages : {1, 2}) {
+			off_t offset = -pages * static_cast<off_t>(pageSize);
+			assert(mmap(nullptr, pageSize * 2, PROT_READ, sharing, fd, offset) == MAP_FAILED);
+		}
+	}
+	close(fd);
 }))
