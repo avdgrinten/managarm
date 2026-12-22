@@ -782,6 +782,9 @@ async::result<std::shared_ptr<ClientFileTable>> FileContext::createClientTable(
 }
 
 FileContext::~FileContext() {
+	for(auto &[fd, descriptor] : _fileTable)
+		releaseRecordLocks(descriptor.file.get());
+
 	if(logCleanup_)
 		std::cout << "\e[33mposix: FileContext is destructed\e[39m" << std::endl;
 }
@@ -843,18 +846,22 @@ std::expected<void, Error> FileContext::attachFile(int fd, smarter::shared_ptr<F
 		std::cout << "posix: Attaching fixed FD " << fd << std::endl;
 
 	FileDescriptor displaced;
-	std::lock_guard lock{_mutex};
-	if (static_cast<uint64_t>(fd) >= fdLimit_)
-		return std::unexpected{Error::noFileDescriptorsAvailable};
+	{
+		std::lock_guard lock{_mutex};
+		if (static_cast<uint64_t>(fd) >= fdLimit_)
+			return std::unexpected{Error::noFileDescriptorsAvailable};
 
-	updateClientTables_(fd, file.get());
-	auto it = _fileTable.find(fd);
-	if(it != _fileTable.end()) {
-		displaced = std::exchange(it->second, {std::move(file), close_on_exec});
-	}else{
-		_fileTable.insert({fd, {std::move(file), close_on_exec}});
+		updateClientTables_(fd, file.get());
+		auto it = _fileTable.find(fd);
+		if(it != _fileTable.end()) {
+			displaced = std::exchange(it->second, {std::move(file), close_on_exec});
+		}else{
+			_fileTable.insert({fd, {std::move(file), close_on_exec}});
+		}
 	}
 
+	if(displaced.file)
+		releaseRecordLocks(displaced.file.get());
 	return {};
 }
 
@@ -888,31 +895,44 @@ Error FileContext::closeFile(int fd) {
 	if(logFileAttach)
 		std::cout << "posix: Closing FD " << fd << std::endl;
 	FileDescriptor closed;
-	std::lock_guard lock{_mutex};
-	auto it = _fileTable.find(fd);
-	if(it == _fileTable.end()) {
-		return Error::noSuchFile;
+	{
+		std::lock_guard lock{_mutex};
+		auto it = _fileTable.find(fd);
+		if(it == _fileTable.end()) {
+			return Error::noSuchFile;
+		}
+
+		updateClientTables_(fd, nullptr);
+		closed = std::move(it->second);
+		_fileTable.erase(it);
 	}
 
-	updateClientTables_(fd, nullptr);
-	closed = std::move(it->second);
-	_fileTable.erase(it);
+	releaseRecordLocks(closed.file.get());
 	return Error::success;
 }
 
 void FileContext::closeOnExec() {
 	std::vector<FileDescriptor> closed;
-	std::lock_guard lock{_mutex};
-	auto it = _fileTable.begin();
-	while(it != _fileTable.end()) {
-		if(it->second.closeOnExec) {
-			updateClientTables_(it->first, nullptr);
-			closed.push_back(std::move(it->second));
-			it = _fileTable.erase(it);
-		}else{
-			it++;
+	{
+		std::lock_guard lock{_mutex};
+		auto it = _fileTable.begin();
+		while(it != _fileTable.end()) {
+			if(it->second.closeOnExec) {
+				updateClientTables_(it->first, nullptr);
+				closed.push_back(std::move(it->second));
+				it = _fileTable.erase(it);
+			}else{
+				it++;
+			}
 		}
 	}
+
+	for(auto &descriptor : closed)
+		releaseRecordLocks(descriptor.file.get());
+}
+
+void FileContext::releaseRecordLocks(File *file) {
+	file->associatedLink()->getTarget()->recordLocks.unlock(this);
 }
 
 std::unordered_map<int, FileDescriptor> FileContext::snapshotFileTable() {

@@ -42,6 +42,7 @@ src = [
 	'src/process.cpp',
 	'src/procfs.cpp',
 	'src/pts.cpp',
+	'src/record-locks.cpp',
 	'src/requests.cpp',
 	'src/requests/common.cpp',
 	'src/requests/process.cpp',
