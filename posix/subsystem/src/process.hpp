@@ -110,6 +110,11 @@ struct VmContext {
 			size_t size, uint32_t nativeFlags);
 
 private:
+	// Copy-on-write memory object. Areas that were split share it.
+	struct CopyMemory {
+		helix::UniqueDescriptor descriptor;
+	};
+
 	struct Area {
 		bool copyOnWrite;
 		// Set for areas of mapServerArea().
@@ -118,7 +123,7 @@ private:
 		size_t areaSize;
 		uint32_t nativeFlags;
 		helix::UniqueDescriptor fileView;
-		helix::UniqueDescriptor copyView;
+		std::shared_ptr<CopyMemory> copyView;
 		smarter::shared_ptr<File, FileHandle> file;
 		intptr_t offset;
 		intptr_t effectiveOffset = 0;

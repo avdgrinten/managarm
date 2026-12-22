@@ -217,6 +217,25 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 	co_await original->_mutex.async_lock_shared();
 	frg::shared_lock lock{frg::adopt_lock, original->_mutex};
 
+	// Fork all memory objects concurrently.
+	std::unordered_map<CopyMemory *, std::shared_ptr<CopyMemory>> forks;
+	co_await async::dynamic_scope<async::result<void>>(frg::stl_allocator{}, [&] (auto &spawn) {
+		for(const auto &[address, area] : original->_areaTree) {
+			if(area.serverOwned || !area.copyOnWrite)
+				continue;
+
+			auto [it, inserted] = forks.try_emplace(area.copyView.get());
+			if(!inserted)
+				continue;
+			it->second = std::make_shared<CopyMemory>();
+			spawn([] (VmContext *context, CopyMemory *memory, CopyMemory *fork) -> async::result<void> {
+				auto forkResult = co_await helix_ng::forkMemory(context->_hierarchy, memory->descriptor);
+				HEL_CHECK(forkResult.error());
+				fork->descriptor = forkResult.descriptor();
+			}(context.get(), it->first, it->second.get()));
+		}
+	});
+
 	co_await async::dynamic_scope<async::result<void>>(frg::stl_allocator{}, [&] (auto &spawn) {
 		for(const auto &entry : original->_areaTree) {
 			const auto &[address, area] = entry;
@@ -229,21 +248,18 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 			copy.areaSize = area.areaSize;
 			copy.nativeFlags = area.nativeFlags;
 			copy.fileView = area.fileView.dup();
+			if(area.copyOnWrite)
+				copy.copyView = forks.at(area.copyView.get());
 			copy.file = area.file;
 			copy.offset = area.offset;
 			copy.effectiveOffset = area.effectiveOffset;
 			auto [it, inserted] = context->_areaTree.emplace(address, std::move(copy));
 			assert(inserted);
 
-			// Areas are independent, so fork and map all of them concurrently.
-			spawn([] (VmContext *context, uintptr_t address,
-					helix::BorrowedDescriptor originalCopyView, Area *copy) -> async::result<void> {
+			// Areas are independent, so map all of them concurrently.
+			spawn([] (VmContext *context, uintptr_t address, Area *copy) -> async::result<void> {
 				if(copy->copyOnWrite) {
-					auto forkResult = co_await helix_ng::forkMemory(context->_hierarchy, originalCopyView);
-					HEL_CHECK(forkResult.error());
-					copy->copyView = forkResult.descriptor();
-
-					auto mapResult = co_await helix_ng::mapMemory(copy->copyView, context->_space,
+					auto mapResult = co_await helix_ng::mapMemory(copy->copyView->descriptor, context->_space,
 							reinterpret_cast<void *>(address),
 							copy->effectiveOffset, copy->areaSize, copy->nativeFlags);
 					if(mapResult.error() != kHelErrNone && mapResult.error() != kHelErrAlreadyExists) {
@@ -255,7 +271,7 @@ async::result<std::shared_ptr<VmContext>> VmContext::clone(
 							copy->offset, copy->areaSize, copy->nativeFlags);
 					HEL_CHECK(mapResult.error());
 				}
-			}(context.get(), address, area.copyView, &it->second));
+			}(context.get(), address, &it->second));
 		}
 	});
 
@@ -291,7 +307,7 @@ auto VmContext::splitAreaOn_(uintptr_t addr, size_t size) ->
 			right.areaSize = area.areaSize - (addr - base);
 			right.nativeFlags = area.nativeFlags;
 			right.fileView = area.fileView.dup();
-			right.copyView = area.copyView.dup();
+			right.copyView = area.copyView;
 			right.file = area.file;
 			right.offset = area.offset + (addr - base);
 			right.effectiveOffset = area.effectiveOffset + (addr - base);
@@ -323,7 +339,7 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
 	// POSIX specifies that non-page-size mappings are rounded up and filled with zeros.
-	helix::UniqueDescriptor copyView;
+	std::shared_ptr<CopyMemory> copyView;
 	if(copyOnWrite) {
 		helix::BorrowedDescriptor memoryDesc;
 		if(memory) {
@@ -341,7 +357,7 @@ VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 		if(error == kHelErrBadDescriptor)
 			co_return Error::illegalArguments;
 		HEL_CHECK(error);
-		copyView = helix::UniqueDescriptor{handle};
+		copyView = std::make_shared<CopyMemory>(helix::UniqueDescriptor{handle});
 	}
 
 	Area area;
@@ -362,7 +378,7 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 		std::vector<smarter::shared_ptr<File, FileHandle>> &dropped) {
 	// Perform the actual mapping.
 	auto mapResult = co_await helix_ng::mapMemory(
-			area.copyOnWrite ? area.copyView : area.fileView, _space,
+			area.copyOnWrite ? area.copyView->descriptor : area.fileView, _space,
 			reinterpret_cast<void *>(hint),
 			area.effectiveOffset, area.areaSize, area.nativeFlags);
 	if(mapResult.error() == kHelErrAlreadyExists) {
@@ -615,7 +631,7 @@ async::result<std::optional<VmContext::AreaMemory>> VmContext::findAreaMemory(ui
 	if(area.serverOwned)
 		co_return std::nullopt;
 
-	auto &memory = area.copyOnWrite ? area.copyView : area.fileView;
+	auto &memory = area.copyOnWrite ? area.copyView->descriptor : area.fileView;
 	co_return AreaMemory{
 		.memory = memory.dup(),
 		.baseAddress = it->first,
