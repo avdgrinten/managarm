@@ -26,7 +26,7 @@ namespace {
 	bool tortureUncaching = false;
 	constexpr bool disableUncaching = false;
 
-	// Number of pages that BackingMemory::invalidateRange() discards per critical section.
+	// Number of pages that invalidateRange() discards per critical section.
 	constexpr size_t discardChunkSize = 512;
 
 	// Number of page entries that BackingMemory::writebackFence() scans per critical section.
@@ -4816,9 +4816,97 @@ CopyOnWriteMemory::touchRange(uintptr_t offset, size_t sizeHint, FetchFlags flag
 			continue;
 		}
 
-		FRG_CO_TRY(co_await _materializePage(offset, cowPage, sharedPage, flags, ct));
+		if(!FRG_CO_TRY(co_await _materializePage(offset, cowPage, sharedPage, flags, ct)))
+			continue;
 		co_return kPageSize - misalign;
 	}
+}
+
+coroutine<frg::expected<Error>> CopyOnWriteMemory::invalidateRange(uintptr_t offset, size_t size,
+		DiscardMode mode) {
+	assert(currentIpl() == ipl::exceptionalWork);
+	// Private copies cannot be written back.
+	if(mode != DiscardMode::dropDirty)
+		co_return Error::illegalArgs;
+	if((offset & (kPageSize - 1)) || (size & (kPageSize - 1)))
+		co_return Error::illegalArgs;
+	{
+		auto irqLock = frg::guard(&irqMutex());
+		auto lock = frg::guard(&_mutex);
+
+		if(offset > _length || size > _length - offset)
+			co_return Error::bufferTooSmall;
+	}
+
+	uint64_t cursor = offset >> kPageShift;
+	uint64_t limitPage = (offset + size) >> kPageShift;
+	while(cursor < limitPage) {
+		auto chunkFirst = cursor;
+		// Pages must stay alive until they are unmapped.
+		frg::vector<smarter::shared_ptr<CowPage>, KernelAlloc> discarded{*kernelAlloc};
+		size_t numCharged = 0;
+		bool isLocked = false;
+		{
+			auto irqLock = frg::guard(&irqMutex());
+			auto lock = frg::guard(&_mutex);
+
+			// lower_bound() also walks over nodes that became empty (e.g., due to fork()),
+			// so only repeat it for a tree when the cursor passes the page that it returned.
+			auto findNext = [&] (auto &tree) -> uint64_t {
+				auto it = tree.lower_bound(cursor);
+				return it != tree.end() ? frg::min(it.key(), limitPage) : limitPage;
+			};
+			auto nextOwned = findNext(_ownedPages);
+			auto nextShared = findNext(_sharedPages);
+
+			for(size_t i = 0; i < discardChunkSize; ++i) {
+				auto index = frg::min(nextOwned, nextShared);
+				if(index == limitPage) {
+					cursor = limitPage;
+					break;
+				}
+
+				if(index == nextOwned) {
+					auto it = _ownedPages.find(index);
+					if((*it)->lockCount) {
+						isLocked = true;
+						break;
+					}
+					if((*it)->state == CowState::hasCopy)
+						numCharged++;
+					discarded.push(*it);
+					_ownedPages.erase(index);
+				}
+				if(index == nextShared) {
+					auto it = _sharedPages.find(index);
+					numCharged++;
+					discarded.push(*it);
+					_sharedPages.erase(index);
+				}
+
+				cursor = index + 1;
+				if(index == nextOwned)
+					nextOwned = findNext(_ownedPages);
+				if(index == nextShared)
+					nextShared = findNext(_sharedPages);
+			}
+
+			assert(_chargedPages >= numCharged);
+			_chargedPages -= numCharged;
+		}
+
+		if(!discarded.empty()) {
+			co_await evictionQueue()->breakRange(chunkFirst << kPageShift,
+					(cursor - chunkFirst) << kPageShift);
+			// In contrast to swap pages, frames that are owned directly are freed immediately.
+			if(!_space)
+				co_await rcuBarrier();
+			unchargePages_(numCharged);
+		}
+		if(isLocked)
+			co_return Error::illegalState;
+	}
+	co_return {};
 }
 
 // Passthrough lookups forward to _view, so it must not reach an IndirectMemory either.
@@ -4826,13 +4914,19 @@ bool CopyOnWriteMemory::canBeIndirectionTarget() {
 	return _view->canBeIndirectionTarget();
 }
 
-coroutine<frg::expected<Error>>
+coroutine<frg::expected<Error, bool>>
 CopyOnWriteMemory::_materializePage(uintptr_t offset,
 		smarter::shared_ptr<CowPage> cowPage, smarter::shared_ptr<CowPage> sharedPage,
 		FetchFlags flags, async::cancellation_token ct) {
 	auto alignedOffset = offset & ~(kPageSize - 1);
 	// Note: offset is not necessarily page aligned.
 	auto pageOffset = (_viewOffset + offset) & ~(kPageSize - 1);
+
+	// Must be called under _mutex. Returns false after invalidateRange() discarded the page.
+	auto isAttached = [&] {
+		auto it = _ownedPages.find(offset >> kPageShift);
+		return it && it->get() == cowPage.get();
+	};
 
 	// If there is no copy, roll the page back so that waiters do not wait forever.
 	frg::scope_exit rollback{[&] {
@@ -4843,7 +4937,7 @@ CopyOnWriteMemory::_materializePage(uintptr_t offset,
 			assert(cowPage->state == CowState::inProgress);
 			cowPage->state = CowState::null;
 			// Locked pages stay as placeholders, as created by lockRange().
-			if(!cowPage->lockCount)
+			if(!cowPage->lockCount && isAttached())
 				_ownedPages.erase(offset >> kPageShift);
 		}
 		_copyEvent.raise();
@@ -4888,6 +4982,8 @@ CopyOnWriteMemory::_materializePage(uintptr_t offset,
 		auto lock = frg::guard(&_mutex);
 
 		assert(cowPage->state == CowState::inProgress);
+		if(!isAttached())
+			co_return false;
 		if(auto outcome = _publishCopy(cowPage.get(), physical, raiseDirty, raiseExpedite); !outcome)
 			co_return outcome.error();
 		freeCopy.release();
@@ -4904,7 +5000,7 @@ CopyOnWriteMemory::_materializePage(uintptr_t offset,
 		_space->_dirtyEvent.raise();
 	if(raiseExpedite)
 		_space->_expediteEvent.raise();
-	co_return {};
+	co_return true;
 }
 
 std::expected<void, Error> CopyOnWriteMemory::tryChargePages_(size_t n) {

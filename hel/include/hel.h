@@ -1136,6 +1136,7 @@ struct HelSqWritebackFence {
 };
 
 //! Flag for kHelSubmitInvalidateMemory: discard dirty pages instead of writing them back.
+//! Required for copy-on-write memory, where this drops the private copies of the pages.
 static const uint32_t kHelInvalidateNoWriteback = 1;
 
 //! SQ data for kHelSubmitInvalidateMemory.

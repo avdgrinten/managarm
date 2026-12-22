@@ -1587,6 +1587,10 @@ public:
 					async::cancellation_token ct) override;
 	std::expected<size_t, Error> accessRange(uintptr_t offset, size_t size,
 			FetchFlags flags, PageAccessFn fn) override;
+	// Drops the private copies such that the range reads as the underlying view again.
+	// Fails with Error::illegalState if it encounters a locked page.
+	coroutine<frg::expected<Error>> invalidateRange(uintptr_t offset, size_t size,
+			DiscardMode mode) override;
 	bool canBeIndirectionTarget() override;
 
 private:
@@ -1635,7 +1639,9 @@ private:
 	// Precondition: the caller has moved the page to CowState::inProgress.
 	// Postcondition: Moves the page into hasCopy state on success,
 	//                or moves it back into null state on failure.
-	coroutine<frg::expected<Error>> _materializePage(uintptr_t offset,
+	//                Returns false and leaves the page in null state
+	//                if invalidateRange() discarded it concurrently.
+	coroutine<frg::expected<Error, bool>> _materializePage(uintptr_t offset,
 			smarter::shared_ptr<CowPage> cowPage, smarter::shared_ptr<CowPage> sharedPage,
 			FetchFlags flags, async::cancellation_token ct);
 
