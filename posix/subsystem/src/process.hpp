@@ -145,6 +145,11 @@ private:
 	// recreate pages, but only with the contents of the underlying memory.
 	async::result<void> discardCopies_(std::vector<Area> removed);
 
+	// Unmaps a page-aligned range and removes its areas.
+	// The caller holds _mutex and drops the files of removed areas after releasing it.
+	async::result<void> unmapRange_(uintptr_t address, size_t size,
+			std::vector<smarter::shared_ptr<File, FileHandle>> &dropped);
+
 	// Maps the memory of an area and enters the area into the area tree.
 	// The caller holds _mutex and drops the files of replaced areas after releasing it.
 	async::result<frg::expected<Error, void *>> mapArea_(uintptr_t hint, Area area,

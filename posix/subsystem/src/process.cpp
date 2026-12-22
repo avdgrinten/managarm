@@ -439,6 +439,18 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 	co_return pointer;
 }
 
+namespace {
+	// Rounds the size up to whole pages; fails if the range does not fit into the address space.
+	std::optional<size_t> alignedRangeSize(uintptr_t address, size_t size) {
+		if(size > SIZE_MAX - (kHelPageSize - 1))
+			return std::nullopt;
+		size_t alignedSize = (size + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+		if(alignedSize > UINTPTR_MAX - address)
+			return std::nullopt;
+		return alignedSize;
+	}
+}
+
 async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointer,
 		size_t oldSize, size_t newSize) {
 	size_t alignedOldSize = (oldSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
@@ -508,18 +520,6 @@ async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointe
 	co_return pointer;
 }
 
-namespace {
-	// Rounds the size up to whole pages; fails if the range does not fit into the address space.
-	std::optional<size_t> alignedRangeSize(uintptr_t address, size_t size) {
-		if(size > SIZE_MAX - (kHelPageSize - 1))
-			return std::nullopt;
-		size_t alignedSize = (size + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
-		if(alignedSize > UINTPTR_MAX - address)
-			return std::nullopt;
-		return alignedSize;
-	}
-}
-
 async::result<std::expected<void, Error>>
 VmContext::protectFile(void *pointer, size_t size, uint32_t protectionFlags) {
 	auto address = reinterpret_cast<uintptr_t>(pointer);
@@ -582,11 +582,16 @@ async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, si
 	co_await _mutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
-	auto unmapResult = co_await helix_ng::unmapMemory(_space, pointer, alignedSize);
+	co_await unmapRange_(address, alignedSize, dropped);
+	co_return {};
+}
+
+async::result<void> VmContext::unmapRange_(uintptr_t address, size_t size,
+		std::vector<smarter::shared_ptr<File, FileHandle>> &dropped) {
+	auto unmapResult = co_await helix_ng::unmapMemory(_space, reinterpret_cast<void *>(address), size);
 	HEL_CHECK(unmapResult.error());
 
-	co_await discardCopies_(removeAreas_(address, alignedSize, dropped));
-	co_return {};
+	co_await discardCopies_(removeAreas_(address, size, dropped));
 }
 
 async::result<void *> VmContext::mapServerArea(helix::BorrowedDescriptor memory,
