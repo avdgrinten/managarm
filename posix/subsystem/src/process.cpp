@@ -326,6 +326,24 @@ auto VmContext::splitAreaOn_(uintptr_t addr, size_t size) ->
 	};
 }
 
+std::vector<VmContext::Area> VmContext::removeAreas_(uintptr_t address, size_t size,
+		std::vector<smarter::shared_ptr<File, FileHandle>> &dropped) {
+	std::vector<Area> removed;
+	auto [startIt, endIt] = splitAreaOn_(address, size);
+
+	for (auto it = startIt; it != endIt;) {
+		auto &[addr, area] = *it;
+		if (addr >= address && (addr + area.areaSize) <= (address + size)) {
+			dropped.push_back(std::move(area.file));
+			removed.push_back(std::move(area));
+			it = _areaTree.erase(it);
+		} else {
+			++it;
+		}
+	}
+	return removed;
+}
+
 async::result<frg::expected<Error, void *>>
 VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 		smarter::shared_ptr<File, FileHandle> file,
@@ -396,17 +414,7 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 
 	auto address = reinterpret_cast<uintptr_t>(pointer);
 
-	auto [startIt, endIt] = splitAreaOn_(address, area.areaSize);
-
-	for (auto it = startIt; it != endIt;) {
-		auto &[addr, replaced] = *it;
-		if (addr >= address && (addr + replaced.areaSize) <= (address + area.areaSize)) {
-			dropped.push_back(std::move(replaced.file));
-			it = _areaTree.erase(it);
-		} else {
-			++it;
-		}
-	}
+	removeAreas_(address, area.areaSize, dropped);
 
 	_areaTree.emplace(address, std::move(area));
 
@@ -559,17 +567,7 @@ async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, si
 	auto unmapResult = co_await helix_ng::unmapMemory(_space, pointer, alignedSize);
 	HEL_CHECK(unmapResult.error());
 
-	auto [startIt, endIt] = splitAreaOn_(address, alignedSize);
-
-	for (auto it = startIt; it != endIt;) {
-		auto &[addr, area] = *it;
-		if (addr >= address && (addr + area.areaSize) <= (address + alignedSize)) {
-			dropped.push_back(std::move(area.file));
-			it = _areaTree.erase(it);
-		} else {
-			++it;
-		}
-	}
+	removeAreas_(address, alignedSize, dropped);
 	co_return {};
 }
 
