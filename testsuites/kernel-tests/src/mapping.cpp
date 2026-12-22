@@ -2,9 +2,11 @@
 #include <cstddef>
 #include <iostream>
 
+#include <async/algorithm.hpp>
 #include <core/process-data.hpp>
 #include <hel.h>
 #include <hel-syscalls.h>
+#include <helix/ipc.hpp>
 #include <helix/memory.hpp>
 
 #include "testsuite.hpp"
@@ -187,4 +189,45 @@ DEFINE_TEST(pointerPhysicalUnservedManagedMemory, ([] {
 	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, kHelPageSize));
 	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, frontal));
 	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, backing));
+}))
+
+DEFINE_TEST(mapBeyondEnd, ([] {
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &handle));
+
+	void *window;
+	uint32_t flags = kHelMapProtRead | kHelMapProtWrite;
+	assert(helMapMemory(handle, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			flags, &window) == kHelErrBufferTooSmall);
+	HEL_CHECK(helMapMemory(handle, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			flags | kHelMapBeyondEnd, &window));
+
+	auto p = static_cast<char *>(window);
+	p[0] = 'x';
+	assert(helLog(kHelLogSeverityInfo, p + kHelPageSize, 1) == kHelErrFault);
+
+	// Growing the memory object makes the new pages available to existing mappings.
+	auto resizeResult = async::run(helix_ng::resizeMemory(helix::BorrowedDescriptor{handle},
+			2 * kHelPageSize), helix::currentDispatcher);
+	HEL_CHECK(resizeResult.error());
+	assert(!p[kHelPageSize]);
+	p[kHelPageSize] = 'y';
+	assert(p[0] == 'x');
+
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, window, 2 * kHelPageSize));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
+}))
+
+DEFINE_TEST(mapBeyondEndOfSlice, ([] {
+	HelHandle handle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), 2 * kHelPageSize, 0, nullptr, &handle));
+	HelHandle slice;
+	HEL_CHECK(helCreateSliceView(handle, 0, kHelPageSize, 0, &slice));
+
+	void *window;
+	assert(helMapMemory(slice, kHelNullHandle, nullptr, 0, 2 * kHelPageSize,
+			kHelMapProtRead | kHelMapBeyondEnd, &window) == kHelErrIllegalArgs);
+
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, slice));
+	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, handle));
 }))
