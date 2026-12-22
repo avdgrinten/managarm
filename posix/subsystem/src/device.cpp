@@ -115,8 +115,15 @@ constexpr bool logStatusSeqlock = false;
 struct DeviceFile : FileWithDefaults {
 private:
 	async::result<frg::expected<Error, off_t>> seek(off_t offset, VfsSeek whence) override {
-		assert(whence == VfsSeek::absolute);
-		auto result = co_await _file.seekAbsolute(offset);
+		std::expected<int64_t, protocols::fs::Error> result;
+		if(whence == VfsSeek::absolute) {
+			result = co_await _file.seekAbsolute(offset);
+		} else if(whence == VfsSeek::relative) {
+			result = co_await _file.seekRelative(offset);
+		} else {
+			assert(whence == VfsSeek::eof);
+			result = co_await _file.seekEof(offset);
+		}
 		if(!result)
 			co_return result.error() | toPosixError;
 		co_return result.value();
