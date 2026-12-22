@@ -1343,7 +1343,15 @@ coroutine<std::expected<size_t, Error>> VirtualSpace::readPartialSpace(uintptr_t
 	// We do not take _consistencyMutex here since we are only interested in a snapshot.
 
 	size_t progress = 0;
+	bool awaitMappingChange = false;
 	while(progress < size) {
+		if(awaitMappingChange) {
+			// Same as in handleFault(): wait for the writer instead of spinning on this WQ.
+			co_await _consistencyMutex.async_lock_shared();
+			_consistencyMutex.unlock_shared();
+			awaitMappingChange = false;
+		}
+
 		smarter::shared_ptr<Mapping> mapping;
 		{
 			auto irqLock = frg::guard(&irqMutex());
@@ -1366,17 +1374,38 @@ coroutine<std::expected<size_t, Error>> VirtualSpace::readPartialSpace(uintptr_t
 		if(mapping->flags.load(std::memory_order_relaxed) & MappingFlags::dontRequireBacking)
 			fetchFlags |= fetchDisallowBacking;
 
-		auto copyOutcome = co_await mapping->view->copyFrom(
-				mapping->viewOffset + startInMapping,
-				reinterpret_cast<std::byte *>(buffer) + progress,
-				limitInMapping, fetchFlags, {});
-		if(!copyOutcome) {
+		auto offset = mapping->viewOffset + startInMapping;
+		size_t chunk;
+		{
+			LocalRcuEngine::Guard exposeGuard{mapping->exposeRcu};
+
+			if(mapping->state.load(std::memory_order_relaxed) != MappingState::active) {
+				awaitMappingChange = true;
+				continue;
+			}
+
+			auto copyOutcome = doCopyFrom(mapping->view.get(), offset,
+					reinterpret_cast<std::byte *>(buffer) + progress,
+					limitInMapping, fetchFlags);
+			if(!copyOutcome) {
+				if(!progress)
+					co_return std::unexpected{copyOutcome.error()};
+				co_return progress;
+			}
+			chunk = *copyOutcome;
+		}
+		progress += chunk;
+		if(chunk == limitInMapping)
+			continue;
+
+		// Make the missing page available before trying again.
+		auto touchOutcome = co_await mapping->view->touchRange(
+				(offset + chunk) & ~(kPageSize - 1), kPageSize, fetchFlags, {});
+		if(!touchOutcome) {
 			if(!progress)
-				co_return std::unexpected{copyOutcome.error()};
+				co_return std::unexpected{touchOutcome.error()};
 			co_return progress;
 		}
-
-		progress += limitInMapping;
 	}
 	co_return progress;
 }
@@ -1388,7 +1417,15 @@ coroutine<std::expected<size_t, Error>> VirtualSpace::writePartialSpace(uintptr_
 	// We do not take _consistencyMutex here since we are only interested in a snapshot.
 
 	size_t progress = 0;
+	bool awaitMappingChange = false;
 	while(progress < size) {
+		if(awaitMappingChange) {
+			// Same as in handleFault(): wait for the writer instead of spinning on this WQ.
+			co_await _consistencyMutex.async_lock_shared();
+			_consistencyMutex.unlock_shared();
+			awaitMappingChange = false;
+		}
+
 		smarter::shared_ptr<Mapping> mapping;
 		{
 			auto irqLock = frg::guard(&irqMutex());
@@ -1411,17 +1448,40 @@ coroutine<std::expected<size_t, Error>> VirtualSpace::writePartialSpace(uintptr_
 		if(mapping->flags.load(std::memory_order_relaxed) & MappingFlags::dontRequireBacking)
 			fetchFlags |= fetchDisallowBacking;
 
-		auto copyOutcome = co_await mapping->view->copyTo(
-				mapping->viewOffset + startInMapping,
-				reinterpret_cast<const std::byte *>(buffer) + progress,
-				limitInMapping, fetchFlags, {});
-		if(!copyOutcome) {
+		auto offset = mapping->viewOffset + startInMapping;
+		size_t chunk;
+		{
+			// Unmapping waits for this critical section,
+			// so the memory is not modified after it was unmapped.
+			LocalRcuEngine::Guard exposeGuard{mapping->exposeRcu};
+
+			if(mapping->state.load(std::memory_order_relaxed) != MappingState::active) {
+				awaitMappingChange = true;
+				continue;
+			}
+
+			auto copyOutcome = doCopyTo(mapping->view.get(), offset,
+					reinterpret_cast<const std::byte *>(buffer) + progress,
+					limitInMapping, fetchFlags);
+			if(!copyOutcome) {
+				if(!progress)
+					co_return std::unexpected{copyOutcome.error()};
+				co_return progress;
+			}
+			chunk = *copyOutcome;
+		}
+		progress += chunk;
+		if(chunk == limitInMapping)
+			continue;
+
+		// Make the missing page available before trying again.
+		auto touchOutcome = co_await mapping->view->touchRange(
+				(offset + chunk) & ~(kPageSize - 1), kPageSize, fetchFlags | fetchRequireMutable, {});
+		if(!touchOutcome) {
 			if(!progress)
-				co_return std::unexpected{copyOutcome.error()};
+				co_return std::unexpected{touchOutcome.error()};
 			co_return progress;
 		}
-
-		progress += limitInMapping;
 	}
 	co_return progress;
 }
