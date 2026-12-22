@@ -531,3 +531,61 @@ DEFINE_TEST(copyOnWriteInvalidateRace, ([] {
 	for(size_t i = 0; i < numPages; i++)
 		assert(!window[i * kHelPageSize]);
 }))
+
+// Writes to memory through an address space while the memory is unmapped.
+DEFINE_TEST(writeMemoryUnmapRace, ([] {
+	HelHandle sourceHandle;
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), kHelPageSize, 0, nullptr, &sourceHandle));
+	helix::UniqueDescriptor source{sourceHandle};
+	HelHandle copyHandle;
+	HEL_CHECK(helCopyOnWrite(core::getProcessHierarchy(), kHelNullHandle, source.getHandle(),
+			0, kHelPageSize, &copyHandle));
+	helix::UniqueDescriptor copy{copyHandle};
+
+	// Use a separate address space since the test process maps memory concurrently.
+	HelHandle spaceHandle;
+	HEL_CHECK(helCreateSpace(&spaceHandle));
+	helix::UniqueDescriptor space{spaceHandle};
+	auto address = reinterpret_cast<void *>(uintptr_t{0x1000'0000});
+
+	std::atomic<bool> stop{false};
+	std::atomic<size_t> numWritten{0};
+	std::thread writer{[&] {
+		std::byte buffer[kHelPageSize];
+		memset(buffer, 0xA5, kHelPageSize);
+		while(!stop.load(std::memory_order_relaxed)) {
+			auto result = async::run(helix_ng::writeMemory(space,
+					reinterpret_cast<uintptr_t>(address), kHelPageSize, buffer),
+					helix::currentDispatcher);
+			if(result.error() == kHelErrNone) {
+				numWritten.fetch_add(1, std::memory_order_relaxed);
+			}else{
+				assert(result.error() == kHelErrFault);
+			}
+		}
+	}};
+
+	helix::Mapping observer{copy, 0, kHelPageSize};
+	auto window = static_cast<volatile char *>(observer.get());
+	for(int i = 0; i < 2000; i++) {
+		auto numBefore = numWritten.load(std::memory_order_relaxed);
+		void *pointer;
+		HEL_CHECK(helMapMemory(copy.getHandle(), space.getHandle(), address, 0, kHelPageSize,
+				kHelMapProtRead | kHelMapProtWrite | kHelMapFixed, &pointer));
+		// Unmap while the writer is likely to start its next write.
+		while(numWritten.load(std::memory_order_relaxed) == numBefore)
+			std::this_thread::yield();
+		HEL_CHECK(helUnmapMemory(space.getHandle(), address, kHelPageSize));
+
+		// The memory must not change after it was unmapped.
+		auto result = async::run(helix_ng::invalidateMemory(copy, 0, kHelPageSize,
+				kHelInvalidateNoWriteback), helix::currentDispatcher);
+		HEL_CHECK(result.error());
+		for(int j = 0; j < 100; j++) {
+			for(size_t k = 0; k < kHelPageSize; k += 128)
+				assert(!window[k]);
+		}
+	}
+	stop.store(true, std::memory_order_relaxed);
+	writer.join();
+}))
