@@ -12,8 +12,7 @@
 
 namespace {
 
-// Requests that are cancelled when their thread terminates; their handlers tolerate
-// failed replies (see checkClientIpc()).
+// Requests that are cancelled when their thread terminates.
 template<typename Message>
 constexpr bool cancelledOnTermination = std::is_same_v<Message, managarm::posix::EpollCallRequest>
 		|| std::is_same_v<Message, managarm::posix::EpollWaitRequest>
@@ -27,17 +26,28 @@ uint64_t cancellationTagOf(Message &req) {
 	return 0;
 }
 
-// Registers the cancellation tag of these requests and passes the token to their handlers.
-// Their conversations are shut down once the thread terminates, such that replies fail instead
-// of waiting for receives (e.g., of EPOLL_CALL's tail) that the thread never posts.
+// Shuts down the conversation once the thread terminates (or its image is replaced by exec()), such
+// that IPC fails instead of waiting for actions that the thread never posts (e.g., the receive of
+// a reply's tail). Requests in cancelledOnTermination additionally register their cancellation tag
+// and pass the token to their handlers.
 struct HandleThreadRequest {
 	template<typename Message>
 	auto operator()(Message &&req, helix::BorrowedDescriptor conversation, bragi::preamble preamble,
 			std::shared_ptr<Process> self, std::shared_ptr<Generation> generation) {
-		if constexpr (cancelledOnTermination<std::remove_cvref_t<Message>>) {
-			auto closed = self->cancelEventRegistry().closedToken();
-			// The lambdas run when the sender starts; req outlives it, the arguments do not.
+		auto shutdownOnTermination = [conversation, terminated = async::cancellation_token{generation->cancelServe}]
+				(auto sender) {
 			return async::with_cancel_cb(
+				std::move(sender),
+				[conversation] {
+					HEL_CHECK(helShutdownLane(conversation.getHandle()));
+				},
+				terminated
+			);
+		};
+
+		if constexpr (cancelledOnTermination<std::remove_cvref_t<Message>>) {
+			// The lambdas run when the sender starts; req outlives it, the arguments do not.
+			return shutdownOnTermination(
 				async::let(
 					[&req, self] {
 						return self->cancelEventRegistry().event(self->credentials(),
@@ -48,15 +58,13 @@ struct HandleThreadRequest {
 						return inner(std::forward<Message>(req), conversation, preamble, self,
 								generation, cancelEvent);
 					}
-				),
-				[conversation] {
-					HEL_CHECK(helShutdownLane(conversation.getHandle()));
-				},
-				closed
+				)
 			);
 		} else {
-			return inner(std::forward<Message>(req), conversation, preamble, std::move(self),
-					std::move(generation));
+			return shutdownOnTermination(
+				inner(std::forward<Message>(req), conversation, preamble, std::move(self),
+						std::move(generation))
+			);
 		}
 	}
 
