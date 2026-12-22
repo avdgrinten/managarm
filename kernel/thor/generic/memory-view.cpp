@@ -4272,7 +4272,29 @@ CopyOnWriteMemory::~CopyOnWriteMemory() {
 }
 
 size_t CopyOnWriteMemory::getLength() {
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&_mutex);
+
 	return _length;
+}
+
+coroutine<frg::expected<Error>> CopyOnWriteMemory::resize(size_t newSize) {
+	assert(currentIpl() == ipl::exceptionalWork);
+
+	if(newSize & (kPageSize - 1))
+		co_return Error::illegalArgs;
+	size_t viewLimit;
+	if(!(frg::safe_int{_viewOffset} + frg::safe_int{newSize}).into(viewLimit))
+		co_return Error::illegalArgs;
+
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&_mutex);
+
+	// TODO: Support shrinking of CopyOnWriteMemory.
+	if(newSize < _length)
+		co_return Error::illegalArgs;
+	_length = newSize;
+	co_return {};
 }
 
 PhysicalAddr CopyOnWriteMemory::_getResident(CowPage *page) {
@@ -4437,6 +4459,7 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 	smarter::shared_ptr<CopyOnWriteMemory> forked;
 	frg::vector<frg::tuple<size_t, smarter::shared_ptr<CowPage>>, KernelAlloc> lockedCopies{*kernelAlloc};
 	size_t numSharedPages{0};
+	size_t length;
 
 	// Note: We turn owned pages into shared pages while holding the locks below.
 	//       Since this happens while the lock is held, peekRange() and touchRange() can never
@@ -4447,15 +4470,17 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
 
+		length = _length;
+
 		// Create a new mapping in the forked space.
 		forked = allocate_rcu_shared<CopyOnWriteMemory>(*kernelAlloc, CtorToken{},
-				std::move(hierarchy), _space, _view, _viewOffset, _length);
+				std::move(hierarchy), _space, _view, _viewOffset, length);
 		forked->selfPtr = forked;
 
 		// Inspect all copied pages owned by the original mapping.
 		// To correctly handle locked pages, we share only non-locked pages
 		// between the original and the forked mapping.
-		for(size_t pg = 0; pg < _length; pg += kPageSize) {
+		for(size_t pg = 0; pg < length; pg += kPageSize) {
 			auto it = _ownedPages.find(pg >> kPageShift);
 			smarter::shared_ptr<CowPage> page;
 			if(it)
@@ -4538,20 +4563,20 @@ coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> CopyOnWriteMemo
 			co_await evictionQueue()->breakRange(breakOffset, pg - breakOffset);
 		breakOffset = pg + kPageSize;
 	}
-	if(breakOffset < _length)
-		co_await evictionQueue()->breakRange(breakOffset, _length - breakOffset);
+	if(breakOffset < length)
+		co_await evictionQueue()->breakRange(breakOffset, length - breakOffset);
 	co_return smarter::shared_ptr<MemoryView>{std::move(forked)};
 }
 
 Error CopyOnWriteMemory::lockRange(uintptr_t offset, size_t size) {
+	auto irqLock = frg::guard(&irqMutex());
+	auto lock = frg::guard(&_mutex);
+
 	if(offset > _length || size > _length - offset)
 		return Error::bufferTooSmall;
 	// Cannot fail: the range is within _length.
 	auto pages = pagesCovering(offset, size);
 	assert(pages);
-
-	auto irqLock = frg::guard(&irqMutex());
-	auto lock = frg::guard(&_mutex);
 
 	for(auto index = pages->first; index < pages->end; index++) {
 		auto it = _ownedPages.find(index);

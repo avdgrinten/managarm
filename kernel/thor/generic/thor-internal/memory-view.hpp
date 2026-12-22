@@ -1576,6 +1576,7 @@ public:
 	CopyOnWriteMemory &operator= (const CopyOnWriteMemory &) = delete;
 
 	size_t getLength() override;
+	coroutine<frg::expected<Error>> resize(size_t newSize) override;
 	coroutine<frg::expected<Error, smarter::shared_ptr<MemoryView>>> fork(
 		smarter::shared_ptr<Hierarchy> hierarchy
 	) override;
@@ -1652,6 +1653,7 @@ private:
 	smarter::shared_ptr<MemoryView> _view;
 	// Constant after construction.
 	uintptr_t _viewOffset;
+	// Protected by _mutex.
 	size_t _length;
 	// Invariant: _chargedPages is equal to the number of pages in _ownedPages that have a page frame attached
 	//            plus the number of pages in _sharedPages.
