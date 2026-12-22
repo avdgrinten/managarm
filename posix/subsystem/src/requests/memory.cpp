@@ -142,7 +142,8 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 		}
 		result = co_await self->vmContext()->mapFile(hint,
 				std::move(*memory), std::move(file),
-				req.rel_offset(), req.size(), copyOnWrite, nativeFlags, mayWrite);
+				req.rel_offset(), req.size(), copyOnWrite,
+				nativeFlags | kHelMapBeyondEnd, mayWrite);
 	}
 
 	if(!result) {
