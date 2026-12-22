@@ -344,6 +344,24 @@ std::vector<VmContext::Area> VmContext::removeAreas_(uintptr_t address, size_t s
 	return removed;
 }
 
+async::result<void> VmContext::discardCopies_(std::vector<Area> removed) {
+	std::unordered_map<CopyMemory *, long> numRemoved;
+	for(auto &area : removed) {
+		if(area.copyView)
+			++numRemoved[area.copyView.get()];
+	}
+
+	for(auto &area : removed) {
+		// Without other areas, the memory object is destroyed as a whole.
+		auto &memory = area.copyView;
+		if(!memory || memory.use_count() == numRemoved.at(memory.get()))
+			continue;
+		auto result = co_await helix_ng::invalidateMemory(memory->descriptor,
+				area.effectiveOffset, area.areaSize, kHelInvalidateNoWriteback);
+		HEL_CHECK(result.error());
+	}
+}
+
 async::result<frg::expected<Error, void *>>
 VmContext::mapFile(uintptr_t hint, helix::UniqueDescriptor memory,
 		smarter::shared_ptr<File, FileHandle> file,
@@ -414,7 +432,7 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 
 	auto address = reinterpret_cast<uintptr_t>(pointer);
 
-	removeAreas_(address, area.areaSize, dropped);
+	co_await discardCopies_(removeAreas_(address, area.areaSize, dropped));
 
 	_areaTree.emplace(address, std::move(area));
 
@@ -567,7 +585,7 @@ async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, si
 	auto unmapResult = co_await helix_ng::unmapMemory(_space, pointer, alignedSize);
 	HEL_CHECK(unmapResult.error());
 
-	removeAreas_(address, alignedSize, dropped);
+	co_await discardCopies_(removeAreas_(address, alignedSize, dropped));
 	co_return {};
 }
 
