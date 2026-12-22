@@ -18,6 +18,7 @@
 
 #include "file.hpp"
 #include "link-rc.hpp"
+#include "record-locks.hpp"
 
 using DeviceId = std::pair<int, int>;
 
@@ -296,6 +297,7 @@ public:
 	}
 
 	protocols::fs::FlockManager flockManager;
+	RecordLockManager recordLocks;
 
 private:
 	smarter::borrowed_ptr<FsNode> selfPtr_;

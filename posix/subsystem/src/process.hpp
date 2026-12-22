@@ -345,6 +345,10 @@ public:
 		fdLimit_ = std::min(limit, fileTableSize);
 	}
 
+	// Releases the record locks that this context owns on a file. Closing any FD of a file has this
+	// effect, even if other FDs still refer to the file. Must be called without holding _mutex.
+	void releaseRecordLocks(File *file);
+
 private:
 	// Sets the handle of a FD in all client tables; the handle is removed if file is null.
 	// Called with _mutex held.

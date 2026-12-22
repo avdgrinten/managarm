@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <expected>
+
 #include <async/result.hpp>
 #include <async/cancellation.hpp>
 #include <frg/expected.hpp>
@@ -25,9 +27,9 @@ struct File {
 		return _lane;
 	}
 
-	async::result<void> seekAbsolute(int64_t offset);
-	async::result<int64_t> seekRelative(int64_t offset);
-	async::result<int64_t> seekEof(int64_t offset);
+	async::result<std::expected<int64_t, Error>> seekAbsolute(int64_t offset);
+	async::result<std::expected<int64_t, Error>> seekRelative(int64_t offset);
+	async::result<std::expected<int64_t, Error>> seekEof(int64_t offset);
 
 	async::result<ReadResult> readSome(void *data, size_t max_length, async::cancellation_token);
 	async::result<size_t> writeSome(const void *data, size_t max_length);

@@ -103,7 +103,7 @@ File::File(helix::UniqueDescriptor lane)
 	credsToken_ = helix::UniqueDescriptor{credsToken};
 }
 
-async::result<void> File::seekAbsolute(int64_t offset) {
+async::result<std::expected<int64_t, Error>> File::seekAbsolute(int64_t offset) {
 	managarm::fs::CntRequest req;
 	req.set_req_type(managarm::fs::CntReqType::SEEK_ABS);
 	req.set_rel_offset(offset);
@@ -126,10 +126,12 @@ async::result<void> File::seekAbsolute(int64_t offset) {
 
 	managarm::fs::SvrResponse resp;
 	resp.ParseFromArray(buffer, recv_resp.actualLength());
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
+	co_return resp.offset();
 }
 
-async::result<int64_t> File::seekRelative(int64_t offset) {
+async::result<std::expected<int64_t, Error>> File::seekRelative(int64_t offset) {
 	managarm::fs::CntRequest req;
 	req.set_req_type(managarm::fs::CntReqType::SEEK_REL);
 	req.set_rel_offset(offset);
@@ -150,11 +152,12 @@ async::result<int64_t> File::seekRelative(int64_t offset) {
 	HEL_CHECK(recv_resp.error());
 
 	auto resp = *bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
 	co_return resp.offset();
 }
 
-async::result<int64_t> File::seekEof(int64_t offset) {
+async::result<std::expected<int64_t, Error>> File::seekEof(int64_t offset) {
 	managarm::fs::CntRequest req;
 	req.set_req_type(managarm::fs::CntReqType::SEEK_EOF);
 	req.set_rel_offset(offset);
@@ -175,7 +178,8 @@ async::result<int64_t> File::seekEof(int64_t offset) {
 	HEL_CHECK(recv_resp.error());
 
 	auto resp = *bragi::parse_head_only<managarm::fs::SvrResponse>(recv_resp);
-	assert(resp.error() == managarm::fs::Errors::SUCCESS);
+	if(resp.error() != managarm::fs::Errors::SUCCESS)
+		co_return std::unexpected{resp.error() | toFsProtoError};
 	co_return resp.offset();
 }
 

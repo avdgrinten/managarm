@@ -178,6 +178,9 @@ enum class [[nodiscard]] Error {
 
 	// Maps to EROFS
 	readOnlyFilesystem,
+
+	// Maps to EOVERFLOW
+	valueOverflow,
 };
 
 inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
@@ -219,6 +222,7 @@ inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
 		case Error::badProcessCredentials: return protocols::fs::Error::internalError;
 		case Error::readOnlyFilesystem: return protocols::fs::Error::readOnlyFilesystem;
 		case Error::unsupportedSocketType:
+		case Error::valueOverflow:
 			break;
 	}
 	std::cout << std::format("posix: unmapped Error {}", static_cast<int>(e)) << std::endl;
@@ -264,6 +268,7 @@ inline managarm::posix::Errors operator|(Error e, ToPosixProtoError) {
 		case Error::busy: return managarm::posix::Errors::RESOURCE_IN_USE;
 		case Error::badProcessCredentials: return managarm::posix::Errors::INTERNAL_ERROR;
 		case Error::readOnlyFilesystem: return managarm::posix::Errors::READONLY_FILESYSTEM;
+		case Error::valueOverflow: return managarm::posix::Errors::VALUE_OVERFLOW;
 		case Error::fileClosed:
 		case Error::badExecutable:
 		case Error::seekOnPipe:
@@ -413,6 +418,8 @@ enum class FileKind {
 	inotify,
 	epoll,
 	signalfd,
+	// Opened with O_PATH.
+	path,
 };
 
 struct File {
@@ -605,10 +612,7 @@ public:
 
 private:
 	// Called when the FileHandle refcount becomes zero.
-	void dispose() {
-		_isOpen.store(false, std::memory_order_release);
-		handleClose();
-	}
+	void dispose();
 
 public:
 	// MountView that was used to open the file.
@@ -782,7 +786,7 @@ public:
 	}
 
 	DummyFile(std::shared_ptr<MountView> mount, smarter::shared_ptr<FsLink, LinkRc> link, DefaultOps default_ops = 0)
-	: FileWithDefaults{FileKind::unknown, StructName::get("dummy-file"), std::move(mount), std::move(link), default_ops | defaultPipeLikeSeek} { }
+	: FileWithDefaults{FileKind::path, StructName::get("dummy-file"), std::move(mount), std::move(link), default_ops | defaultPipeLikeSeek} { }
 
 	// Like Linux, reject these on O_PATH file descriptors with EBADF.
 	async::result<std::expected<protocols::fs::ReadEntriesResult, managarm::fs::Errors>> readEntries() override {

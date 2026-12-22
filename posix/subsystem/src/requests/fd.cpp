@@ -50,7 +50,7 @@ HandleRequest::operator()(managarm::posix::Dup2Request &&req,
 	std::expected<int, Error> result = req.newfd();
 	if(req.fcntl_mode())
 		result = self->fileContext()->attachFile(file, closeOnExec, req.newfd());
-	else
+	else if(req.fd() != req.newfd()) // dup2() to the same FD does not even change FD_CLOEXEC.
 		result = self->fileContext()->attachFile(req.newfd(), file, closeOnExec)
 			.transform([&]() {
 				return req.newfd();
@@ -618,6 +618,183 @@ HandleRequest::operator()(managarm::posix::FdSetFlagsRequest &&req,
 			helix_ng::sendBuffer(ser.data(), ser.size()));
 	FRG_CO_TRY(checkClientIpc(send_resp.error()));
 	logBragiSerializedReply(ser);
+
+	co_return {};
+}
+
+namespace {
+
+struct LockRange {
+	int64_t first;
+	// Inclusive.
+	int64_t last;
+};
+
+// Translates the range of a struct flock.
+async::result<std::expected<LockRange, Error>>
+resolveLockRange(File *file, int whence, int64_t start, int64_t length) {
+	int64_t base = 0;
+	if(whence == SEEK_CUR) {
+		auto position = co_await file->getPosition();
+		if(position) {
+			base = position.value();
+		}else if(position.error() != Error::seekOnPipe
+				&& position.error() != Error::illegalOperationTarget) {
+			// Files that are not seekable are always at position zero.
+			co_return std::unexpected{position.error()};
+		}
+	}else if(whence == SEEK_END) {
+		auto stats = co_await file->associatedLink()->getTarget()->getStats();
+		if(!stats)
+			co_return std::unexpected{stats.error()};
+		base = stats.value().fileSize;
+	}else if(whence != SEEK_SET) {
+		co_return std::unexpected{Error::illegalArguments};
+	}
+
+	int64_t first;
+	if(__builtin_add_overflow(base, start, &first))
+		co_return std::unexpected{Error::valueOverflow};
+	if(first < 0)
+		co_return std::unexpected{Error::illegalArguments};
+
+	if(!length)
+		co_return LockRange{first, recordLockMaxOffset};
+
+	if(length < 0) {
+		// The range ends before first.
+		if(first + length < 0)
+			co_return std::unexpected{Error::illegalArguments};
+		co_return LockRange{first + length, first - 1};
+	}
+
+	int64_t last;
+	if(__builtin_add_overflow(first, length - 1, &last))
+		co_return std::unexpected{Error::valueOverflow};
+	co_return LockRange{first, last};
+}
+
+} // anonymous namespace
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::FdGetLockRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+	logBragiRequest(req);
+	logRequest(logRequests, self, "FD_GET_LOCK", "fd={}", req.fd());
+
+	auto fileContext = self->fileContext();
+	auto file = fileContext->getFile(req.fd());
+	if(!file || file->kind() == FileKind::path) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdGetLockResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
+		co_return {};
+	}
+
+	if(req.type() != F_RDLCK && req.type() != F_WRLCK) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdGetLockResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
+		co_return {};
+	}
+
+	auto range = co_await resolveLockRange(file.get(), req.whence(), req.start(), req.length());
+	if(!range) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdGetLockResponse>(conversation, range.error() | toPosixProtoError));
+		co_return {};
+	}
+
+	bool ofd = req.owner() == managarm::posix::LockOwner::FILE_DESCRIPTION;
+	auto conflict = file->associatedLink()->getTarget()->recordLocks.test({
+		.owner = ofd ? static_cast<const void *>(file.get()) : fileContext.get(),
+		.pid = ofd ? -1 : self->pid(),
+		.exclusive = req.type() == F_WRLCK,
+		.first = range->first,
+		.last = range->last,
+	});
+
+	managarm::posix::FdGetLockResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+	if(conflict) {
+		resp.set_type(conflict->exclusive ? F_WRLCK : F_RDLCK);
+		resp.set_start(conflict->first);
+		resp.set_length(conflict->last == recordLockMaxOffset
+				? 0 : conflict->last - conflict->first + 1);
+		resp.set_pid(conflict->pid);
+	}else{
+		resp.set_type(F_UNLCK);
+	}
+
+	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+	);
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	logBragiReply(resp);
+
+	co_return {};
+}
+
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::FdSetLockRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>,
+		async::cancellation_token cancellation) {
+	id = preamble.id();
+	logBragiRequest(req);
+	logRequest(logRequests, self, "FD_SET_LOCK", "fd={}", req.fd());
+
+	auto fileContext = self->fileContext();
+	auto file = fileContext->getFile(req.fd());
+	if(!file || file->kind() == FileKind::path) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdSetLockResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
+		co_return {};
+	}
+
+	if(req.type() != F_RDLCK && req.type() != F_WRLCK && req.type() != F_UNLCK) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdSetLockResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
+		co_return {};
+	}
+
+	auto range = co_await resolveLockRange(file.get(), req.whence(), req.start(), req.length());
+	if(!range) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdSetLockResponse>(conversation, range.error() | toPosixProtoError));
+		co_return {};
+	}
+
+	if((req.type() == F_RDLCK && !(file->accessMode() & semanticRead))
+			|| (req.type() == F_WRLCK && !file->isOpenedForWriting())) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::FdSetLockResponse>(conversation, managarm::posix::Errors::NO_SUCH_FD));
+		co_return {};
+	}
+
+	auto node = file->associatedLink()->getTarget();
+	bool ofd = req.owner() == managarm::posix::LockOwner::FILE_DESCRIPTION;
+	auto owner = ofd ? static_cast<const void *>(file.get()) : fileContext.get();
+	auto error = Error::success;
+	if(req.type() == F_UNLCK) {
+		node->recordLocks.unlock(owner, range->first, range->last);
+	}else{
+		error = co_await node->recordLocks.lock({
+			.owner = owner,
+			.pid = ofd ? -1 : self->pid(),
+			.exclusive = req.type() == F_WRLCK,
+			.first = range->first,
+			.last = range->last,
+		}, req.wait(), cancellation);
+
+		// If the FD was closed concurrently, the close may have missed the new lock.
+		if(!ofd && error == Error::success && fileContext->getFile(req.fd()).get() != file.get()) {
+			fileContext->releaseRecordLocks(file.get());
+			error = Error::badFileDescriptor;
+		}
+	}
+
+	managarm::posix::FdSetLockResponse resp;
+	resp.set_error(error | toPosixProtoError);
+
+	auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
+		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+	);
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	logBragiReply(resp);
 
 	co_return {};
 }
