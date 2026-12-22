@@ -401,16 +401,23 @@ async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointe
 		size_t oldSize, size_t newSize) {
 	size_t alignedOldSize = (oldSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
 	size_t alignedNewSize = (newSize + kHelPageSize - 1) & ~size_t(kHelPageSize - 1);
+	// Like on Linux, this includes sizes that wrap to zero when they are rounded up.
+	if(!alignedNewSize)
+		co_return std::unexpected{Error::illegalArguments};
 
 	co_await _mutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _mutex};
 
 //	std::cout << "posix: Remapping " << oldPointer << std::endl;
+	// TODO: Support parts of areas, private mappings and anonymous memory.
 	auto it = _areaTree.find(reinterpret_cast<uintptr_t>(oldPointer));
-	assert(it != _areaTree.end());
-	assert(it->second.areaSize == alignedOldSize);
+	if(it == _areaTree.end() || it->second.areaSize != alignedOldSize
+			|| it->second.copyOnWrite || !it->second.file)
+		co_return std::unexpected{Error::illegalArguments};
 
-	assert(!it->second.copyOnWrite);
+	uint64_t limit;
+	if(__builtin_add_overflow(static_cast<uint64_t>(it->second.offset), alignedNewSize, &limit))
+		co_return std::unexpected{Error::illegalArguments};
 
 	auto memory = co_await it->second.file->accessMemory();
 	if(!memory)
@@ -420,7 +427,9 @@ async::result<std::expected<void *, Error>> VmContext::remapFile(void *oldPointe
 	// POSIX specifies that non-page-size mappings are rounded up and filled with zeros.
 	auto mapResult = co_await helix_ng::mapMemory(*memory, _space,
 			nullptr, it->second.offset, alignedNewSize,
-			it->second.nativeFlags);
+			it->second.nativeFlags & ~(kHelMapFixed | kHelMapFixedNoReplace));
+	if(mapResult.error() == kHelErrNoMemory)
+		co_return std::unexpected{Error::noMemory};
 	HEL_CHECK(mapResult.error());
 	auto pointer = mapResult.pointer();
 //	std::cout << "posix: VM_REMAP returns " << pointer << std::endl;
