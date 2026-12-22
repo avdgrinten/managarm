@@ -50,7 +50,7 @@ HandleRequest::operator()(managarm::posix::Dup2Request &&req,
 	std::expected<int, Error> result = req.newfd();
 	if(req.fcntl_mode())
 		result = self->fileContext()->attachFile(file, closeOnExec, req.newfd());
-	else
+	else if(req.fd() != req.newfd()) // dup2() to the same FD does not even change FD_CLOEXEC.
 		result = self->fileContext()->attachFile(req.newfd(), file, closeOnExec)
 			.transform([&]() {
 				return req.newfd();
