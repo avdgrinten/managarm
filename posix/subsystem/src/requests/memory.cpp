@@ -88,14 +88,31 @@ HandleRequest::operator()(managarm::posix::VmMapRequest &&req,
 		co_return {};
 	}
 
+	auto hintWraps = [&] {
+		size_t alignedSize = (req.size() + (kHelPageSize - 1)) & ~size_t(kHelPageSize - 1);
+		return alignedSize > UINTPTR_MAX - hint;
+	};
+
 	if(req.flags() & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
 		if(hint & (kHelPageSize - 1)) {
 			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 			co_return {};
 		}
+		// Linux fails with EPERM below mmap_min_addr.
+		if(!hint) {
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION));
+			co_return {};
+		}
+		if(hintWraps()) {
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::VmMapResponse>(conversation, managarm::posix::Errors::NO_MEMORY));
+			co_return {};
+		}
 	}else{
 		// Like Linux, round unaligned hints down instead of failing.
 		hint &= ~uintptr_t(kHelPageSize - 1);
+		// Like Linux, ignore hints that cannot be satisfied.
+		if(hintWraps())
+			hint = 0;
 	}
 
 	// Files such as /dev/zero map like anonymous memory; their offset is ignored.
