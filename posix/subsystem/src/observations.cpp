@@ -828,6 +828,9 @@ async::result<void> observeThread(std::shared_ptr<Process> self,
 				std::println("\e[31mposix: Out of memory during page fault in process {}\e[39m",
 						self->path());
 				item->signalNumber = SIGKILL;
+			}else if(gprs[1] == kHelPageFaultNoBacking) {
+				item->signalNumber = SIGBUS;
+				item->info = BusSignal{gprs[0]};
 			}else{
 				item->signalNumber = SIGSEGV;
 				item->info = SegfaultSignal{

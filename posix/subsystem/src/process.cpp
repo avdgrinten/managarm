@@ -993,6 +993,16 @@ void CompileSignalFdInfo::operator() (const SegfaultSignal &info) const {
 	}
 }
 
+void CompileSignalInfo::operator() (const BusSignal &info) const {
+	si->si_addr = reinterpret_cast<void *>(info.offendingAddress);
+	si->si_code = BUS_ADRERR;
+}
+
+void CompileSignalFdInfo::operator() (const BusSignal &info) const {
+	si->ssi_addr = info.offendingAddress;
+	si->ssi_code = BUS_ADRERR;
+}
+
 std::shared_ptr<SignalContext> SignalContext::create() {
 	auto context = std::make_shared<SignalContext>();
 
@@ -1360,6 +1370,7 @@ async::result<bool> SignalContext::raiseContext(SignalItem *item, Process *proce
 		switch (item->signalNumber) {
 			case SIGABRT:
 			case SIGILL:
+			case SIGBUS:
 			case SIGSEGV:
 			case SIGTRAP:
 				process->dumpRegisters();
