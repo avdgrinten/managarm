@@ -36,6 +36,7 @@ enum Errors {
 	CROSS_DEVICE_LINK = 32,
 	NO_DEVICE = 33,
 	READONLY_FILESYSTEM = 34,
+	VALUE_OVERFLOW = 35,
 	INTERNAL_ERROR = 99
 }
 
@@ -1426,6 +1427,46 @@ tail:
 }
 
 message SetDomainnameResponse 260 {
+head(128):
+	Errors error;
+}
+
+// Types and whence use the values of struct flock.
+// The owner of a lock is the file descriptor table of the process.
+message FdGetLockRequest 261 {
+head(128):
+	int32 fd;
+	int32 type;
+	int32 whence;
+	int64 start;
+	int64 length;
+}
+
+// If type is F_UNLCK, there is no conflicting lock and the remaining fields are not valid.
+message FdGetLockResponse 262 {
+head(128):
+	Errors error;
+	int32 type;
+	// Relative to the start of the file.
+	int64 start;
+	// Zero if the lock extends to the largest possible offset.
+	int64 length;
+	int32 pid;
+}
+
+message FdSetLockRequest 263 {
+head(128):
+	int32 fd;
+	int32 type;
+	int32 whence;
+	int64 start;
+	int64 length;
+	// If non-zero, wait until conflicting locks are released.
+	int32 wait;
+	uint64 cancellation_id;
+}
+
+message FdSetLockResponse 264 {
 head(128):
 	Errors error;
 }

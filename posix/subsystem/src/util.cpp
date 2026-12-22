@@ -41,6 +41,7 @@ std::ostream& operator<<(std::ostream& os, const Error& err) {
 		case Error::busy: err_string = "busy"; break;
 		case Error::badProcessCredentials: err_string = "badProcessCredentials"; break;
 		case Error::readOnlyFilesystem: err_string = "readOnlyFilesystem"; break;
+		case Error::valueOverflow: err_string = "valueOverflow"; break;
 	}
 
 	return os << err_string;

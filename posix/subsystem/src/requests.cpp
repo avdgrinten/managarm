@@ -16,6 +16,7 @@ namespace {
 template<typename Message>
 constexpr bool cancelledOnTermination = std::is_same_v<Message, managarm::posix::EpollCallRequest>
 		|| std::is_same_v<Message, managarm::posix::EpollWaitRequest>
+		|| std::is_same_v<Message, managarm::posix::FdSetLockRequest>
 		|| std::is_same_v<Message, managarm::posix::WaitRequest>;
 
 // Non-const: bragi accessors are not const, a const reference would always yield 0 here.
@@ -94,6 +95,8 @@ async::result<void> serveRequests(std::shared_ptr<Process> self,
 			managarm::posix::EpollCtlRequest,
 			managarm::posix::EpollWaitRequest,
 			managarm::posix::FdGetFlagsRequest,
+			managarm::posix::FdGetLockRequest,
+			managarm::posix::FdSetLockRequest,
 			managarm::posix::FdSetFlagsRequest,
 			// From filesystem.cpp
 			managarm::posix::ChrootRequest,
