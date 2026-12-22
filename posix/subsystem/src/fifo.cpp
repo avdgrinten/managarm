@@ -439,6 +439,8 @@ std::array<smarter::shared_ptr<File, FileHandle>, 2> createPair(CreationOwnershi
 	auto w_file = smarter::make_shared<OpenFile>(nullptr, link, false, true, nonBlock);
 	r_file->setupWeakFile(r_file);
 	w_file->setupWeakFile(w_file);
+	r_file->setAccessMode(semanticRead);
+	w_file->setAccessMode(semanticWrite);
 	r_file->connectChannel(channel);
 	w_file->connectChannel(channel);
 	OpenFile::serve(r_file);
