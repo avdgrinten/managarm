@@ -61,13 +61,6 @@ drm_mode_modeinfo toDrmMode(const LilModeInfo &lil) {
 	return r;
 }
 
-// Whether two modes have the same timings; flags, type and name don't matter.
-bool sameTimings(const drm_mode_modeinfo &a, const drm_mode_modeinfo &b) {
-	return a.clock == b.clock && a.hdisplay == b.hdisplay && a.hsync_start == b.hsync_start
-	       && a.hsync_end == b.hsync_end && a.htotal == b.htotal && a.vdisplay == b.vdisplay
-	       && a.vsync_start == b.vsync_start && a.vsync_end == b.vsync_end && a.vtotal == b.vtotal;
-}
-
 const char *lilErrorName(LilError err) {
 	switch (err) {
 		case LIL_SUCCESS:
@@ -93,24 +86,6 @@ bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	       && lil.vsyncStart == drm.vsync_start && lil.vsyncEnd == drm.vsync_end
 	       && lil.vtotal == drm.vtotal;
 }
-
-namespace {
-
-// The connector's mode with the timings of drm_mode; lil's mode carries more than the timings in the
-// DRM mode, such as sync polarities.
-std::optional<LilModeInfo>
-lilModeOf(LilGpu *gpu, LilConnector *con, const drm_mode_modeinfo &drm_mode) {
-	auto info = con->get_connector_info(gpu, con);
-	auto modes = std::span{info.modes, info.num_modes};
-	auto mode = std::ranges::find_if(modes, [&](const LilModeInfo &m) { return m == drm_mode; });
-	std::optional<LilModeInfo> result;
-	if (mode != modes.end())
-		result = *mode;
-	lil_free(info.modes);
-	return result;
-}
-
-} // namespace
 
 GfxDevice::GfxDevice(
     protocols::hw::Device hw_device,
@@ -397,12 +372,13 @@ bool GfxDevice::Configuration::capture(
 
 		auto drm_mode = reinterpret_cast<const drm_mode_modeinfo *>(crtc_state->mode->data());
 
+		// CRTCs whose mode stays keep lil's mode from their last modeset.
+		auto lil_mode = crtc->_lil->current_mode;
 		// Only modes that the connector reported can be set.
 		if (touched && (crtc_state->modeChanged || crtc_state->activeChanged)) {
 			auto con = _device->connectorOf(crtc->_lil);
-			if (!con || std::ranges::none_of(con->modeList(), [&](const drm_mode_modeinfo &mode) {
-				    return sameTimings(mode, *drm_mode);
-			    })) {
+			auto new_mode = con ? con->lilModeOf(*drm_mode) : std::nullopt;
+			if (!new_mode) {
 				std::println(
 				    "gfx/intel-lil: rejecting mode {}x{} at {} kHz, which the connector does not "
 				    "support",
@@ -412,27 +388,11 @@ bool GfxDevice::Configuration::capture(
 				);
 				return false;
 			}
+			lil_mode = *new_mode;
 		}
 
-		if (!gpu->check_modeset)
-			continue;
-		// CRTCs whose mode stays keep lil's mode from their last modeset.
 		lil_crtcs.push_back(crtc->_lil);
-		if (!touched || !(crtc_state->modeChanged || crtc_state->activeChanged)) {
-			lil_modes.push_back(crtc->_lil->current_mode);
-			continue;
-		}
-		auto lil_mode = lilModeOf(gpu, crtc->_lil->connector, *drm_mode);
-		if (!lil_mode) {
-			std::println(
-			    "gfx/intel-lil: rejecting mode {}x{} at {} kHz, which lil does not report",
-			    drm_mode->hdisplay,
-			    drm_mode->vdisplay,
-			    drm_mode->clock
-			);
-			return false;
-		}
-		lil_modes.push_back(*lil_mode);
+		lil_modes.push_back(lil_mode);
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
@@ -494,7 +454,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 
 		auto plane = static_cast<GfxDevice::Plane *>(crtc->primaryPlane());
 		LilCrtc *lil_crtc = crtc->_lil;
-		LilConnector *con = lil_crtc->connector;
+		auto con = device->connectorOf(lil_crtc);
 		LilPlane *lil_plane = plane->_lil;
 		auto fb = static_cast<GfxDevice::FrameBuffer *>(plane->getFrameBuffer());
 
@@ -506,16 +466,16 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		assert(bool(drm_mode) == crtc_state->active);
 
 		if ((crtc_state->modeChanged || crtc_state->activeChanged) && crtc_state->active) {
-			if (!con->is_connected(gpu, con) || !con->get_connector_info) {
-				std::println("gfx/intel-lil: Connector ID {} was disconnected", con->id);
+			if (!con->_lil->is_connected(gpu, con->_lil)) {
+				std::println("gfx/intel-lil: Connector ID {} was disconnected", con->_lil->id);
 				continue;
 			}
 
-			auto mode = lilModeOf(gpu, con, *drm_mode);
+			auto mode = con->lilModeOf(*drm_mode);
 			if (!mode) {
 				std::println(
 				    "gfx/intel-lil: Connector ID {} no longer supports {}x{} at {} kHz",
-				    con->id,
+				    con->_lil->id,
 				    drm_mode->hdisplay,
 				    drm_mode->vdisplay,
 				    drm_mode->clock
@@ -613,6 +573,7 @@ void GfxDevice::Connector::refresh() {
 	bool connected = _lil->is_connected(gpu, _lil);
 
 	std::vector<drm_mode_modeinfo> modes;
+	std::vector<LilModeInfo> lil_modes;
 	uint32_t width_mm = 0;
 	uint32_t height_mm = 0;
 	if (connected && _lil->get_connector_info) {
@@ -632,11 +593,13 @@ void GfxDevice::Connector::refresh() {
 				height_mm = mode.verticalMm;
 			}
 			modes.push_back(drm_mode);
+			lil_modes.push_back(mode);
 		}
 		lil_free(info.modes);
 	}
 
 	setModeList(std::move(modes));
+	lilModes_ = std::move(lil_modes);
 	setupPhysicalDimensions(width_mm, height_mm);
 	setCurrentStatus(connected ? connectorConnected : connectorDisconnected);
 }
@@ -644,6 +607,14 @@ void GfxDevice::Connector::refresh() {
 async::result<void> GfxDevice::Connector::probe() {
 	refresh();
 	co_return;
+}
+
+std::optional<LilModeInfo> GfxDevice::Connector::lilModeOf(const drm_mode_modeinfo &drm_mode) {
+	auto mode =
+	    std::ranges::find_if(lilModes_, [&](const LilModeInfo &m) { return m == drm_mode; });
+	if (mode == lilModes_.end())
+		return std::nullopt;
+	return *mode;
 }
 
 GfxDevice::Connector *GfxDevice::connectorOf(LilCrtc *crtc) {
