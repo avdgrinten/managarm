@@ -424,6 +424,9 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	co_await device->commitMutex_.async_lock();
 	frg::unique_lock commitLock{frg::adopt_lock, device->commitMutex_};
 
+	co_await device->lilMutex_.async_lock();
+	frg::unique_lock lilLock{frg::adopt_lock, device->lilMutex_};
+
 	auto update_surface = [&](GfxDevice::Plane *plane, GfxDevice::FrameBuffer *fb) {
 		if (!fb || !fb->getBufferObject())
 			return;
@@ -519,6 +522,9 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		updated_planes.push_back(plane.get());
 	}
 
+	// update_pending() only reads the state of its plane, so other calls may be in progress.
+	lilLock.unlock();
+
 	// Clients reuse the buffers of the previous state once the commit completes, so it completes
 	// once the planes have stopped scanning them out.
 	for (auto plane : updated_planes) {
@@ -605,8 +611,10 @@ void GfxDevice::Connector::refresh() {
 }
 
 async::result<void> GfxDevice::Connector::probe() {
+	co_await _device->lilMutex_.async_lock();
+	frg::unique_lock lilLock{frg::adopt_lock, _device->lilMutex_};
+
 	refresh();
-	co_return;
 }
 
 std::optional<LilModeInfo> GfxDevice::Connector::lilModeOf(const drm_mode_modeinfo &drm_mode) {

@@ -152,6 +152,10 @@ private:
 	// Commits apply one after the other, each once the previous one's flips have taken effect.
 	async::mutex commitMutex_;
 
+	// Held by probes and commits while they call into lil, which is not reentrant although its
+	// sleeps dispatch other coroutines. Taken after commitMutex_.
+	async::mutex lilMutex_;
+
 	std::vector<std::shared_ptr<Plane>> planes_;
 	std::vector<std::shared_ptr<Crtc>> crtcs_;
 	std::vector<std::shared_ptr<Connector>> connectors_;
