@@ -21,6 +21,8 @@ struct BlockMapCache {
 		uint64_t size;
 		// Whether the run is a hole or not.
 		bool hole;
+		// Whether the run is allocated but reads as zeros until it is written.
+		bool unwritten = false;
 	};
 
 	// Resolves fileBlock against the cache, considering at most limit blocks.

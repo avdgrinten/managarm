@@ -70,6 +70,8 @@ struct ExtentIndex {
 static_assert(sizeof(ExtentIndex) == 12, "Bad ExtentIndex struct size");
 
 struct Extent {
+	static constexpr uint16_t maxLength = 32768;
+
 	uint32_t block;
 	uint16_t len;
 	uint16_t startHigh;
@@ -78,6 +80,19 @@ struct Extent {
 	uint64_t start() const {
 		return static_cast<uint64_t>(startLow) | (static_cast<uint64_t>(startHigh) << 32);
 	}
+
+	void setStart(uint64_t value) {
+		startLow = value & 0xffffffff;
+		startHigh = (value >> 32) & 0xffff;
+	}
+
+	// Unwritten extents are allocated but read as zeros.
+	// A len above maxLength marks the extent as unwritten and encodes the real length as len - maxLength.
+	bool isUnwritten() const { return len > maxLength; }
+
+	uint16_t length() const { return isUnwritten() ? len - maxLength : len; }
+
+	void setLength(uint16_t length, bool unwritten) { len = unwritten ? length + maxLength : length; }
 };
 static_assert(sizeof(Extent) == 12, "Bad Extent struct size");
 
@@ -232,6 +247,7 @@ enum {
 };
 
 enum {
+	EXT4_INCOMPAT_FILETYPE = 0x2,
 	EXT4_INCOMPAT_EXTENTS = 0x40,
 	EXT4_INCOMPAT_64BIT = 0x80,
 	EXT4_INCOMPAT_FLEX_BG = 0x200,
@@ -240,8 +256,31 @@ enum {
 };
 
 enum {
+	EXT4_RO_COMPAT_SPARSE_SUPER = 0x1,
+	EXT4_RO_COMPAT_LARGE_FILE = 0x2,
+	EXT4_RO_COMPAT_HUGE_FILE = 0x8,
+	EXT4_RO_COMPAT_DIR_NLINK = 0x20,
+	EXT4_RO_COMPAT_EXTRA_ISIZE = 0x40,
 	EXT4_RO_COMPAT_METADATA_CSUM = 0x400
 };
+
+// Directory entries are always read and written with a file type.
+constexpr uint32_t requiredIncompatFeatures = EXT4_INCOMPAT_FILETYPE;
+
+constexpr uint32_t supportedIncompatFeatures = EXT4_INCOMPAT_FILETYPE
+		| EXT4_INCOMPAT_EXTENTS
+		| EXT4_INCOMPAT_64BIT
+		| EXT4_INCOMPAT_FLEX_BG
+		| EXT4_INCOMPAT_CSUM_SEED;
+
+// TODO: METADATA_CSUM is not supported since we do not maintain all checksums and unused inode counts yet.
+// Use mke2fs -t ext4 -O ^metadata_csum,^has_journal to create an ext4 file system that we can mount.
+// Disabling the journal is optional, but we neither write nor replay it.
+constexpr uint32_t supportedRoCompatFeatures = EXT4_RO_COMPAT_SPARSE_SUPER
+		| EXT4_RO_COMPAT_LARGE_FILE
+		| EXT4_RO_COMPAT_HUGE_FILE
+		| EXT4_RO_COMPAT_DIR_NLINK
+		| EXT4_RO_COMPAT_EXTRA_ISIZE;
 
 struct DiskGroupDesc {
 	uint32_t blockBitmap;
@@ -373,6 +412,8 @@ struct BlockRange {
 	uint64_t size;
 	// Whether the range represents a hole or not.
 	bool hole;
+	// Whether the range is allocated but reads as zeros until it is written.
+	bool unwritten = false;
 };
 
 // --------------------------------------------------------
@@ -607,6 +648,16 @@ struct FileSystem final : BaseFileSystem {
 
 	// Callers must hold inode->blockMapMutex (shared or exclusive).
 	async::result<std::vector<BlockRange>> lookupBlocksUsingExtent(Inode *inode,
+			uint64_t block_offset, size_t num_blocks);
+
+	// Inserts an extent that does not overlap any existing extent into the inode's extent tree.
+	// Callers must hold inode->blockMapMutex (exclusive).
+	async::result<void> insertExtent(Inode *inode, Extent extent);
+
+	// Marks blocks as written, splitting the unwritten extents that cover them as necessary.
+	// All of the blocks must be covered by unwritten extents.
+	// Callers must hold inode->blockMapMutex (exclusive).
+	async::result<void> convertUnwrittenExtents(Inode *inode,
 			uint64_t block_offset, size_t num_blocks);
 
 	// Callers must hold inode->blockMapMutex (exclusive).

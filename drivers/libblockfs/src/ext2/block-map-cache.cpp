@@ -18,6 +18,8 @@ bool continues(uint64_t aBlock, const BlockMapCache::Run &a,
 	// Holes merge with adjacent holes.
 	if(a.hole || b.hole)
 		return a.hole && b.hole;
+	if(a.unwritten != b.unwritten)
+		return false;
 	// Non-holes merge only if they are contiguous on disk.
 	return a.diskBlock + a.size == b.diskBlock;
 }
