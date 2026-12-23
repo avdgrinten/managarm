@@ -872,12 +872,12 @@ public:
 	bool checkOrRequestSignalRaise();
 
 	// Waits while the group is stopped; returns early if the thread is forced to terminate.
-	// Threads stop here when they handle the interrupt from initiateStop().
+	// Threads stop here when they handle the interrupt from interruptForStop_().
 	// This MUST only be called from the Process's observation loop.
 	async::result<void> parkWhileStopped();
 
 	// Brackets an unbounded wait that the observation loop performs.
-	// The thread is then halted in observation handling, so helInterrupThread() from initiateStop()
+	// The thread is then halted in observation handling, so helInterrupThread() from interruptForStop_()
 	// stays latched until the next resume and the thread would never reach parkWhileStopped().
 	// Between the two calls, the thread counts as stopped:
 	// it cannot run user code without passing endStoppableWait(), which waits while the group is stopped.
@@ -1323,6 +1323,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 
 	// Stops the group on behalf of a thread that dequeued a stop signal whose action is to stop.
 	// Does nothing if SIGCONT was generated since the signal was dequeued.
+	// SIGSTOP does not get here, it stops the group when it is generated.
 	void initiateStop(SignalItem *item, Process *initiator);
 
 	bool isStopped() {
@@ -1433,7 +1434,15 @@ private:
 
 	// Issues a signal to the queue of the group or to the queue of one of its threads.
 	// SIGKILL is not queued but terminates the group, so the caller must not hold any lock.
+	// SIGSTOP is not queued either but stops the group.
 	void issueSignal_(SignalQueue &queue, int sn, SignalInfo info);
+
+	// Stops the group unless it is stopped already; returns whether it did.
+	// The caller releases its locks and then calls interruptForStop_().
+	// Callers must hold signalMutex_.
+	bool beginStopLocked_(int signo);
+	// Makes all threads except for the initiator (which may be null) notice the stop.
+	void interruptForStop_(Process *initiator);
 
 	// Queues SIGCHLD for the parent, which must exist; the caller raises the parent's signal bell.
 	// Callers must hold processGraphMutex.

@@ -143,6 +143,47 @@ void *pauseForever(void *) {
 	return nullptr;
 }
 
+// Init must still reap orphans after a signal that it ignores.
+void expectInitReapsOrphans() {
+#if defined(__managarm__)
+	int fds[2];
+	int ret = pipe(fds);
+	assert(!ret);
+
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if(!pid) {
+		pid_t parent = getpid();
+		pid_t orphan = fork();
+		assert(orphan >= 0);
+		if(!orphan) {
+			// Exit as a child of init.
+			while(getppid() == parent)
+				usleep(1000);
+			_exit(0);
+		}
+		ssize_t n = write(fds[1], &orphan, sizeof(orphan));
+		assert(n == sizeof(orphan));
+		_exit(0);
+	}
+	close(fds[1]);
+
+	pid_t orphan;
+	ssize_t n = read(fds[0], &orphan, sizeof(orphan));
+	assert(n == sizeof(orphan));
+	close(fds[0]);
+	int status = reapWithTimeout(pid);
+	assert(WIFEXITED(status));
+
+	for(int i = 0; i < 10000; i++) {
+		if(kill(orphan, 0) && errno == ESRCH)
+			return;
+		usleep(1000);
+	}
+	assert(!"init did not reap an orphan within 10 s");
+#endif
+}
+
 } // namespace anonymous
 
 DEFINE_TEST(sigkill_races_execve, ([] {
@@ -361,42 +402,15 @@ DEFINE_TEST(sigkill_to_init_is_ignored, ([] {
 	ret = kill(1, 0);
 	assert(!ret);
 
-#if defined(__managarm__)
-	// Init still reaps orphans.
-	int fds[2];
-	ret = pipe(fds);
+	expectInitReapsOrphans();
+}))
+
+// Note that this stops init for good if it is not protected from SIGSTOP.
+DEFINE_TEST(sigstop_to_init_is_ignored, ([] {
+	if(kill(1, 0))
+		skip_test("not allowed to signal init");
+
+	int ret = kill(1, SIGSTOP);
 	assert(!ret);
-
-	pid_t pid = fork();
-	assert(pid >= 0);
-	if(!pid) {
-		pid_t parent = getpid();
-		pid_t orphan = fork();
-		assert(orphan >= 0);
-		if(!orphan) {
-			// Exit as a child of init.
-			while(getppid() == parent)
-				usleep(1000);
-			_exit(0);
-		}
-		ssize_t n = write(fds[1], &orphan, sizeof(orphan));
-		assert(n == sizeof(orphan));
-		_exit(0);
-	}
-	close(fds[1]);
-
-	pid_t orphan;
-	ssize_t n = read(fds[0], &orphan, sizeof(orphan));
-	assert(n == sizeof(orphan));
-	close(fds[0]);
-	int status = reapWithTimeout(pid);
-	assert(WIFEXITED(status));
-
-	for(int i = 0; i < 10000; i++) {
-		if(kill(orphan, 0) && errno == ESRCH)
-			return;
-		usleep(1000);
-	}
-	assert(!"init did not reap an orphan within 10 s");
-#endif
+	expectInitReapsOrphans();
 }))
