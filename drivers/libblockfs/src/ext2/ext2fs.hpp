@@ -80,6 +80,19 @@ struct Extent {
 	uint64_t start() const {
 		return static_cast<uint64_t>(startLow) | (static_cast<uint64_t>(startHigh) << 32);
 	}
+
+	void setStart(uint64_t value) {
+		startLow = value & 0xffffffff;
+		startHigh = (value >> 32) & 0xffff;
+	}
+
+	// Unwritten extents are allocated but read as zeros.
+	// A len above maxLength marks the extent as unwritten and encodes the real length as len - maxLength.
+	bool isUnwritten() const { return len > maxLength; }
+
+	uint16_t length() const { return isUnwritten() ? len - maxLength : len; }
+
+	void setLength(uint16_t length, bool unwritten) { len = unwritten ? length + maxLength : length; }
 };
 static_assert(sizeof(Extent) == 12, "Bad Extent struct size");
 
@@ -399,6 +412,8 @@ struct BlockRange {
 	uint64_t size;
 	// Whether the range represents a hole or not.
 	bool hole;
+	// Whether the range is allocated but reads as zeros until it is written.
+	bool unwritten = false;
 };
 
 // --------------------------------------------------------
@@ -638,6 +653,12 @@ struct FileSystem final : BaseFileSystem {
 	// Inserts an extent that does not overlap any existing extent into the inode's extent tree.
 	// Callers must hold inode->blockMapMutex (exclusive).
 	async::result<void> insertExtent(Inode *inode, Extent extent);
+
+	// Marks blocks as written, splitting the unwritten extents that cover them as necessary.
+	// All of the blocks must be covered by unwritten extents.
+	// Callers must hold inode->blockMapMutex (exclusive).
+	async::result<void> convertUnwrittenExtents(Inode *inode,
+			uint64_t block_offset, size_t num_blocks);
 
 	// Callers must hold inode->blockMapMutex (exclusive).
 	async::result<void> assignDataBlocksUsingExtents(Inode *inode,

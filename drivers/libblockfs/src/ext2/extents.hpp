@@ -109,7 +109,7 @@ struct ExtentWalker {
 				co_return false;
 
 			auto &extent = extents[prevIndex];
-			if(extent.block > blockIndex || blockIndex - extent.block >= extent.len)
+			if(extent.block > blockIndex || blockIndex - extent.block >= extent.length())
 				co_return false;
 		}
 

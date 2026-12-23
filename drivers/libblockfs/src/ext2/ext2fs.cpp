@@ -1521,7 +1521,7 @@ async::result<void> FileSystem::serviceFileData(std::shared_ptr<Inode> inode,
 					blockOffset, numBlocks);
 			bool fullyMapped = true;
 			for(auto &range : blockRanges)
-				if(range.hole)
+				if(range.hole || range.unwritten)
 					fullyMapped = false;
 			lookupTime = timer.split();
 
@@ -1883,13 +1883,13 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocksUsingExtent(Inode
 			auto &extent = info.extents[info.index];
 
 			assert(index >= extent.block);
-			if(!(index < extent.block + extent.len)) {
-				std::println(std::cout, "INDEX {}, EXTENT BLOCK {}, EXTENT LEN {}", index, extent.block, extent.len);
+			if(!(index < extent.block + extent.length())) {
+				std::println(std::cout, "INDEX {}, EXTENT BLOCK {}, EXTENT LEN {}", index, extent.block, extent.length());
 			}
-			assert(index < extent.block + extent.len);
+			assert(index < extent.block + extent.length());
 
 			size_t startOffset = index - extent.block;
-			size_t available = extent.len - startOffset;
+			size_t available = extent.length() - startOffset;
 			size_t toAdd = std::min(available, num_blocks - progress);
 
 			uint64_t absoluteStartBlock = extent.start();
@@ -1898,7 +1898,8 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocksUsingExtent(Inode
 				.relativeStartBlock = index,
 				.absoluteStartBlock = absoluteStartBlock + startOffset,
 				.size = toAdd,
-				.hole = false
+				.hole = false,
+				.unwritten = extent.isUnwritten()
 			};
 			ranges.push_back(range);
 
@@ -2136,6 +2137,59 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 		}));
 }
 
+async::result<void> FileSystem::convertUnwrittenExtents(Inode *inode,
+		uint64_t block_offset, size_t num_blocks) {
+	size_t progress = 0;
+	while(progress < num_blocks) {
+		auto index = block_offset + progress;
+
+		// Parts of the original extent that follow its first part.
+		std::vector<Extent> newExtents;
+
+		ExtentWalker walker{this, inode, false};
+		co_await walker.walk(index,
+			[](ExtentWalkInfo &) -> async::result<void> { co_return; },
+			async::lambda([&](ExtentWalkInfo &info) -> async::result<ExtentIterDecision> {
+				assert(info.hdr->entries);
+				auto &extent = info.extents[info.index];
+				assert(extent.isUnwritten());
+				assert(index >= extent.block && index - extent.block < extent.length());
+
+				size_t before = index - extent.block;
+				size_t converted = std::min(extent.length() - before, num_blocks - progress);
+				size_t after = extent.length() - before - converted;
+
+				auto part = [&](size_t offset, size_t length, bool unwritten) {
+					Extent result{};
+					result.block = extent.block + offset;
+					result.setStart(extent.start() + offset);
+					result.setLength(length, unwritten);
+					return result;
+				};
+
+				if(before)
+					newExtents.push_back(part(before, converted, false));
+				if(after)
+					newExtents.push_back(part(before + converted, after, true));
+
+				// Keep the first part in place such that the keys of parent nodes remain valid.
+				if(before)
+					extent.setLength(before, true);
+				else
+					extent.setLength(converted, false);
+
+				if(info.block)
+					updateExtentChecksum(*this, inode, info.hdr);
+
+				progress += converted;
+				co_return ExtentIterDecision::stop;
+			}));
+
+		for(auto &extent : newExtents)
+			co_await insertExtent(inode, extent);
+	}
+}
+
 async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 		uint64_t block_offset, size_t num_blocks) {
 	protocols::ostrace::Timer timer;
@@ -2144,6 +2198,19 @@ async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 	auto blockRanges = co_await lookupBlocks(inode, block_offset, num_blocks);
 
 	for(auto &range : blockRanges) {
+		if(range.unwritten) {
+			co_await convertUnwrittenExtents(inode, range.relativeStartBlock, range.size);
+			inode->blockMapCache.insert(
+				range.relativeStartBlock,
+				{
+					.diskBlock = range.absoluteStartBlock,
+					.size = range.size,
+					.hole = false
+				}
+			);
+			continue;
+		}
+
 		if(!range.hole)
 			continue;
 
@@ -2219,7 +2286,7 @@ namespace {
 
 // Appends a run to a range list, merging it with the last range if contiguous.
 void mergeBlockRange(std::vector<BlockRange> &ranges,
-		uint64_t rel, uint64_t abs, uint64_t size) {
+		uint64_t rel, uint64_t abs, uint64_t size, bool unwritten) {
 	bool hole = !abs;
 
 	auto continues = [&] (const BlockRange &back) {
@@ -2228,6 +2295,8 @@ void mergeBlockRange(std::vector<BlockRange> &ranges,
 		// Holes merge with adjacent holes.
 		if(back.hole || hole)
 			return back.hole && hole;
+		if(back.unwritten != unwritten)
+			return false;
 		// Non-holes merge only if they are contiguous on disk.
 		return back.absoluteStartBlock + back.size == abs;
 	};
@@ -2236,7 +2305,7 @@ void mergeBlockRange(std::vector<BlockRange> &ranges,
 		ranges.back().size += size;
 		return;
 	}
-	ranges.push_back({rel, abs, size, hole});
+	ranges.push_back({rel, abs, size, hole, unwritten});
 }
 
 } // anonymous namespace
@@ -2255,7 +2324,7 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocks(Inode *inode,
 
 		// Serve as much as possible from the per-inode cache.
 		if(run) {
-			mergeBlockRange(ranges, index, run->hole ? 0 : run->diskBlock, run->size);
+			mergeBlockRange(ranges, index, run->hole ? 0 : run->diskBlock, run->size, run->unwritten);
 		}else{
 			// Resolve the gap from the on-disk block map and cache the result.
 			auto walked = co_await lookupBlocksOnDisk(inode, index, length);
@@ -2265,11 +2334,12 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocks(Inode *inode,
 					{
 						.diskBlock = range.absoluteStartBlock,
 						.size = range.size,
-						.hole = range.hole
+						.hole = range.hole,
+						.unwritten = range.unwritten
 					}
 				);
 				mergeBlockRange(ranges, range.relativeStartBlock,
-						range.hole ? 0 : range.absoluteStartBlock, range.size);
+						range.hole ? 0 : range.absoluteStartBlock, range.size, range.unwritten);
 			}
 		}
 		progress += length;
@@ -2368,9 +2438,9 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocksOnDisk(Inode *ino
 
 		if(list) {
 			for(size_t i = 0; i < count; i++)
-				mergeBlockRange(ranges, index + i, list[i], 1);
+				mergeBlockRange(ranges, index + i, list[i], 1, false);
 		}else{
-			mergeBlockRange(ranges, index, 0, count);
+			mergeBlockRange(ranges, index, 0, count, false);
 		}
 		progress += count;
 	}
@@ -2568,21 +2638,18 @@ async::result<bool> FileSystem::removeExtentsFrom(Inode *inode, ExtentHeader *hd
 		// extent that lies entirely before fromBlock.
 		while(hdr->entries) {
 			auto &extent = extents[hdr->entries - 1];
-			// TODO: Support uninitialized extents. A len above 32768 marks the extent as
-			// uninitialized and encodes the real length as len - 32768.
-			assert(extent.len <= 32768);
-			if(extent.block + extent.len <= fromBlock)
+			if(extent.block + extent.length() <= fromBlock)
 				break;
 
 			uint64_t start = extent.start();
 			// An extent that straddles fromBlock only loses its tail.
 			size_t keep = extent.block < fromBlock ? fromBlock - extent.block : 0;
 
-			for(size_t i = keep; i < extent.len; i++)
+			for(size_t i = keep; i < extent.length(); i++)
 				batch.push_back(start + i);
 
 			if(keep) {
-				extent.len = keep;
+				extent.setLength(keep, extent.isUnwritten());
 				break;
 			}
 			hdr->entries--;
@@ -2788,7 +2855,7 @@ async::result<void> FileSystem::readDataBlocks(const std::vector<BlockRange> &ra
 	for(auto &range : ranges) {
 		assert(range.relativeStartBlock == ranges.front().relativeStartBlock + progress);
 
-		if(range.hole) {
+		if(range.hole || range.unwritten) {
 			memset(buf.byte_data() + progress * blockSize, 0, range.size * blockSize);
 		}else {
 			assert(range.absoluteStartBlock);
@@ -2826,7 +2893,7 @@ async::result<void> FileSystem::writeDataBlocks(const std::vector<BlockRange> &r
 	size_t progress = 0;
 	for(auto &range : ranges) {
 		assert(range.relativeStartBlock == ranges.front().relativeStartBlock + progress);
-		assert(!range.hole && range.absoluteStartBlock);
+		assert(!range.hole && !range.unwritten && range.absoluteStartBlock);
 
 		protocols::ostrace::Timer deviceTimer;
 		auto writeRes = co_await device->writeSectors(
