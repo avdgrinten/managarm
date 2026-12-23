@@ -2151,11 +2151,13 @@ async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 		assert(!allocated.empty() && "Out of disk space");
 
 		// Merge the allocated blocks to a vector of
-		// [begin, end] pairs.
+		// [begin, end] pairs that fit into one extent each.
 		std::vector<std::pair<uint64_t, uint64_t>> allocatedRanges;
 		for(auto block : allocated) {
 			bool found = false;
 			for(auto &existingRange : allocatedRanges) {
+				if(existingRange.second - existingRange.first == Extent::maxLength)
+					continue;
 				if(existingRange.first == block + 1) {
 					existingRange.first--;
 					found = true;

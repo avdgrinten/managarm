@@ -70,6 +70,8 @@ struct ExtentIndex {
 static_assert(sizeof(ExtentIndex) == 12, "Bad ExtentIndex struct size");
 
 struct Extent {
+	static constexpr uint16_t maxLength = 32768;
+
 	uint32_t block;
 	uint16_t len;
 	uint16_t startHigh;
