@@ -1958,9 +1958,25 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 				}
 			}
 
+			// Note that this differs from index if we insert an ExtentIndex.
+			uint32_t insertBlock;
+			if(auto newExtent = std::get_if<Extent>(&writeExtent))
+				insertBlock = newExtent->block;
+			else
+				insertBlock = std::get<ExtentIndex>(writeExtent).block;
+
+			// The child that we descended into may now start at an earlier block.
+			if(info.indices && index < info.indices[info.index].block)
+				info.indices[info.index].block = index;
+
 			// Adjust the index for insertion, the extent walker returns the lookup index.
-			if(info.hdr->entries)
-				info.index++;
+			// The entry at the lookup index only starts after insertBlock if all entries do.
+			if(info.hdr->entries) {
+				auto lookupBlock = info.extents
+						? info.extents[info.index].block : info.indices[info.index].block;
+				if(lookupBlock <= insertBlock)
+					info.index++;
+			}
 
 			std::variant<std::monostate, Extent, ExtentIndex, UpdateMinBlock> nextWriteExtent;
 
@@ -1992,7 +2008,7 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 					oldFirstBlock = info.extents[0].block;
 
 					if(splitStart == entriesBeforeSplit)
-						newFirstBlock = index;
+						newFirstBlock = insertBlock;
 					else
 						newFirstBlock = info.extents[splitStart].block;
 
@@ -2002,7 +2018,7 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 					oldFirstBlock = info.indices[0].block;
 
 					if(splitStart == entriesBeforeSplit)
-						newFirstBlock = index;
+						newFirstBlock = insertBlock;
 					else
 						newFirstBlock = info.indices[splitStart].block;
 
@@ -2040,7 +2056,7 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 
 					auto indices = info.hdr->indices();
 					indices[0] = {
-						.block = oldFirstBlock,
+						.block = std::min(oldFirstBlock, insertBlock),
 						.leafLow = static_cast<uint32_t>(newRoot[0] & 0xffffffff),
 						// TODO: Support larger blocks than 32-bit.
 						.leafHigh = 0
@@ -2054,7 +2070,7 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 						//.leafHigh = static_cast<uint16_t>(newBlock[0] >> 32)
 					};
 
-					if(index >= newFirstBlock) {
+					if(insertBlock >= newFirstBlock) {
 						info.hdr = newHdr;
 						info.block = newBlock[0];
 						info.index -= splitStart;
@@ -2063,7 +2079,7 @@ async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
 						info.block = newRoot[0];
 					}
 				}else {
-					if(index >= newFirstBlock) {
+					if(insertBlock >= newFirstBlock) {
 						info.hdr = newHdr;
 						info.block = newBlock[0];
 						info.index -= splitStart;
