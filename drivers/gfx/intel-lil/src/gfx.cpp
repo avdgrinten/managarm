@@ -421,8 +421,14 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	auto alive = alive_;
 	auto gpu = device->_gpu;
 
-	co_await device->commitMutex_.async_lock();
-	frg::unique_lock commitLock{frg::adopt_lock, device->commitMutex_};
+	// crtcs_ is sorted by ID; the common order keeps commits from deadlocking.
+	std::vector<frg::unique_lock<async::mutex>> commitLocks;
+	for (auto &crtc : device->crtcs_) {
+		if (!device->touchesCrtc(*state, crtc.get()))
+			continue;
+		co_await crtc->commitMutex_.async_lock();
+		commitLocks.emplace_back(frg::adopt_lock, crtc->commitMutex_);
+	}
 
 	co_await device->lilMutex_.async_lock();
 	frg::unique_lock lilLock{frg::adopt_lock, device->lilMutex_};
@@ -631,6 +637,13 @@ GfxDevice::Connector *GfxDevice::connectorOf(LilCrtc *crtc) {
 			return con.get();
 	}
 	return nullptr;
+}
+
+bool GfxDevice::touchesCrtc(drm_core::AtomicState &state, Crtc *crtc) {
+	auto con = connectorOf(crtc->_lil);
+	return state.crtc_states().contains(crtc->id())
+	       || state.plane_states().contains(crtc->primaryPlane()->id())
+	       || (con && state.connector_states().contains(con->id()));
 }
 
 GfxDevice::Plane::Plane(GfxDevice *device, PlaneType type, LilPlane *lil)

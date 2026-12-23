@@ -123,6 +123,10 @@ public:
 		drm_core::Plane *primaryPlane() override;
 
 		LilCrtc *_lil;
+
+		// Commits that touch the CRTC apply one after the other, each once the previous one's flips
+		// have taken effect.
+		async::mutex commitMutex_;
 	private:
 		GfxDevice *_device;
 		Plane *_primaryPlane;
@@ -149,11 +153,11 @@ private:
 	// The connector that the CRTC drives.
 	Connector *connectorOf(LilCrtc *crtc);
 
-	// Commits apply one after the other, each once the previous one's flips have taken effect.
-	async::mutex commitMutex_;
+	// Whether the commit changes the CRTC, its plane or its connector.
+	bool touchesCrtc(drm_core::AtomicState &state, Crtc *crtc);
 
 	// Held by probes and commits while they call into lil, which is not reentrant although its
-	// sleeps dispatch other coroutines. Taken after commitMutex_.
+	// sleeps dispatch other coroutines. Taken after the mutexes of the CRTCs.
 	async::mutex lilMutex_;
 
 	std::vector<std::shared_ptr<Plane>> planes_;
