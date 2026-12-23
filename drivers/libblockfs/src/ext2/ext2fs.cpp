@@ -1927,6 +1927,199 @@ async::result<std::vector<BlockRange>> FileSystem::lookupBlocksUsingExtent(Inode
 	co_return ranges;
 }
 
+async::result<void> FileSystem::insertExtent(Inode *inode, Extent extent) {
+	auto diskInode = inode->diskInode();
+	size_t index = extent.block;
+
+	struct UpdateMinBlock {};
+
+	std::variant<std::monostate, Extent, ExtentIndex, UpdateMinBlock> writeExtent = extent;
+
+	ExtentWalker walker{this, inode, false};
+	co_await walker.walk(index,
+		[](const ExtentWalkInfo &) -> async::result<void> { co_return; },
+		async::lambda([&](ExtentWalkInfo &info) -> async::result<ExtentIterDecision> {
+			MetadataCache::BlockWindow newBlockWindow;
+			MetadataCache::BlockWindow newRootWindow;
+
+			if(std::holds_alternative<UpdateMinBlock>(writeExtent)) {
+				assert(info.indices);
+				auto &idx = info.indices[info.index];
+
+				if(index < idx.block) {
+					idx.block = index;
+
+					if(info.block)
+						updateExtentChecksum(*this, inode, info.hdr);
+
+					co_return ExtentIterDecision::keepGoing;
+				}else {
+					co_return ExtentIterDecision::stop;
+				}
+			}
+
+			// Adjust the index for insertion, the extent walker returns the lookup index.
+			if(info.hdr->entries)
+				info.index++;
+
+			std::variant<std::monostate, Extent, ExtentIndex, UpdateMinBlock> nextWriteExtent;
+
+			if(info.hdr->entries + 1 > info.hdr->max) {
+				auto newBlock = co_await allocateBlocks(1, inode->number);
+				assert(!newBlock.empty() && "Out of disk space");
+
+				diskInode->blocks += blockSize / 512;
+
+				newBlockWindow = co_await accessMetadata(newBlock[0], true);
+				auto newHdr = reinterpret_cast<ExtentHeader *>(newBlockWindow.get());
+
+				newHdr->magic = EXT4_EXTENT_MAGIC;
+				newHdr->max = (blockSize - sizeof(ExtentHeader)) / sizeof(Extent);
+				newHdr->depth = info.hdr->depth;
+				newHdr->generation = 0;
+
+				uint16_t splitStart = info.index;
+
+				uint16_t entriesBeforeSplit = info.hdr->entries;
+				uint16_t entriesToMove = info.hdr->entries - splitStart;
+				info.hdr->entries -= entriesToMove;
+				newHdr->entries = entriesToMove;
+
+				uint32_t oldFirstBlock;
+				uint32_t newFirstBlock;
+
+				if(info.extents) {
+					oldFirstBlock = info.extents[0].block;
+
+					if(splitStart == entriesBeforeSplit)
+						newFirstBlock = index;
+					else
+						newFirstBlock = info.extents[splitStart].block;
+
+					auto newExtents = newHdr->extents();
+					memmove(newExtents, info.extents + splitStart, entriesToMove * sizeof(Extent));
+				} else {
+					oldFirstBlock = info.indices[0].block;
+
+					if(splitStart == entriesBeforeSplit)
+						newFirstBlock = index;
+					else
+						newFirstBlock = info.indices[splitStart].block;
+
+					auto newIndices = newHdr->indices();
+					memmove(newIndices, info.indices + splitStart, entriesToMove * sizeof(ExtentIndex));
+				}
+
+				assert(newBlock[0] != 0);
+				updateExtentChecksum(*this, inode, newHdr);
+
+				// The block lost entriesToMove-many entries, so update its checksum.
+				if(info.block)
+					updateExtentChecksum(*this, inode, info.hdr);
+
+				if(!info.block) {
+					// The root is full, allocate a new level for the entries that would have been left at root.
+					auto newRoot = co_await allocateBlocks(1, inode->number);
+					assert(!newRoot.empty() && "Out of disk space");
+
+					diskInode->blocks += blockSize / 512;
+
+					newRootWindow = co_await accessMetadata(newRoot[0], true);
+					auto newRootHdr = reinterpret_cast<ExtentHeader *>(newRootWindow.get());
+
+					memcpy(newRootHdr, info.hdr, sizeof(ExtentHeader) + info.hdr->entries * sizeof(Extent));
+					// Update the max count as the inode can store less entries than a block.
+					newRootHdr->max = (blockSize - sizeof(ExtentHeader)) / sizeof(Extent);
+
+					assert(newRoot[0] != 0);
+					updateExtentChecksum(*this, inode, newRootHdr);
+
+					info.hdr->entries = 2;
+					info.hdr->depth++;
+					assert(info.hdr->depth <= 4);
+
+					auto indices = info.hdr->indices();
+					indices[0] = {
+						.block = oldFirstBlock,
+						.leafLow = static_cast<uint32_t>(newRoot[0] & 0xffffffff),
+						// TODO: Support larger blocks than 32-bit.
+						.leafHigh = 0
+						//.leafHigh = static_cast<uint16_t>(newRoot[0] >> 32)
+					};
+					indices[1] = {
+						.block = newFirstBlock,
+						.leafLow = static_cast<uint32_t>(newBlock[0] & 0xffffffff),
+						// TODO: Support larger blocks than 32-bit.
+						.leafHigh = 0
+						//.leafHigh = static_cast<uint16_t>(newBlock[0] >> 32)
+					};
+
+					if(index >= newFirstBlock) {
+						info.hdr = newHdr;
+						info.block = newBlock[0];
+						info.index -= splitStart;
+					}else {
+						info.hdr = newRootHdr;
+						info.block = newRoot[0];
+					}
+				}else {
+					if(index >= newFirstBlock) {
+						info.hdr = newHdr;
+						info.block = newBlock[0];
+						info.index -= splitStart;
+					}
+
+					// The new block needs to be propagated upwards (where it is always an ExtentIndex).
+					nextWriteExtent = ExtentIndex{
+						.block = newFirstBlock,
+						.leafLow = static_cast<uint32_t>(newBlock[0] & 0xffffffff),
+						// TODO: Support larger blocks than 32-bit.
+						.leafHigh = 0
+						//.leafHigh = static_cast<uint16_t>(newBlock[0] >> 32)
+					};
+				}
+
+				if(info.hdr->depth == 0) {
+					info.extents = info.hdr->extents();
+					info.indices = nullptr;
+				}else {
+					info.indices = info.hdr->indices();
+					info.extents = nullptr;
+				}
+			}
+
+			assert(info.hdr->entries < info.hdr->max);
+			uint16_t entriesToMove = info.hdr->entries - info.index;
+
+			if(auto newExtent = std::get_if<Extent>(&writeExtent)) {
+				assert(info.extents);
+				memmove(info.extents + info.index + 1, info.extents + info.index, entriesToMove * sizeof(Extent));
+
+				info.extents[info.index] = *newExtent;
+				info.hdr->entries++;
+			}else {
+				assert(info.indices);
+				memmove(info.indices + info.index + 1, info.indices + info.index, entriesToMove * sizeof(ExtentIndex));
+
+				info.indices[info.index] = std::get<ExtentIndex>(writeExtent);
+				info.hdr->entries++;
+			}
+
+			if(info.block) {
+				assert(*info.block != 0);
+				updateExtentChecksum(*this, inode, info.hdr);
+			}
+
+			writeExtent = nextWriteExtent;
+
+			if(std::holds_alternative<std::monostate>(writeExtent)) {
+				writeExtent = UpdateMinBlock{};
+			}
+
+			co_return ExtentIterDecision::keepGoing;
+		}));
+}
+
 async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 		uint64_t block_offset, size_t num_blocks) {
 	protocols::ostrace::Timer timer;
@@ -1968,16 +2161,7 @@ async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 			size_t allocatedRangeSize = allocatedRange.second - allocatedRange.first;
 			size_t index = range.relativeStartBlock + progress;
 
-			struct UpdateMinBlock {};
-
 			assert(allocatedRangeSize);
-			std::variant<std::monostate, Extent, ExtentIndex, UpdateMinBlock> writeExtent = Extent{
-				.block = static_cast<uint32_t>(index),
-				.len = static_cast<uint16_t>(allocatedRangeSize),
-				.startHigh = static_cast<uint16_t>((allocatedRange.first >> 32) & 0xffff),
-				.startLow = static_cast<uint32_t>(allocatedRange.first & 0xffffffff)
-			};
-
 			inode->blockMapCache.insert(
 				index,
 				{
@@ -1987,189 +2171,12 @@ async::result<void> FileSystem::assignDataBlocksUsingExtents(Inode *inode,
 				}
 			);
 
-			ExtentWalker walker{this, inode, false};
-			co_await walker.walk(index,
-				[](const ExtentWalkInfo &) -> async::result<void> { co_return; },
-				async::lambda([&](ExtentWalkInfo &info) -> async::result<ExtentIterDecision> {
-					MetadataCache::BlockWindow newBlockWindow;
-					MetadataCache::BlockWindow newRootWindow;
-
-					if(std::holds_alternative<UpdateMinBlock>(writeExtent)) {
-						assert(info.indices);
-						auto &idx = info.indices[info.index];
-
-						if(index < idx.block) {
-							idx.block = index;
-
-							if(info.block)
-								updateExtentChecksum(*this, inode, info.hdr);
-
-							co_return ExtentIterDecision::keepGoing;
-						}else {
-							co_return ExtentIterDecision::stop;
-						}
-					}
-
-					// Adjust the index for insertion, the extent walker returns the lookup index.
-					if(info.hdr->entries)
-						info.index++;
-
-					std::variant<std::monostate, Extent, ExtentIndex, UpdateMinBlock> nextWriteExtent;
-
-					if(info.hdr->entries + 1 > info.hdr->max) {
-						auto newBlock = co_await allocateBlocks(1, inode->number);
-						assert(!newBlock.empty() && "Out of disk space");
-
-						diskInode->blocks += blockSize / 512;
-
-						newBlockWindow = co_await accessMetadata(newBlock[0], true);
-						auto newHdr = reinterpret_cast<ExtentHeader *>(newBlockWindow.get());
-
-						newHdr->magic = EXT4_EXTENT_MAGIC;
-						newHdr->max = (blockSize - sizeof(ExtentHeader)) / sizeof(Extent);
-						newHdr->depth = info.hdr->depth;
-						newHdr->generation = 0;
-
-						uint16_t splitStart = info.index;
-
-						uint16_t entriesBeforeSplit = info.hdr->entries;
-						uint16_t entriesToMove = info.hdr->entries - splitStart;
-						info.hdr->entries -= entriesToMove;
-						newHdr->entries = entriesToMove;
-
-						uint32_t oldFirstBlock;
-						uint32_t newFirstBlock;
-
-						if(info.extents) {
-							oldFirstBlock = info.extents[0].block;
-
-							if(splitStart == entriesBeforeSplit)
-								newFirstBlock = index;
-							else
-								newFirstBlock = info.extents[splitStart].block;
-
-							auto newExtents = newHdr->extents();
-							memmove(newExtents, info.extents + splitStart, entriesToMove * sizeof(Extent));
-						} else {
-							oldFirstBlock = info.indices[0].block;
-
-							if(splitStart == entriesBeforeSplit)
-								newFirstBlock = index;
-							else
-								newFirstBlock = info.indices[splitStart].block;
-
-							auto newIndices = newHdr->indices();
-							memmove(newIndices, info.indices + splitStart, entriesToMove * sizeof(ExtentIndex));
-						}
-
-						assert(newBlock[0] != 0);
-						updateExtentChecksum(*this, inode, newHdr);
-
-						// The block lost entriesToMove-many entries, so update its checksum.
-						if(info.block)
-							updateExtentChecksum(*this, inode, info.hdr);
-
-						if(!info.block) {
-							// The root is full, allocate a new level for the entries that would have been left at root.
-							auto newRoot = co_await allocateBlocks(1, inode->number);
-							assert(!newRoot.empty() && "Out of disk space");
-
-							diskInode->blocks += blockSize / 512;
-
-							newRootWindow = co_await accessMetadata(newRoot[0], true);
-							auto newRootHdr = reinterpret_cast<ExtentHeader *>(newRootWindow.get());
-
-							memcpy(newRootHdr, info.hdr, sizeof(ExtentHeader) + info.hdr->entries * sizeof(Extent));
-							// Update the max count as the inode can store less entries than a block.
-							newRootHdr->max = (blockSize - sizeof(ExtentHeader)) / sizeof(Extent);
-
-							assert(newRoot[0] != 0);
-							updateExtentChecksum(*this, inode, newRootHdr);
-
-							info.hdr->entries = 2;
-							info.hdr->depth++;
-							assert(info.hdr->depth <= 4);
-
-							auto indices = info.hdr->indices();
-							indices[0] = {
-								.block = oldFirstBlock,
-								.leafLow = static_cast<uint32_t>(newRoot[0] & 0xffffffff),
-								// TODO: Support larger blocks than 32-bit.
-								.leafHigh = 0
-								//.leafHigh = static_cast<uint16_t>(newRoot[0] >> 32)
-							};
-							indices[1] = {
-								.block = newFirstBlock,
-								.leafLow = static_cast<uint32_t>(newBlock[0] & 0xffffffff),
-								// TODO: Support larger blocks than 32-bit.
-								.leafHigh = 0
-								//.leafHigh = static_cast<uint16_t>(newBlock[0] >> 32)
-							};
-
-							if(index >= newFirstBlock) {
-								info.hdr = newHdr;
-								info.block = newBlock[0];
-								info.index -= splitStart;
-							}else {
-								info.hdr = newRootHdr;
-								info.block = newRoot[0];
-							}
-						}else {
-							if(index >= newFirstBlock) {
-								info.hdr = newHdr;
-								info.block = newBlock[0];
-								info.index -= splitStart;
-							}
-
-							// The new block needs to be propagated upwards (where it is always an ExtentIndex).
-							nextWriteExtent = ExtentIndex{
-								.block = newFirstBlock,
-								.leafLow = static_cast<uint32_t>(newBlock[0] & 0xffffffff),
-								// TODO: Support larger blocks than 32-bit.
-								.leafHigh = 0
-								//.leafHigh = static_cast<uint16_t>(newBlock[0] >> 32)
-							};
-						}
-
-						if(info.hdr->depth == 0) {
-							info.extents = info.hdr->extents();
-							info.indices = nullptr;
-						}else {
-							info.indices = info.hdr->indices();
-							info.extents = nullptr;
-						}
-					}
-
-					assert(info.hdr->entries < info.hdr->max);
-					uint16_t entriesToMove = info.hdr->entries - info.index;
-
-					if(auto newExtent = std::get_if<Extent>(&writeExtent)) {
-						assert(info.extents);
-						memmove(info.extents + info.index + 1, info.extents + info.index, entriesToMove * sizeof(Extent));
-
-						info.extents[info.index] = *newExtent;
-						info.hdr->entries++;
-					}else {
-						assert(info.indices);
-						memmove(info.indices + info.index + 1, info.indices + info.index, entriesToMove * sizeof(ExtentIndex));
-
-						info.indices[info.index] = std::get<ExtentIndex>(writeExtent);
-						info.hdr->entries++;
-					}
-
-					if(info.block) {
-						assert(*info.block != 0);
-						updateExtentChecksum(*this, inode, info.hdr);
-					}
-
-					writeExtent = nextWriteExtent;
-
-					if(std::holds_alternative<std::monostate>(writeExtent)) {
-						writeExtent = UpdateMinBlock{};
-					}
-
-					co_return ExtentIterDecision::keepGoing;
-				}));
+			co_await insertExtent(inode, Extent{
+				.block = static_cast<uint32_t>(index),
+				.len = static_cast<uint16_t>(allocatedRangeSize),
+				.startHigh = static_cast<uint16_t>((allocatedRange.first >> 32) & 0xffff),
+				.startLow = static_cast<uint32_t>(allocatedRange.first & 0xffffffff)
+			});
 
 			progress += allocatedRangeSize;
 		}

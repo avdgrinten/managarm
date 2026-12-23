@@ -633,6 +633,10 @@ struct FileSystem final : BaseFileSystem {
 	async::result<std::vector<BlockRange>> lookupBlocksUsingExtent(Inode *inode,
 			uint64_t block_offset, size_t num_blocks);
 
+	// Inserts an extent that does not overlap any existing extent into the inode's extent tree.
+	// Callers must hold inode->blockMapMutex (exclusive).
+	async::result<void> insertExtent(Inode *inode, Extent extent);
+
 	// Callers must hold inode->blockMapMutex (exclusive).
 	async::result<void> assignDataBlocksUsingExtents(Inode *inode,
 			uint64_t block_offset, size_t num_blocks);
