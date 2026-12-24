@@ -29,6 +29,24 @@ constexpr uint32_t connectorDisconnected = 2;
 constexpr uint64_t flipPollInterval = 500'000;
 constexpr uint64_t flipTimeout = 100'000'000;
 
+// The strides, in bytes, that primary planes can scan out. Only GPUs without an aperture take more
+// than 32 KiB.
+constexpr uint32_t pitchAlignment = 64;
+constexpr uint32_t maxPitchAperture = 32 * 1024;
+constexpr uint32_t maxPitch = 128 * 1024;
+
+// Primary planes ignore the alpha channel.
+constexpr uint32_t opaqueFormat(uint32_t format) {
+	switch (format) {
+		case DRM_FORMAT_ARGB8888:
+			return DRM_FORMAT_XRGB8888;
+		case DRM_FORMAT_ABGR8888:
+			return DRM_FORMAT_XBGR8888;
+		default:
+			return format;
+	}
+}
+
 // The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
 // caches, so scanout is uncached.
 constexpr uint8_t patCoherent = 2;
@@ -310,7 +328,7 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	return std::make_pair(std::move(buffer), pitch);
 }
 
-std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
+std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors> GfxDevice::createFrameBuffer(
     std::shared_ptr<drm_core::BufferObject> base_bo,
     uint32_t width,
     uint32_t height,
@@ -318,17 +336,14 @@ std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
     uint32_t pitch,
     uint64_t modifier
 ) {
-	assert(modifier == DRM_FORMAT_MOD_LINEAR);
+	bool supported = std::ranges::any_of(planes_, [&](const auto &plane) {
+		return std::ranges::contains(plane->getFormats(), opaqueFormat(format));
+	});
+	if (!supported || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
+	    || pitch > (_gpu->vram ? maxPitchAperture : maxPitch))
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 
 	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
-	auto f = drm_core::getFormatInfo(format);
-	assert(f);
-	auto bpp = drm_core::getFormatBpp(*f, 0);
-
-	auto pixel_pitch = pitch / (bpp / 8);
-	assert(pixel_pitch >= width);
-
-	assert(bo->getSize() >= pitch * height);
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, width, height, pitch);
 	fb->setupWeakPtr(fb);

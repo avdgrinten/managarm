@@ -59,6 +59,23 @@ async::detached drm_core::File::pageFlipEvent(std::unique_ptr<drm_core::Configur
 		self->_retirePageFlip(cookie, id);
 }
 
+// Checks what clients pass for a framebuffer before the driver sees it. Linux: framebuffer_check() and
+// drm_gem_fb_init_with_funcs()
+static std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
+createFrameBuffer(drm_core::Device *device, std::shared_ptr<drm_core::BufferObject> bo,
+		uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t modifier) {
+	auto info = drm_core::getFormatInfo(format);
+	// The requests only carry the buffer of the first plane.
+	if (!info || info->planes != 1 || !width || !height)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	if (pitch < uint64_t{width} * drm_core::getFormatBpp(*info, 0) / 8)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	// The size of other layouts is up to the driver.
+	if (modifier == DRM_FORMAT_MOD_LINEAR && bo->getSize() < uint64_t{pitch} * height)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	return device->createFrameBuffer(std::move(bo), width, height, format, pitch, modifier);
+}
+
 struct drm_core::File::HandleIoctl {
 	uint32_t id;
 	timespec requestTimestamp = {};
@@ -581,8 +598,13 @@ struct drm_core::File::HandleIoctl {
 		}
 		auto modifier = req.flags() & DRM_MODE_FB_MODIFIERS ? req.modifier() : DRM_FORMAT_MOD_LINEAR;
 
-		auto fb = self->_device->createFrameBuffer(buffer, req.width(), req.height(),
+		auto fbOrError = createFrameBuffer(self->_device.get(), buffer, req.width(), req.height(),
 				*fourcc, req.pitch(), modifier);
+		if (!fbOrError) {
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, fbOrError.error()));
+			co_return {};
+		}
+		auto fb = std::move(*fbOrError);
 		self->attachFrameBuffer(fb);
 		resp.set_fb_id(fb->id());
 		resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -974,12 +996,12 @@ struct drm_core::File::HandleIoctl {
 			assignments.push_back(Assignment::withInt(cursor_plane->sharedModeObject(), self->_device->srcHProperty(), height << 16));
 
 			if (bo) {
-				auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
+				auto fb = createFrameBuffer(self->_device.get(), bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 				if (!fb) {
-					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
+					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, fb.error()));
 					co_return {};
 				}
-				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
+				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), *fb));
 			} else {
 				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), nullptr));
 			}
@@ -1059,12 +1081,12 @@ struct drm_core::File::HandleIoctl {
 		assignments.push_back(Assignment::withInt(cursor_plane->sharedModeObject(), self->_device->srcHProperty(), height << 16));
 
 		if(bo) {
-			auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
+			auto fb = createFrameBuffer(self->_device.get(), bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 			if (!fb) {
-				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, fb.error()));
 				co_return {};
 			}
-			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
+			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), *fb));
 		} else {
 			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), nullptr));
 		}
