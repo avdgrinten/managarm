@@ -36,7 +36,10 @@ public:
 	virtual std::unique_ptr<Configuration> createConfiguration() = 0;
 	virtual std::pair<std::shared_ptr<BufferObject>, uint32_t> createDumb(uint32_t width,
 			uint32_t height, uint32_t bpp) = 0;
-	virtual std::shared_ptr<FrameBuffer> createFrameBuffer(std::shared_ptr<BufferObject> buff,
+	// Only called if the format is known and the buffer is large enough for it. Fails if the driver
+	// cannot scan out the buffer like this.
+	virtual std::expected<std::shared_ptr<FrameBuffer>, managarm::fs::Errors>
+			createFrameBuffer(std::shared_ptr<BufferObject> buff,
 			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t modifier) = 0;
 	//returns major, minor, patchlvl
 	virtual std::tuple<int, int, int> driverVersion() = 0;
