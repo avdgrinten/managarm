@@ -17,7 +17,7 @@ UsbNcmNic::UsbNcmNic(mbus_ng::EntityId entity, protocols::usb::Device hw_device,
 		protocols::usb::Interface ctrl_intf, protocols::usb::Endpoint ctrl_ep,
 		protocols::usb::Interface data_intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
 		size_t config_index)
-	: UsbNic{hw_device, mac, ctrl_intf, ctrl_ep, data_intf, in, out},
+	: UsbNic{hw_device, mac, ctrl_intf, ctrl_ep, data_intf, in, out, nic::ethernetHeaderSize + ntbHeaderSize},
 		entity_{entity}, config_index_{config_index} {
 
 }
@@ -279,27 +279,28 @@ async::detached UsbNcmNic::receiveFrames() {
 }
 
 async::result<void> UsbNcmNic::send(nic::PacketBuffer packet) {
-	auto payload = packet.view();
-	arch::dma_buffer buf{&dmaPool_, sizeof(NcmTransferHeader) + sizeof(NcmDatagramPointer) + payload.size()};
-	auto ncmHeader = reinterpret_cast<NcmTransferHeader *>(buf.data());
+	size_t payloadSize = packet.view().size();
+	auto header = packet.allocateHead(ntbHeaderSize);
+	assert(header.size() == ntbHeaderSize);
+	auto ntb = packet.view();
+
+	auto ncmHeader = reinterpret_cast<NcmTransferHeader *>(header.data());
 	ncmHeader->dwSignature = NCM_NTH16_SIGNATURE;
 	ncmHeader->wHeaderLength = sizeof(*ncmHeader);
 	ncmHeader->wSequence = seq_++;
-	ncmHeader->wBlockLength = uint16_t(buf.size());
+	ncmHeader->wBlockLength = uint16_t(ntb.size());
 	ncmHeader->wNdpIndex = sizeof(*ncmHeader);
 
-	auto ndp = reinterpret_cast<NcmDatagramPointer *>(buf.subview(ncmHeader->wNdpIndex).data());
+	auto ndp = reinterpret_cast<NcmDatagramPointer *>(header.data() + ncmHeader->wNdpIndex);
 	ndp->dwSignature = NCM_NDP16_NO_CRC_SIGNATURE;
 	ndp->wLength = sizeof(*ndp);
 	ndp->wNextNdpIndex = 0;
 	ndp->wDatagram[0].Index = ncmHeader->wHeaderLength + ndp->wLength;
-	ndp->wDatagram[0].Length = uint16_t(payload.size());
+	ndp->wDatagram[0].Length = uint16_t(payloadSize);
 	ndp->wDatagram[1].Index = 0;
 	ndp->wDatagram[1].Length = 0;
 
-	memcpy(buf.subview(ndp->wDatagram[0].Index).data(), payload.data(), payload.size());
-
-	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, buf});
+	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
 	assert(res);
 	co_return;
 }

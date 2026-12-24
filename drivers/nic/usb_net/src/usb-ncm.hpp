@@ -29,6 +29,8 @@ struct [[gnu::packed]] NcmDatagramPointer {
 	} wDatagram[2];
 };
 
+constexpr size_t ntbHeaderSize = sizeof(NcmTransferHeader) + sizeof(NcmDatagramPointer);
+
 struct NtbParameter {
 	uint16_t wLength;
 	uint16_t bmNtbFormatsSupported;
