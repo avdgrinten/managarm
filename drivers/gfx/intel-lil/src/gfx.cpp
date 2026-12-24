@@ -147,8 +147,8 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 		buffer_space = pci_info.barInfo[2].length;
 	} else {
 		// Without an aperture, buffers can use the GPU address space that the GTT covers, up to
-		// the range that xe leaves to the GuC.
-		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, 0xFEE0'0000);
+		// what is left to the GT.
+		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, gtVaBase);
 	}
 	assert(buffer_space >= kHelPageSize);
 	auto buffer_order = static_cast<unsigned int>(std::bit_width(buffer_space) - 1);

@@ -25,8 +25,14 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 	std::tuple<std::string, std::string, std::string> driverInfo() override;
 
 private:
+	static constexpr uint64_t gtVaBase = 0x8000'0000;
+
 	protocols::hw::Device _hwDevice;
+	// The GPU address space of the GTT. Without an aperture, buffers for scanout get the first 2 GiB.
 	range_allocator _vramAllocator;
+	// The addresses of the buffers that the GuC and the engines access through the GTT. The GuC
+	// reaches neither the lowest 8 MiB nor anything from 0xFEE00000 on.
+	range_allocator gtVaAllocator_{30, 12, gtVaBase};
 	LilGpu *_gpu;
 	uint16_t _pchDevId;
 	helix::UniqueDescriptor apertureHandle_;

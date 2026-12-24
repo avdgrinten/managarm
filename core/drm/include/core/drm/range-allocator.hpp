@@ -37,9 +37,11 @@ public:
 		return CHAR_BIT * sizeof(size_t) - clz(size - 1);
 	}
 
-	range_allocator(unsigned int order, unsigned int granularity)
+	// Allocates from the 2^order bytes at base, which has to be a multiple of that size.
+	range_allocator(unsigned int order, unsigned int granularity, uint64_t base = 0)
 	: _order{order}, _granularity{granularity} {
-		_nodes.insert(node{0, order});
+		assert(!(base & ((uint64_t(1) << order) - 1)));
+		_nodes.insert(node{base, order});
 	}
 
 	uint64_t allocate(size_t size) {
