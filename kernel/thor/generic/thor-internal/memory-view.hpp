@@ -757,7 +757,8 @@ public:
 		size_t length,
 		int addressBits = 64,
 		size_t chunkSize = kPageSize,
-		size_t chunkAlign = kPageSize
+		size_t chunkAlign = kPageSize,
+		CachingMode cachingMode = CachingMode::null
 	);
 
 	AllocatedMemory(
@@ -766,11 +767,15 @@ public:
 		size_t length,
 		int addressBits,
 		size_t chunkSize,
-		size_t chunkAlign
+		size_t chunkAlign,
+		CachingMode cachingMode
 	);
 
 	AllocatedMemory(const AllocatedMemory &) = delete;
 	~AllocatedMemory();
+
+	// dispose() hook for allocate_rcu_shared().
+	coroutine<void> dispose();
 
 	AllocatedMemory &operator= (const AllocatedMemory &) = delete;
 
@@ -798,6 +803,9 @@ private:
 	size_t _length;
 	int _addressBits;
 	size_t _chunkSize, _chunkAlign;
+	// Unless this is CachingMode::null, the kernel must not access the pages through the physical
+	// window if the window stays cached (see mustRetypePhysicalWindow()).
+	CachingMode _cachingMode;
 };
 
 struct ManagedSpace : CacheBundle {

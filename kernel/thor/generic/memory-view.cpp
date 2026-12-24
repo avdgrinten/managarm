@@ -1,6 +1,7 @@
 #include <array>
 #include <bit>
 
+#include <arch/cache.hpp>
 #include <async/scope.hpp>
 #include <frg/cmdline.hpp>
 #include <frg/scope_exit.hpp>
@@ -1542,8 +1543,28 @@ size_t HardwareMemory::getLength() {
 // AllocatedMemory
 // --------------------------------------------------------
 
+namespace {
+
+// Writes back and drops all cache lines of a page, such that accesses through uncached mappings
+// and through the cached physical window agree on its contents.
+void evictFromCaches(PhysicalAddr physical) {
+	PageAccessor accessor{physical};
+	auto address = reinterpret_cast<uintptr_t>(accessor.get());
+	arch::cache_writeback(address, kPageSize);
+	arch::cache_invalidate(address, kPageSize);
+}
+
+// Shoots down a range of the physical window that was unmapped by unmapPhysicalAccess().
+ShootdownSender shootdownPhysicalAccess(PhysicalAddr physical, size_t size) {
+	return shootdown(&KernelPageSpace::global(), directPhysicalOffset() + physical, size,
+			WorkQueue::criticalQueue().get());
+}
+
+} // namespace
+
 std::expected<smarter::shared_ptr<AllocatedMemory>, Error> AllocatedMemory::create(
-	smarter::shared_ptr<Hierarchy> hierarchy, size_t length, int addressBits, size_t chunkSize, size_t chunkAlign
+	smarter::shared_ptr<Hierarchy> hierarchy, size_t length, int addressBits, size_t chunkSize, size_t chunkAlign,
+	CachingMode cachingMode
 ) {
 	if(length & (kPageSize - 1))
 		return std::unexpected{Error::illegalArgs};
@@ -1551,18 +1572,24 @@ std::expected<smarter::shared_ptr<AllocatedMemory>, Error> AllocatedMemory::crea
 	if(!chunkSize || (chunkSize & (kPageSize - 1)) || chunkSize > (size_t(1) << 63))
 		return std::unexpected{Error::illegalArgs};
 
+	assert(cachingMode == CachingMode::null || cachingMode == CachingMode::normalUncached
+			|| cachingMode == CachingMode::writeCombine);
+	if(cachingMode != CachingMode::null && !haveNormalUncachedMemory())
+		return std::unexpected{Error::noHardwareSupport};
+
 	smarter::borrowed_ptr<Hierarchy> hierarchyPtr{hierarchy};
 	auto ptr = allocate_rcu_shared<AllocatedMemory>(HierarchyAllocator{std::move(hierarchy)},
-			CtorToken{}, hierarchyPtr, length, addressBits, chunkSize, chunkAlign);
+			CtorToken{}, hierarchyPtr, length, addressBits, chunkSize, chunkAlign, cachingMode);
 	ptr->selfPtr = ptr;
 	return ptr;
 }
 
 AllocatedMemory::AllocatedMemory(
-	CtorToken, smarter::borrowed_ptr<Hierarchy> hierarchy, size_t desiredLngth, int addressBits, size_t desiredChunkSize, size_t chunkAlign
+	CtorToken, smarter::borrowed_ptr<Hierarchy> hierarchy, size_t desiredLngth, int addressBits, size_t desiredChunkSize, size_t chunkAlign,
+	CachingMode cachingMode
 )
 : _hierarchy{std::move(hierarchy)}, _physicalChunks{AccountAllocator{_hierarchy->controller()}},
-		_addressBits{addressBits}, _chunkAlign{chunkAlign} {
+		_addressBits{addressBits}, _chunkAlign{chunkAlign}, _cachingMode{cachingMode} {
 	static_assert(sizeof(unsigned long) == sizeof(uint64_t), "Fix use of __builtin_clzl");
 	_chunkSize = size_t(1) << (64 - __builtin_clzl(desiredChunkSize - 1));
 	if(_chunkSize != desiredChunkSize)
@@ -1579,6 +1606,39 @@ AllocatedMemory::AllocatedMemory(
 	assert(_chunkAlign % kPageSize == 0);
 	assert(_chunkSize % _chunkAlign == 0);
 	_length = length;
+}
+
+coroutine<void> AllocatedMemory::dispose() {
+	if(_cachingMode == CachingMode::null)
+		co_return;
+
+	// All other mappings are gone since they keep the AllocatedMemory alive.
+	if(!mustRetypePhysicalWindow()) {
+		// Speculation through the physical window may have cached stale lines.
+		// Evict them here since the destructor runs on the latency-critical WQ.
+		for(auto it = _physicalChunks.begin(); it != _physicalChunks.end(); ++it) {
+			for(size_t pg = 0; pg < _chunkSize; pg += kPageSize)
+				evictFromCaches(*it + pg);
+		}
+		co_return;
+	}
+
+	auto low = ~PhysicalAddr{0};
+	PhysicalAddr high = 0;
+	for(auto it = _physicalChunks.begin(); it != _physicalChunks.end(); ++it) {
+		unmapPhysicalAccess(*it, _chunkSize);
+		low = frg::min(low, *it);
+		high = frg::max(high, *it + _chunkSize);
+	}
+	if(low >= high)
+		co_return;
+
+	// One shootdown for all chunks is cheaper than one per chunk, even if it covers unrelated pages.
+	// The shootdown IPI also drains the write-combining buffers of all CPUs.
+	co_await shootdownPhysicalAccess(low, high - low);
+
+	for(auto it = _physicalChunks.begin(); it != _physicalChunks.end(); ++it)
+		mapPhysicalAccess(*it, _chunkSize, CachingMode::null);
 }
 
 AllocatedMemory::~AllocatedMemory() {
@@ -1640,13 +1700,17 @@ PhysicalRange AllocatedMemory::peekRange(uintptr_t offset, FetchFlags) {
 	return PhysicalRange{
 		.physical = *entry + misalign,
 		.size = _chunkSize - misalign,
-		.cachingMode = CachingMode::null,
+		.cachingMode = _cachingMode,
 		.isMutable = true
 	};
 }
 
 std::expected<size_t, Error> AllocatedMemory::accessRange(uintptr_t offset, size_t size,
 		FetchFlags, PageAccessFn fn) {
+	// Unless it is retyped, the physical window is cached and thus not coherent with uncached mappings.
+	if(_cachingMode != CachingMode::null && !mustRetypePhysicalWindow())
+		return std::unexpected{Error::illegalObject};
+
 	auto index = offset / _chunkSize;
 	auto chunkOffset = offset & (_chunkSize - 1);
 	auto misalign = offset & (kPageSize - 1);
@@ -1707,6 +1771,17 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 		memset(accessor.get(), 0, kPageSize);
 	}
 
+	if(_cachingMode != CachingMode::null) {
+		if(mustRetypePhysicalWindow()) {
+			unmapPhysicalAccess(physical, _chunkSize);
+			co_await shootdownPhysicalAccess(physical, _chunkSize);
+			mapPhysicalAccess(physical, _chunkSize, _cachingMode);
+		}
+		// Uncached mappings must observe the zeros, not the previous contents of the page.
+		for(size_t pg_progress = 0; pg_progress < _chunkSize; pg_progress += kPageSize)
+			evictFromCaches(physical + pg_progress);
+	}
+
 	{
 		auto irqLock = frg::guard(&irqMutex());
 		auto lock = frg::guard(&_mutex);
@@ -1721,8 +1796,14 @@ AllocatedMemory::touchRange(uintptr_t offset, size_t, FetchFlags flags,
 	}
 
 	// Another thread published a chunk while the lock was dropped.
-	if(physical != PhysicalAddr(-1))
+	if(physical != PhysicalAddr(-1)) {
+		if(_cachingMode != CachingMode::null && mustRetypePhysicalWindow()) {
+			unmapPhysicalAccess(physical, _chunkSize);
+			co_await shootdownPhysicalAccess(physical, _chunkSize);
+			mapPhysicalAccess(physical, _chunkSize, CachingMode::null);
+		}
 		deallocateAndUncharge(_hierarchy.get(), physical, _chunkSize, kind);
+	}
 
 	co_return _chunkSize - misalign;
 }
