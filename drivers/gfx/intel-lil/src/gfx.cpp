@@ -311,7 +311,7 @@ std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
     uint32_t height,
     uint32_t format,
     uint32_t pitch,
-    uint32_t modifier
+    uint64_t modifier
 ) {
 	assert(modifier == DRM_FORMAT_MOD_LINEAR);
 
@@ -681,7 +681,7 @@ uint32_t GfxDevice::FrameBuffer::getWidth() { return _width; }
 
 uint32_t GfxDevice::FrameBuffer::getHeight() { return _height; }
 
-uint32_t GfxDevice::FrameBuffer::getModifier() { return DRM_FORMAT_MOD_LINEAR; }
+uint64_t GfxDevice::FrameBuffer::getModifier() { return DRM_FORMAT_MOD_LINEAR; }
 
 GfxDevice::BufferObject *GfxDevice::FrameBuffer::getBufferObject() { return _bo.get(); }
 
