@@ -278,7 +278,8 @@ async::detached UsbNcmNic::receiveFrames() {
 	}
 }
 
-async::result<void> UsbNcmNic::send(const arch::dma_buffer_view payload) {
+async::result<void> UsbNcmNic::send(nic::PacketBuffer packet) {
+	auto payload = packet.view();
 	arch::dma_buffer buf{&dmaPool_, sizeof(NcmTransferHeader) + sizeof(NcmDatagramPointer) + payload.size()};
 	auto ncmHeader = reinterpret_cast<NcmTransferHeader *>(buf.data());
 	ncmHeader->dwSignature = NCM_NTH16_SIGNATURE;

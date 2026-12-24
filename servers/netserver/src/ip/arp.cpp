@@ -51,14 +51,12 @@ async::result<void> sendArp(uint16_t op,
 	ensureEndian(sender);
 	ensureEndian(targetProto);
 
-	auto buffer = link->allocateFrame(targetMac, nic::ETHER_TYPE_ARP,
-		sizeof(leader)
-		+ 2 * sizeof(nic::MacAddress)
-		+ 2 * sizeof(uint32_t));
-	arch::dma_buffer_view bufv { buffer.payload };
-	auto appendData = [&bufv] (auto data) {
-		std::memcpy(bufv.data(), &data, sizeof(data));
-		bufv = bufv.subview(sizeof(data));
+	size_t size = sizeof(leader) + 2 * sizeof(nic::MacAddress) + 2 * sizeof(uint32_t);
+	auto packet = link->allocatePacket(size);
+	auto body = packet.allocate(size);
+	auto appendData = [&body] (auto data) {
+		std::memcpy(body.data(), &data, sizeof(data));
+		body = body.subspan(sizeof(data));
 	};
 
 	appendData(leader);
@@ -72,7 +70,7 @@ async::result<void> sendArp(uint16_t op,
 		std::println("netserver: Cannot send ARP to IP-only NIC");
 		co_return;
 	}
-	co_await link->send(std::move(buffer.frame));
+	co_await link->sendTo(std::move(packet), targetMac, nic::ETHER_TYPE_ARP);
 }
 
 } // namespace

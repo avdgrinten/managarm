@@ -544,8 +544,8 @@ async::result<bool> RealtekNic::init() {
 	co_return true;
 }
 
-async::result<void> RealtekNic::send(arch::dma_buffer_view payload) {
-	co_await _txQueue->submitDescriptor(payload, *this);
+async::result<void> RealtekNic::send(nic::PacketBuffer packet) {
+	co_await _txQueue->submitDescriptor(packet.view(), *this);
 }
 
 

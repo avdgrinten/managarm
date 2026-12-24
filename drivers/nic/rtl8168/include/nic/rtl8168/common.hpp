@@ -86,7 +86,7 @@ public:
 		DashEP
 	};
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	async::result<bool> init();
 

@@ -39,7 +39,7 @@ enum class NicType {
 struct E1000Nic : nic::Link {
 	E1000Nic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpace, bool iommuActive);
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	async::result<bool> init();
 

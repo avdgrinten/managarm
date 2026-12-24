@@ -123,7 +123,8 @@ async::detached UsbEcmNic::receiveFrames() {
 	}
 }
 
-async::result<void> UsbEcmNic::send(const arch::dma_buffer_view payload) {
+async::result<void> UsbEcmNic::send(nic::PacketBuffer packet) {
+	auto payload = packet.view();
 	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, payload});
 	assert(res);
 	co_return;

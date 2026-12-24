@@ -235,7 +235,7 @@ struct K1xEmacNic : nic::Link {
 	  _mmio{_mmioMapping.get()},
 	  _mii{std::make_shared<K1xEmacMii>(_mmioMapping.get())} {}
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	async::result<bool> initialize();
 
@@ -384,7 +384,8 @@ K1xEmacNic::checkRxDescriptor(EmacDescriptor &rxDesc, arch::dma_buffer_view rxBu
 	return rxBuffer.subview(0, length - fcsLength);
 }
 
-async::result<void> K1xEmacNic::send(const arch::dma_buffer_view frame) {
+async::result<void> K1xEmacNic::send(nic::PacketBuffer packet) {
+	auto frame = packet.view();
 	co_await _txMutex.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, _txMutex};
 

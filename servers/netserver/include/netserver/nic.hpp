@@ -111,22 +111,17 @@ private:
 // TODO(arsen): Expose interface for csum offloading, constructing frames, and
 // other features of NICs
 struct Link : std::enable_shared_from_this<Link> {
-	struct AllocatedBuffer {
-		arch::dma_buffer frame;
-		arch::dma_buffer_view payload;
-	};
-
-	Link(unsigned int mtu, arch::dma_pool *dmaPool);
+	Link(unsigned int mtu, arch::dma_pool *dmaPool,
+		size_t txHeadroom = ethernetHeaderSize, size_t txTailroom = 0);
 	virtual ~Link() = default;
 	//! Sends an entire ethernet frame
-	virtual async::result<void> send(const arch::dma_buffer_view) = 0;
+	virtual async::result<void> send(PacketBuffer packet) = 0;
+	async::result<void> sendTo(PacketBuffer packet, MacAddress to, EtherType type);
 	//! Called by the driver for each received frame, in order.
 	//! The frame is borrowed for the duration of the call; the driver reposts it afterwards.
 	void feedPacket(arch::dma_buffer_view frame);
 	arch::dma_pool *dmaPool();
-	AllocatedBuffer allocateFrame(size_t payloadSize);
-	AllocatedBuffer allocateFrame(MacAddress to, EtherType type,
-		size_t payloadSize);
+	PacketBuffer allocatePacket(size_t size);
 
 	MacAddress deviceMac();
 	int index();
@@ -154,6 +149,8 @@ struct Link : std::enable_shared_from_this<Link> {
 	static std::unordered_map<int64_t, std::shared_ptr<nic::Link>> &getLinks();
 protected:
 	arch::dma_pool *dmaPool_;
+	const size_t txHeadroom_;
+	const size_t txTailroom_;
 	MacAddress mac_;
 	int index_;
 	std::string namePrefix_;

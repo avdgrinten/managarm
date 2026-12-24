@@ -477,18 +477,18 @@ async::result<protocols::fs::Error> Ip4::sendFrame(Ip4TargetInfo ti,
 		chk.update(reinterpret_cast<void *>(&hdr), sizeof(hdr));
 		hdr.checksum = convert_endian<endian::big>(chk.finalize());
 
-		nic::Link::AllocatedBuffer fb;
-		if(mac) {
-			fb = target->allocateFrame(*mac, nic::ETHER_TYPE_IP4, fragmentLength + header_size);
-		} else {
-			fb = target->allocateFrame(fragmentLength + header_size);
-		}
+		auto packet = target->allocatePacket(fragmentLength + header_size);
+		auto body = packet.allocate(fragmentLength + header_size);
 
 		auto dataPtr = reinterpret_cast<const char *>(data) + progress;
-		std::memcpy(fb.payload.data(), &hdr, sizeof(hdr));
-		std::memcpy(fb.payload.subview(header_size).byte_data(), dataPtr, fragmentLength);
+		std::memcpy(body.data(), &hdr, sizeof(hdr));
+		std::memcpy(body.data() + header_size, dataPtr, fragmentLength);
 
-		co_await target->send(std::move(fb.frame));
+		if(mac) {
+			co_await target->sendTo(std::move(packet), *mac, nic::ETHER_TYPE_IP4);
+		} else {
+			co_await target->send(std::move(packet));
+		}
 
 		progress += fragmentLength;
 	} while (progress < len);
