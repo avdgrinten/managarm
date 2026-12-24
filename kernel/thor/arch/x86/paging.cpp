@@ -26,9 +26,16 @@ void switchAwayFromPageTable(int asid) {
 }
 
 void invalidateAsid(int asid) {
-	assert(asid != globalBindingId);
-	if(!getCpuData()->havePcids) {
-		assert(asid == globalBindingId || asid == 0);
+	if(asid == globalBindingId && !getCpuData()->havePcids) {
+		assert(!intsAreEnabled());
+
+		// Changing CR4.PGE invalidates all TLB entries, including global ones.
+		uint64_t cr4;
+		asm volatile ("mov %%cr4, %0" : "=r"(cr4));
+		asm volatile ("mov %0, %%cr4" : : "r"(cr4 ^ (uint64_t(1) << 7)) : "memory");
+		asm volatile ("mov %0, %%cr4" : : "r"(cr4) : "memory");
+	} else if(!getCpuData()->havePcids) {
+		assert(asid == 0);
 
 		uint64_t pml4;
 		asm volatile ("mov %%cr3, %0" : "=r"(pml4));
@@ -39,10 +46,11 @@ void invalidateAsid(int asid) {
 			const void *address;
 		} descriptor;
 
-		descriptor.pcid = asid;
+		descriptor.pcid = asid == globalBindingId ? 0 : asid;
 		descriptor.address = nullptr;
 
-		uint64_t type = 1;
+		// Type 1 invalidates a single PCID, type 2 invalidates all PCIDs and global entries.
+		uint64_t type = asid == globalBindingId ? 2 : 1;
 		asm volatile ("invpcid %1, %0" : : "r"(type), "m"(descriptor) : "memory");
 	}
 }

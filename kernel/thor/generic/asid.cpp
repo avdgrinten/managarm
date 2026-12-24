@@ -15,9 +15,7 @@ namespace {
 void invalidateNode(int asid, ShootNode *node) {
 	// If we're invalidating a lot of pages, just invalidate the
 	// whole ASID instead.
-	// invalidateAsid(globalBindingId) is not allowed, so avoid
-	// the optimization in that case.
-	if(asid != globalBindingId && (node->size >> kPageShift) >= 64) {
+	if((node->size >> kPageShift) >= 64) {
 		invalidateAsid(asid);
 	} else {
 		for(size_t off = 0; off < node->size; off += kPageSize)
