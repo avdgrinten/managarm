@@ -38,6 +38,14 @@ inline int getLowerHalfBits() {
 	return 48;
 }
 
+inline bool haveNormalUncachedMemory() {
+	return true;
+}
+
+inline bool mustRetypePhysicalWindow() {
+	return false;
+}
+
 
 inline size_t icacheLineSize() {
 	uint64_t ctr;

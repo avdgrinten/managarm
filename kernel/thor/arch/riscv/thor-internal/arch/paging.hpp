@@ -30,6 +30,13 @@ constexpr uint64_t ptePbmtMask = UINT64_C(3) << 61;
 
 inline int getLowerHalfBits() { return 12 + 9 * riscvConfigNote->numPtLevels - 1; }
 
+inline bool haveNormalUncachedMemory() {
+	return riscvHartCapsNote->hasExtension(RiscvExtension::svpbmt)
+	       && riscvHartCapsNote->hasExtension(RiscvExtension::zicbom);
+}
+
+inline bool mustRetypePhysicalWindow() { return false; }
+
 template <bool Kernel>
 struct RiscvCursorPolicy {
 	static inline constexpr size_t maxLevels = 4;

@@ -33,6 +33,15 @@ inline int getLowerHalfBits() {
 	return 47;
 }
 
+inline bool haveNormalUncachedMemory() {
+	return true;
+}
+
+// Aliasing cacheable with uncached or write-combining mappings is undefined behavior on x86.
+inline bool mustRetypePhysicalWindow() {
+	return true;
+}
+
 template<uint64_t Present, uint64_t Accessed, int AgeShift>
 inline std::pair<uint64_t, bool> agePte(uint64_t *ptePtr, bool vacate) {
 	constexpr uint64_t ageMask = UINT64_C(3) << AgeShift;

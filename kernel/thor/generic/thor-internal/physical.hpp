@@ -203,6 +203,14 @@ void poisonPhysicalAccess(PhysicalAddr physical);
 // Deny write access to the physical mapping.
 void poisonPhysicalWriteAccess(PhysicalAddr physical);
 
+// Functions for changing the caching mode of the physical window (see mustRetypePhysicalWindow()).
+// To avoid that mappings with different caching modes coexist (even if only in TLBs), callers have to
+// shoot down the range in the kernel page space after unmapping it and before mapping it again.
+// TODO: This does not cover stale user space TLB entries on idle CPUs: shootdowns skip lazy bindings (see
+//       PageSpace::enterLazyMode()), so cacheable entries from a previous use of the page can survive.
+//       Only speculative accesses to user space addresses could use them. Linux has the same gap.
+void unmapPhysicalAccess(PhysicalAddr physical, size_t size);
+void mapPhysicalAccess(PhysicalAddr physical, size_t size, CachingMode cachingMode);
 
 // What an allocation is used for. Decides which buddy roots may serve it.
 enum class PhysicalKind {
