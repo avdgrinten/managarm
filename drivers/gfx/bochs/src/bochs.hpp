@@ -81,7 +81,7 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		void notifyDirty() override;
 		uint32_t getWidth() override;
 		uint32_t getHeight() override;
-		uint32_t getModifier() override {
+		uint64_t getModifier() override {
 			return DRM_FORMAT_MOD_LINEAR;
 		}
 
@@ -99,7 +99,7 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 			uint32_t height, uint32_t bpp) override;
 	std::shared_ptr<drm_core::FrameBuffer>
 			createFrameBuffer(std::shared_ptr<drm_core::BufferObject> bo,
-			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint32_t mod) override;
+			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t mod) override;
 
 	//returns major, minor, patchlvl
 	std::tuple<int, int, int> driverVersion() override;

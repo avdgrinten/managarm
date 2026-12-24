@@ -61,14 +61,14 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 
 	struct FrameBuffer final : drm_core::FrameBuffer {
 		FrameBuffer(GfxDevice *device, std::shared_ptr<GfxDevice::BufferObject> bo,
-				uint32_t pixel_pitch, NvKmsKapiSurface *surface, uint32_t mod);
+				uint32_t pixel_pitch, NvKmsKapiSurface *surface, uint64_t mod);
 
 		GfxDevice::BufferObject *getBufferObject();
 		uint32_t getPixelPitch();
 		void notifyDirty() override;
 		uint32_t getWidth() override;
 		uint32_t getHeight() override;
-		uint32_t getModifier() override;
+		uint64_t getModifier() override;
 
 		NvKmsKapiSurface *surface() const {
 			return _surface;
@@ -78,7 +78,7 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		std::shared_ptr<GfxDevice::BufferObject> _bo;
 		uint32_t _pixelPitch;
 		NvKmsKapiSurface *_surface;
-		uint32_t _modifier;
+		uint64_t _modifier;
 	};
 
 	struct Encoder;
@@ -206,7 +206,7 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 
 	std::shared_ptr<drm_core::FrameBuffer>
 	createFrameBuffer(std::shared_ptr<drm_core::BufferObject> buff,
-		uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint32_t mod) override;
+		uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t mod) override;
 
 	std::tuple<int, int, int> driverVersion() override;
 	std::tuple<std::string, std::string, std::string> driverInfo() override;
