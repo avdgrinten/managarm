@@ -571,15 +571,25 @@ HelError helAllocateMemory(HelHandle hierarchyHandle, size_t size, uint32_t flag
 		if(!readUserMemory(&effective, restrictions, sizeof(HelAllocRestrictions)))
 			return kHelErrFault;
 
+	if((flags & kHelAllocUncached) && (flags & kHelAllocWriteCombine))
+		return kHelErrIllegalArgs;
+	auto cachingMode = CachingMode::null;
+	if(flags & kHelAllocUncached)
+		cachingMode = CachingMode::normalUncached;
+	if(flags & kHelAllocWriteCombine)
+		cachingMode = CachingMode::writeCombine;
+
 	std::expected<smarter::shared_ptr<AllocatedMemory>, Error> memoryOutcome;
 	if(flags & kHelAllocContinuous) {
 		memoryOutcome = AllocatedMemory::create(*hierarchyOutcome, size, effective.addressBits,
-				size, kPageSize);
+				size, kPageSize, cachingMode);
 	}else if(flags & kHelAllocOnDemand) {
-		memoryOutcome = AllocatedMemory::create(*hierarchyOutcome, size, effective.addressBits);
+		memoryOutcome = AllocatedMemory::create(*hierarchyOutcome, size, effective.addressBits,
+				kPageSize, kPageSize, cachingMode);
 	}else{
 		// TODO:
-		memoryOutcome = AllocatedMemory::create(*hierarchyOutcome, size, effective.addressBits);
+		memoryOutcome = AllocatedMemory::create(*hierarchyOutcome, size, effective.addressBits,
+				kPageSize, kPageSize, cachingMode);
 	}
 	if(!memoryOutcome)
 		return translateError(memoryOutcome.error());

@@ -539,6 +539,14 @@ struct HelDescriptorInfo {
 enum HelAllocFlags {
 	kHelAllocContinuous = 4,
 	kHelAllocOnDemand = 1,
+	// Normal memory that bypasses the CPU caches, e.g., for rings of non-coherent DMA devices.
+	// Fails with kHelErrNoHardwareSupport if the CPU cannot map such memory.
+	// The memory does not support futexes. Depending on the architecture, the kernel can also not copy
+	// from/to it; such operations fail with kHelErrIllegalObject.
+	kHelAllocUncached = 8,
+	// Like kHelAllocUncached but the CPU may combine and reorder writes, e.g., for GPU buffers.
+	// Mutually exclusive with kHelAllocUncached.
+	kHelAllocWriteCombine = 16,
 };
 
 struct HelAllocRestrictions {
