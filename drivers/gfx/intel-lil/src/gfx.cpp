@@ -29,6 +29,11 @@ constexpr uint32_t connectorDisconnected = 2;
 constexpr uint64_t flipPollInterval = 500'000;
 constexpr uint64_t flipTimeout = 100'000'000;
 
+// The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
+// caches, so scanout is uncached.
+constexpr uint8_t patCoherent = 2;
+constexpr uint8_t patUncached = 3;
+
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
 constexpr int lilSyncNegative = 1;
@@ -140,7 +145,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	gttScratchPhys_ = phys;
 
 	for (size_t i = 0; i < _gpu->gtt_size / 8; i++) {
-		_gpu->vmem_map(_gpu, phys, i << 12);
+		_gpu->vmem_map(_gpu, phys, i << 12, patCoherent);
 	}
 
 	for (size_t i = 0; i < _gpu->num_connectors; i++) {
@@ -274,7 +279,7 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 		size_t page = 0;
 		dmaSpace_.for_iova_ranges_of(pages.view(), [&](uintptr_t iova, size_t length) {
 			for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
-				_gpu->vmem_map(_gpu, iova + off, gpuVa + page);
+				_gpu->vmem_map(_gpu, iova + off, gpuVa + page, patUncached);
 		});
 
 		auto buffer = createBufferObject<GfxDevice::BufferObject>(
@@ -289,7 +294,7 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	for (size_t page = 0; page < mappingSize; page += 0x1000) {
 		auto phys = dmaSpace_.iova_of(dmaBuffer.subview(page, 0x1000));
 
-		_gpu->vmem_map(_gpu, phys, gpuVa + page);
+		_gpu->vmem_map(_gpu, phys, gpuVa + page, patUncached);
 	}
 
 	HelHandle sliceHandle;
@@ -707,7 +712,7 @@ GfxDevice::BufferObject::~BufferObject() {
 	// The GTT entries point to the scratch page again before the pages and the range are reused.
 	auto gpu = _device->_gpu;
 	for (size_t page = 0; page < _size; page += 0x1000)
-		gpu->vmem_map(gpu, _device->gttScratchPhys_, _gpuAddr + page);
+		gpu->vmem_map(gpu, _device->gttScratchPhys_, _gpuAddr + page, patCoherent);
 
 	_device->_vramAllocator.free(_gpuAddr, _size);
 }
