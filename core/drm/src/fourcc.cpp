@@ -9,11 +9,20 @@ namespace drm_core {
 namespace {
 
 constexpr auto formats = std::to_array<const FormatInfo>({
+	{ .format = DRM_FORMAT_XRGB1555, .has_alpha = false, .char_per_block = {2, 0, 0, 0} },
+	{ .format = DRM_FORMAT_ARGB1555, .has_alpha = true, .char_per_block = {2, 0, 0, 0} },
 	{ .format = DRM_FORMAT_RGB565, .has_alpha = false, .char_per_block = {2, 0, 0, 0} },
 	{ .format = DRM_FORMAT_XRGB8888, .has_alpha = false, .char_per_block = {4, 0, 0, 0} },
 	{ .format = DRM_FORMAT_XBGR8888, .has_alpha = false, .char_per_block = {4, 0, 0, 0} },
 	{ .format = DRM_FORMAT_ARGB8888, .has_alpha = true, .char_per_block = {4, 0, 0, 0} },
 	{ .format = DRM_FORMAT_ABGR8888, .has_alpha = true, .char_per_block = {4, 0, 0, 0} },
+	{ .format = DRM_FORMAT_XRGB2101010, .has_alpha = false, .char_per_block = {4, 0, 0, 0} },
+	{ .format = DRM_FORMAT_XBGR2101010, .has_alpha = false, .char_per_block = {4, 0, 0, 0} },
+	{ .format = DRM_FORMAT_ABGR2101010, .has_alpha = true, .char_per_block = {4, 0, 0, 0} },
+	{ .format = DRM_FORMAT_XBGR16161616F, .has_alpha = false, .char_per_block = {8, 0, 0, 0} },
+	{ .format = DRM_FORMAT_ABGR16161616F, .has_alpha = true, .char_per_block = {8, 0, 0, 0} },
+	{ .format = DRM_FORMAT_YUYV, .has_alpha = false, .char_per_block = {2, 0, 0, 0} },
+	{ .format = DRM_FORMAT_UYVY, .has_alpha = false, .char_per_block = {2, 0, 0, 0} },
 });
 
 }
