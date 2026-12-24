@@ -10,8 +10,12 @@ namespace thor::svm {
 constexpr uint64_t nptPresent = UINT64_C(1) << 0;
 constexpr uint64_t nptWrite = UINT64_C(1) << 1;
 constexpr uint64_t nptUser = UINT64_C(1) << 2;
+constexpr uint64_t nptPwt = UINT64_C(1) << 3;
+constexpr uint64_t nptPcd = UINT64_C(1) << 4;
 constexpr uint64_t nptAccessed = UINT64_C(1) << 5;
 constexpr uint64_t nptDirty = UINT64_C(1) << 6;
+constexpr uint64_t nptPat = UINT64_C(1) << 7;
+// Same bit as nptPat, but in entries above the last level.
 constexpr uint64_t nptPageSize = UINT64_C(1) << 7;
 constexpr uint64_t nptXd = UINT64_C(1) << 63;
 constexpr uint64_t nptAddress = 0x000F'FFFF'FFFF'F000;
@@ -53,8 +57,7 @@ struct NptCursorPolicy {
 		return status;
 	}
 
-	// Guest memory is always mapped write-back; see pteBuild().
-	static inline constexpr uint64_t ptePageCachingMask = 0;
+	static inline constexpr uint64_t ptePageCachingMask = nptPwt | nptPcd | nptPat;
 
 	static uint64_t pteClean(uint64_t *ptePtr) {
 		return __atomic_fetch_and(ptePtr, ~nptDirty, __ATOMIC_RELAXED);
@@ -67,7 +70,18 @@ struct NptCursorPolicy {
 			pte |= nptWrite;
 		if(!(flags & page_access::execute))
 			pte |= nptXd;
-		assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);
+		// These bits index the PAT of the host. The CPU combines the result with the guest's PAT type
+		// such that guests cannot turn uncached or write-combining pages into cacheable ones.
+		if(cachingMode == CachingMode::writeThrough) {
+			pte |= nptPwt;
+		}else if(cachingMode == CachingMode::writeCombine) {
+			pte |= nptPat | nptPwt;
+		}else if(cachingMode == CachingMode::uncached || cachingMode == CachingMode::normalUncached
+				|| cachingMode == CachingMode::mmio || cachingMode == CachingMode::mmioNonPosted) {
+			pte |= nptPcd;
+		}else{
+			assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);
+		}
 
 		return pte;
 	}
