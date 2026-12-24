@@ -129,14 +129,15 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	return {bo, alignedPitch};
 }
 
-std::shared_ptr<drm_core::FrameBuffer>
+std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
 GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> buff,
 		uint32_t width, uint32_t height, uint32_t fourcc, uint32_t pitch, uint64_t mod) {
 	NvKmsKapiCreateSurfaceParams params = {};
 	auto bo = std::static_pointer_cast<BufferObject>(buff);
 
 	auto it = std::ranges::find(nvkmsToDrmFormat, fourcc, &FormatMapping::drm);
-    assert(it != nvkmsToDrmFormat.end());
+	if(it == nvkmsToDrmFormat.end())
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 	params.format = NvKmsSurfaceMemoryFormat(it->nvkms);
 
 	params.planes[0].memory = bo->memHandle();
@@ -157,14 +158,15 @@ GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> buff,
 		// 'c', the lossless compression field of the mod
 		if (params.layout == NvKmsSurfaceMemoryLayoutBlockLinear && (mod >> 23) & 0x7) {
 			std::println("core/drm: cannot create FB from compressible surface allocation");
-			return {};
+			return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 		}
 
 		params.log2GobsPerBlockY = mod & 0xf;
 	}
 
 	auto pSurface = nvKms->createSurface(kmsdev, &params);
-	assert(pSurface);
+	if(!pSurface)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, pitch, pSurface, mod);
 	fb->setupWeakPtr(fb);
