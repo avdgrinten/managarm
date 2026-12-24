@@ -9,6 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <initializer_list>
+
 #include <core/process-data.hpp>
 #include <hel.h>
 #include <hel-syscalls.h>
@@ -315,15 +317,10 @@ void *watchdog(void *) {
 	_exit(1);
 }
 
-} // namespace
-
-int main() {
-	pthread_t watchdogThread;
-	pthread_create(&watchdogThread, nullptr, watchdog, nullptr);
-
+void runGuest(uint32_t allocFlags) {
 	HelHandle vspace, mem, vcpu;
 	HEL_CHECK(helCreateVirtualizedSpace(&vspace));
-	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), memorySize, 0, nullptr, &mem));
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), memorySize, allocFlags, nullptr, &mem));
 
 	void *fakePtr;
 	HEL_CHECK(helMapMemory(mem, vspace, nullptr, 0, memorySize,
@@ -433,7 +430,20 @@ int main() {
 
 	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, vcpu));
 	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, vspace));
+	HEL_CHECK(helUnmapMemory(kHelNullHandle, ptr, memorySize));
 	HEL_CHECK(helCloseDescriptor(kHelThisUniverse, mem));
+}
+
+} // namespace
+
+int main() {
+	pthread_t watchdogThread;
+	pthread_create(&watchdogThread, nullptr, watchdog, nullptr);
+
+	for(uint32_t allocFlags : {uint32_t{0}, uint32_t{kHelAllocUncached}, uint32_t{kHelAllocWriteCombine}}) {
+		printf("virt-test: Running with allocation flags 0x%x\n", allocFlags);
+		runGuest(allocFlags);
+	}
 
 	if(failures) {
 		printf("virt-test: %d check(s) failed\n", failures);
