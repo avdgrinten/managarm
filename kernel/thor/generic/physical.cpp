@@ -85,6 +85,17 @@ void poisonPhysicalWriteAccess(PhysicalAddr physical) {
 	invalidatePage(globalBindingId, reinterpret_cast<void *>(address));
 }
 
+void unmapPhysicalAccess(PhysicalAddr physical, size_t size) {
+	for(size_t progress = 0; progress < size; progress += kPageSize)
+		KernelPageSpace::global().unmapSingle4k(directPhysicalOffset() + physical + progress);
+}
+
+void mapPhysicalAccess(PhysicalAddr physical, size_t size, CachingMode cachingMode) {
+	for(size_t progress = 0; progress < size; progress += kPageSize)
+		KernelPageSpace::global().mapSingle4k(directPhysicalOffset() + physical + progress,
+				physical + progress, page_access::write, cachingMode);
+}
+
 // --------------------------------------------------------
 // PhysicalChunkAllocator
 // --------------------------------------------------------

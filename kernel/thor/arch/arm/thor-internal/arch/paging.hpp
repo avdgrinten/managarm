@@ -38,6 +38,14 @@ inline int getLowerHalfBits() {
 	return 48;
 }
 
+inline bool haveNormalUncachedMemory() {
+	return true;
+}
+
+inline bool mustRetypePhysicalWindow() {
+	return false;
+}
+
 
 inline size_t icacheLineSize() {
 	uint64_t ctr;
@@ -134,7 +142,7 @@ struct ARMCursorPolicy {
 		}
 		if (!(flags & page_access::execute))
 			pte |= kPageXN | kPagePXN;
-		if (cachingMode == CachingMode::writeCombine)
+		if (cachingMode == CachingMode::writeCombine || cachingMode == CachingMode::normalUncached)
 			pte |= kPageUc;
 		else if (cachingMode == CachingMode::uncached)
 			pte |= kPagenGnRnE;

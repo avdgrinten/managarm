@@ -1,6 +1,7 @@
 executable('kernel-tests',
 	[
 		'src/main.cpp',
+		'src/caching.cpp',
 		'src/clock.cpp',
 		'src/credentials.cpp',
 		'src/faults.cpp',

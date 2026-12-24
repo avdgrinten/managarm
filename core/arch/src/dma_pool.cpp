@@ -181,8 +181,14 @@ helix::UniqueDescriptor contiguous_pool::allocate_pages_(size_t region_size) {
 	HelAllocRestrictions restrictions{};
 	restrictions.addressBits = options_.addressBits;
 
+	uint32_t flags = 0;
+	if (options_.allocateContigous)
+		flags |= kHelAllocContinuous;
+	if (options_.uncached)
+		flags |= kHelAllocUncached;
+
 	HelHandle memory;
-	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), region_size, options_.allocateContigous ? kHelAllocContinuous : 0, &restrictions, &memory));
+	HEL_CHECK(helAllocateMemory(core::getProcessHierarchy(), region_size, flags, &restrictions, &memory));
 
 	return helix::UniqueDescriptor{memory};
 }

@@ -24,8 +24,18 @@ constexpr uint64_t pteAccess = UINT64_C(1) << 6;
 constexpr uint64_t pteDirty = UINT64_C(1) << 7;
 constexpr uint64_t ptePpnMask = (((UINT64_C(1) << 44) - 1) << 10);
 constexpr uint64_t pteAgeMask = UINT64_C(3) << pteAgeShift;
+constexpr uint64_t ptePbmtNc = UINT64_C(1) << 61;
+constexpr uint64_t ptePbmtIo = UINT64_C(2) << 61;
+constexpr uint64_t ptePbmtMask = UINT64_C(3) << 61;
 
 inline int getLowerHalfBits() { return 12 + 9 * riscvConfigNote->numPtLevels - 1; }
+
+inline bool haveNormalUncachedMemory() {
+	return riscvHartCapsNote->hasExtension(RiscvExtension::svpbmt)
+	       && riscvHartCapsNote->hasExtension(RiscvExtension::zicbom);
+}
+
+inline bool mustRetypePhysicalWindow() { return false; }
 
 template <bool Kernel>
 struct RiscvCursorPolicy {
@@ -67,8 +77,7 @@ struct RiscvCursorPolicy {
 		return status;
 	}
 
-	// Caching modes are not supported yet; see pteBuild().
-	static inline constexpr uint64_t ptePageCachingMask = 0;
+	static inline constexpr uint64_t ptePageCachingMask = ptePbmtMask;
 
 	static uint64_t pteClean(uint64_t *ptePtr) {
 		return __atomic_fetch_and(ptePtr, ~pteDirty, __ATOMIC_RELAXED);
@@ -93,8 +102,19 @@ struct RiscvCursorPolicy {
 		}
 		if (flags & page_access::execute)
 			pte |= pteExecute;
-		// TODO: Support caching modes.
-		(void)cachingMode;
+		// Without Svpbmt, the PBMT bits are reserved and the PMAs alone determine the memory type.
+		if (riscvHartCapsNote->hasExtension(RiscvExtension::svpbmt)) {
+			if (cachingMode == CachingMode::normalUncached
+			    || cachingMode == CachingMode::writeCombine
+			    || cachingMode == CachingMode::writeThrough) {
+				pte |= ptePbmtNc;
+			} else if (cachingMode == CachingMode::uncached || cachingMode == CachingMode::mmio
+			           || cachingMode == CachingMode::mmioNonPosted) {
+				pte |= ptePbmtIo;
+			} else {
+				assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);
+			}
+		}
 
 		return pte;
 	}

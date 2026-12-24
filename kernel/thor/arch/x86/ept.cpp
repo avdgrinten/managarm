@@ -11,6 +11,9 @@ constexpr uint64_t eptRead = UINT64_C(1) << 0;
 constexpr uint64_t eptWrite = UINT64_C(1) << 1;
 constexpr uint64_t eptExecute = UINT64_C(1) << 2;
 constexpr uint64_t eptCacheType = UINT64_C(7) << 3;
+constexpr uint64_t eptCacheUc = UINT64_C(0) << 3;
+constexpr uint64_t eptCacheWc = UINT64_C(1) << 3;
+constexpr uint64_t eptCacheWt = UINT64_C(4) << 3;
 constexpr uint64_t eptCacheWb = UINT64_C(6) << 3;
 constexpr uint64_t eptIgnorePat = UINT64_C(1) << 6;
 constexpr uint64_t eptPageSize = UINT64_C(1) << 7;
@@ -99,8 +102,18 @@ struct EptCursorPolicy {
 			pte |= eptWrite;
 		if(flags & page_access::execute)
 			pte |= eptExecute;
-		assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);
-		pte |= eptCacheWb;
+		// Since we always set eptIgnorePat, guests cannot access the page with another memory type.
+		if(cachingMode == CachingMode::writeThrough) {
+			pte |= eptCacheWt;
+		}else if(cachingMode == CachingMode::writeCombine) {
+			pte |= eptCacheWc;
+		}else if(cachingMode == CachingMode::uncached || cachingMode == CachingMode::normalUncached
+				|| cachingMode == CachingMode::mmio || cachingMode == CachingMode::mmioNonPosted) {
+			pte |= eptCacheUc;
+		}else{
+			assert(cachingMode == CachingMode::null || cachingMode == CachingMode::writeBack);
+			pte |= eptCacheWb;
+		}
 
 		return pte;
 	}

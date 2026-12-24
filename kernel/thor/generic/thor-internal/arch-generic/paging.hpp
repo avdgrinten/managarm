@@ -9,6 +9,15 @@ namespace thor {
 // Get the size of the lower half (= virtual memory available to user-space) in bits.
 int getLowerHalfBits();
 
+// Whether RAM can be mapped as CachingMode::normalUncached or CachingMode::writeCombine.
+// This includes the cache maintenance (arch::cache_writeback() and arch::cache_invalidate())
+// that moves pages between cached and uncached use.
+bool haveNormalUncachedMemory();
+
+// Whether the physical window must use the same caching mode as all other mappings of a page.
+// Otherwise, cache maintenance is enough to use pages through mappings with other caching modes.
+bool mustRetypePhysicalWindow();
+
 template <typename T>
 concept ValidCursor = requires (T t, uintptr_t va, PhysicalAddr pa,
 		PageFlags flags, CachingMode mode, PageMagazine &tables) {
