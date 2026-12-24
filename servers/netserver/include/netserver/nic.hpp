@@ -12,6 +12,7 @@
 #include <ostream>
 #include <print>
 #include <protocols/mbus/client.hpp>
+#include <span>
 #include <unordered_map>
 
 namespace nic {
@@ -57,6 +58,55 @@ constexpr size_t ethernetHeaderSize = 14;
 inline bool isGroupMac(const MacAddress &mac) {
 	return mac[0] & 0x01;
 }
+
+struct PacketBuffer {
+	PacketBuffer() = default;
+
+	PacketBuffer(arch::dma_buffer frame, size_t headroom, size_t tailroom)
+	: frame_{std::move(frame)}, usableSize_{frame_.size() - headroom - tailroom}, headroom_{headroom}, tailroom_{tailroom} {}
+
+	[[nodiscard]] std::span<uint8_t> allocate(size_t size) {
+		if(size > usableSize_ - allocated_)
+			return {};
+
+		allocated_ += size;
+		auto view = frame_.subview(headroom_ + usableSize_ - allocated_ - allocatedHeadroom_, size);
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	[[nodiscard]] std::span<uint8_t> allocateHead(size_t size) {
+		if(size > headroom_ - allocatedHeadroom_)
+			return {};
+
+		allocatedHeadroom_ += size;
+		auto view = frame_.subview(headroom_ + usableSize_ - allocated_ - allocatedHeadroom_, size);
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	[[nodiscard]] std::span<uint8_t> allocateTail(size_t size) {
+		if(size > tailroom_ - allocatedTailroom_)
+			return {};
+
+		auto view = frame_.subview(headroom_ + usableSize_ + allocatedTailroom_, size);
+		allocatedTailroom_ += size;
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	arch::dma_buffer_view view() {
+		auto start = headroom_ + usableSize_ - allocated_ - allocatedHeadroom_;
+		auto size = allocatedHeadroom_ + allocated_ + allocatedTailroom_;
+		return frame_.subview(start, size);
+	}
+
+private:
+	arch::dma_buffer frame_;
+	size_t usableSize_ = 0;
+	size_t allocated_ = 0;
+	size_t headroom_ = 0;
+	size_t allocatedHeadroom_ = 0;
+	size_t tailroom_ = 0;
+	size_t allocatedTailroom_ = 0;
+};
 
 // TODO(arsen): Expose interface for csum offloading, constructing frames, and
 // other features of NICs
