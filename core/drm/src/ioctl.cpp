@@ -518,6 +518,10 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlCreateDumbReply resp;
 
 		auto pair = self->_device->createDumb(req.width(), req.height(), req.bpp());
+		if (!pair.first) {
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCreateDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY));
+			co_return {};
+		}
 		auto handle = self->createHandle(pair.first);
 		resp.set_handle(handle);
 

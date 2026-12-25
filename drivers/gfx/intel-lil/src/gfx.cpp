@@ -288,7 +288,10 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	size_t size = height * pitch;
 	size_t mappingSize = frg::align_up(size, kHelPageSize);
 
-	auto gpuVa = _vramAllocator.allocate(size);
+	auto freeVa = _vramAllocator.try_allocate(size);
+	if (!freeVa)
+		return {nullptr, 0};
+	auto gpuVa = *freeVa;
 
 	if (!_gpu->vram) {
 		HelHandle memoryHandle;
