@@ -38,7 +38,8 @@ constexpr uint32_t dynamicSwitchInhibit = 0x4003u << 16 | 0;
 
 } // namespace
 
-async::result<std::shared_ptr<GfxDevice::QueueAllocation>> GfxDevice::createQueue() {
+async::result<std::shared_ptr<GfxDevice::QueueAllocation>>
+GfxDevice::createQueue(std::optional<ContextAddressSpace> addressSpace) {
 	const auto &engine = engines_[LIL_ENGINE_RENDER];
 	auto buffer =
 	    co_await allocateGttBuffer(RenderContext::memorySize(engine.contextSize), 0, patCoherent);
@@ -52,7 +53,8 @@ async::result<std::shared_ptr<GfxDevice::QueueAllocation>> GfxDevice::createQueu
 	    {static_cast<std::byte *>(view.data()), view.size()},
 	    buffer.address,
 	    engine.contextSize,
-	    engine.defaultContext
+	    engine.defaultContext,
+	    addressSpace
 	};
 	auto id = queueIds_.allocate();
 	auto allocation =
@@ -75,7 +77,7 @@ async::result<void> GfxDevice::destroyQueue(std::shared_ptr<QueueAllocation> all
 
 async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
 	auto fence = std::make_shared<drm_core::Fence>(queue.fenceContext());
-	co_await queue.submit(batch, fence);
+	co_await queue.submit({.batch = batch}, fence);
 
 	{
 		async::cancellation_event cancelWait;
@@ -124,11 +126,11 @@ async::result<bool> GfxDevice::recordDefaultContext() {
 }
 
 async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBatch) {
-	auto first = co_await createQueue();
+	auto first = co_await createQueue(std::nullopt);
 	if (!first || !co_await executeBatch(first->queue, setupBatch))
 		co_return false;
 	// The engine saves the first context when it switches to the second one.
-	auto second = co_await createQueue();
+	auto second = co_await createQueue(std::nullopt);
 	if (!second || !co_await executeBatch(second->queue, emptyBatch))
 		co_return false;
 

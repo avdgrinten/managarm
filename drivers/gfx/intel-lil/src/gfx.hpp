@@ -108,7 +108,8 @@ private:
 
 	// Creates a queue, whose context is a copy of the default context if there is one already. Null
 	// if the GT fails.
-	async::result<std::shared_ptr<QueueAllocation>> createQueue();
+	async::result<std::shared_ptr<QueueAllocation>>
+	createQueue(std::optional<ContextAddressSpace> addressSpace);
 	async::result<void> destroyQueue(std::shared_ptr<QueueAllocation> allocation);
 	// Executes a batch and waits until it is done; false if it does not get done.
 	async::result<bool> executeBatch(ExecQueue &queue, uint32_t batch);

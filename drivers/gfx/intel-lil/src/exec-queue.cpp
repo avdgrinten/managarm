@@ -83,7 +83,7 @@ async::result<bool> ExecQueue::start() {
 }
 
 // Linux: submit_exec_queue()
-async::result<void> ExecQueue::submit(uint32_t batch, std::shared_ptr<drm_core::Fence> fence) {
+async::result<void> ExecQueue::submit(Job job, std::shared_ptr<drm_core::Fence> fence) {
 	co_await submitMutex_.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
 
@@ -96,7 +96,7 @@ async::result<void> ExecQueue::submit(uint32_t batch, std::shared_ptr<drm_core::
 		co_return;
 	}
 
-	pendingJobs_.push_back({context_.emitJob(batch), std::move(fence)});
+	pendingJobs_.push_back({context_.emitJob(job), std::move(fence)});
 
 	// The first job also gets the context scheduled.
 	const uint32_t message[] = {std::to_underlying(Action::schedule), id_};

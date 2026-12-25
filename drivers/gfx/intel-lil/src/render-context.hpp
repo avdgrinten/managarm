@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,6 +21,27 @@ checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRe
 // xe_bb.c, bb_prefetch()
 inline constexpr size_t batchPrefetchSize = 1024;
 
+// The address space in which a context executes its batches.
+struct ContextAddressSpace {
+	// What the root of its page tables would be as an entry of another table.
+	uint64_t root;
+	// Tells the address space apart from others in the TLB.
+	uint32_t id;
+};
+
+struct Job {
+	struct Write {
+		uint64_t address;
+		uint64_t value;
+	};
+
+	// The address of the batch, in the address space of the context or, if that has none, in the
+	// GTT.
+	uint64_t batch;
+	// A qword that the job writes to the address space of the context once the batch is done.
+	std::optional<Write> finalWrite{};
+};
+
 // The memory of a context of the render engine: its ring of jobs, the image in which the engine
 // saves its state, and the progress of the jobs. This does not involve the GuC.
 class RenderContext {
@@ -31,23 +53,24 @@ public:
 	static size_t memorySize(size_t imageSize);
 
 	// The memory is zeroed, coherent and mapped at address in the GTT. The context starts with the
-	// state in defaultImage, or with an undefined one if that is empty.
+	// state in defaultImage, or with an undefined one if that is empty. Without an address space, it
+	// can only access the GTT.
 	RenderContext(
 	    std::span<std::byte> memory,
 	    uint32_t address,
 	    size_t imageSize,
-	    std::span<const std::byte> defaultImage
+	    std::span<const std::byte> defaultImage,
+	    std::optional<ContextAddressSpace> addressSpace
 	);
 
 	// How the GuC and the engine refer to the context.
 	uint64_t descriptor() const;
 
-	// Appends a job that executes the batch at that address in the GTT, and returns its number. No
-	// more than maxPendingJobs may be pending afterwards.
-	uint32_t emitJob(uint32_t batch);
+	// Appends the job and returns its number. No more than maxPendingJobs may be pending afterwards.
+	uint32_t emitJob(const Job &job);
 
-	// Whether the job is done.
-	bool isDone(uint32_t job) const;
+	// Whether the job with that number is done.
+	bool isDone(uint32_t number) const;
 
 	// What the engine has saved when it last switched to another context.
 	std::span<const std::byte> image() const;
@@ -73,8 +96,9 @@ private:
 	std::span<std::byte> memory_;
 	uint32_t address_;
 	size_t imageSize_;
+	bool hasAddressSpace_;
 	// Where the next command goes, in bytes from the start of the ring.
 	uint32_t tail_ = 0;
 	uint32_t lastJob_ = 0;
-	std::vector<uint32_t> job_;
+	std::vector<uint32_t> commands_;
 };

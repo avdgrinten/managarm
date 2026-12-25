@@ -42,9 +42,14 @@ inline constexpr uint32_t copyFromEngineRegister = 1u << 18;
 // Writes a dword to the GTT; followed by the address in two dwords and the value.
 inline constexpr uint32_t storeDwordGtt = mi(0x20, 4) | 1u << 22;
 
-// Executes a batch in the GTT, not in the address space of the context; followed by the address in
-// two dwords.
-inline constexpr uint32_t batchStartGtt = mi(0x31, 3);
+// Writes a qword to the address space of the context; followed by the address and the value, in two
+// dwords each.
+inline constexpr uint32_t storeQword = mi(0x20, 5) | 1u << 21;
+
+// Executes a batch; followed by the address in two dwords. The address is one in the GTT, unless
+// the command has the flag.
+inline constexpr uint32_t batchStart = mi(0x31, 3);
+inline constexpr uint32_t batchInAddressSpace = 1u << 8;
 
 // Calculates with the general purpose registers of the engine; followed by the operations. Linux:
 // instructions/xe_alu_commands.h

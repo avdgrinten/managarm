@@ -26,9 +26,8 @@ public:
 	// The fence context of the jobs, which are done in order.
 	uint64_t fenceContext() const { return fenceContext_; }
 
-	// Appends a job that executes the batch at that address in the GTT. The fence is signaled once
-	// the job is done, or if the queue fails.
-	async::result<void> submit(uint32_t batch, std::shared_ptr<drm_core::Fence> fence);
+	// Appends a job. The fence is signaled once the job is done, or if the queue fails.
+	async::result<void> submit(Job job, std::shared_ptr<drm_core::Fence> fence);
 
 	// Waits for all jobs and makes the GuC forget the context. Once this returns true, neither the
 	// GuC nor the engine access the memory of the context.

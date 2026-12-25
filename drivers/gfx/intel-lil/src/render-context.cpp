@@ -18,7 +18,7 @@ constexpr size_t ringSize = 0x4000;
 constexpr size_t imageOffset = ringSize;
 
 // The largest job with its padding, in dwords.
-constexpr size_t maxJobSize = 32;
+constexpr size_t maxJobSize = 36;
 // The ring also has the first command of the context, and never gets full.
 static_assert((RenderContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t) < ringSize);
 
@@ -95,6 +95,9 @@ constexpr size_t ringStart = 0x09;
 constexpr size_t ringControl = 0x0B;
 constexpr size_t timestampLow = 0x23;
 constexpr size_t timestampHigh = 0x25;
+constexpr size_t addressSpaceId = 0x2F;
+constexpr size_t pageTablesHigh = 0x31;
+constexpr size_t pageTablesLow = 0x33;
 
 // Bits of these registers.
 constexpr uint32_t restoreInhibit = 1u << 0;
@@ -105,6 +108,8 @@ constexpr uint32_t ringValid = 1u << 0;
 // Bits of the descriptor.
 constexpr uint64_t descriptorValid = 1u << 0;
 constexpr uint64_t descriptorLegacy64Bit = 3u << 3;
+// LRC_PRIVILEGE, which Linux says to mean this instead.
+constexpr uint64_t descriptorAddressSpace = 1u << 8;
 
 constexpr uint32_t enableMasked(uint32_t bits) { return bits << 16 | bits; }
 
@@ -216,11 +221,13 @@ RenderContext::RenderContext(
     std::span<std::byte> memory,
     uint32_t address,
     size_t imageSize,
-    std::span<const std::byte> defaultImage
+    std::span<const std::byte> defaultImage,
+    std::optional<ContextAddressSpace> addressSpace
 )
 : memory_{memory},
   address_{address},
-  imageSize_{imageSize} {
+  imageSize_{imageSize},
+  hasAddressSpace_{addressSpace.has_value()} {
 	assert(memory.size() >= memorySize(imageSize));
 	assert(!(address % pageSize));
 
@@ -238,6 +245,11 @@ RenderContext::RenderContext(
 	setRegister(ringControl, (ringSize - pageSize) | ringValid);
 	setRegister(timestampLow, 0);
 	setRegister(timestampHigh, 0);
+	if (addressSpace) {
+		setRegister(pageTablesHigh, addressSpace->root >> 32);
+		setRegister(pageTablesLow, static_cast<uint32_t>(addressSpace->root));
+		setRegister(addressSpaceId, addressSpace->id);
+	}
 
 	const uint32_t first[] = {commands::enablePreemption};
 	writeRing(first);
@@ -262,16 +274,19 @@ void RenderContext::writeInitialRegisters() {
 }
 
 uint64_t RenderContext::descriptor() const {
-	return descriptorValid | descriptorLegacy64Bit | (uint64_t{address_} + imageOffset);
+	return descriptorValid | descriptorLegacy64Bit | (hasAddressSpace_ ? descriptorAddressSpace : 0)
+	       | (uint64_t{address_} + imageOffset);
 }
 
 // Linux: xe_ring_ops.c, __emit_job_gen12_render_compute()
-uint32_t RenderContext::emitJob(uint32_t batch) {
+uint32_t RenderContext::emitJob(const Job &job) {
 	using namespace commands;
-	const uint32_t job = ++lastJob_;
+	const uint32_t number = ++lastJob_;
 
-	job_.clear();
-	auto emit = [&](auto... dwords) { (job_.push_back(dwords), ...); };
+	commands_.clear();
+	auto emit = [&](auto... dwords) { (commands_.push_back(dwords), ...); };
+	auto low = [](uint64_t value) { return static_cast<uint32_t>(value); };
+	auto high = [](uint64_t value) { return static_cast<uint32_t>(value >> 32); };
 	auto pipeControl = [&](uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value) {
 		emit(pipe_control::command | flags0, flags1, address, 0u, value, 0u);
 	};
@@ -288,8 +303,10 @@ uint32_t RenderContext::emitJob(uint32_t batch) {
 	);
 	emit(disablePreparser(false));
 
-	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, job);
-	emit(batchStartGtt, batch, 0u);
+	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
+	emit(
+	    batchStart | (hasAddressSpace_ ? batchInAddressSpace : 0), low(job.batch), high(job.batch)
+	);
 
 	// Nothing may come between the end of the job and the write that reports it.
 	emit(disablePreemption);
@@ -300,25 +317,30 @@ uint32_t RenderContext::emitJob(uint32_t batch) {
 	    0,
 	    0
 	);
+	if (job.finalWrite) {
+		assert(hasAddressSpace_);
+		auto [address, value] = *job.finalWrite;
+		emit(storeQword, low(address), high(address), low(value), high(value));
+	}
 	pipeControl(
 	    0,
 	    pipe_control::gtt | pipe_control::writeQword | pipe_control::flush
 	        | pipe_control::stallCommands,
 	    progressAddress(offsetof(Progress, completed)),
-	    job
+	    number
 	);
 	emit(userInterrupt, enablePreemption, arbCheck);
 
-	assert(job_.size() <= maxJobSize);
-	writeRing(job_);
+	assert(commands_.size() <= maxJobSize);
+	writeRing(commands_);
 	// The engine only reads this once the GuC tells it about the job.
 	setRegister(ringTail, tail_);
-	return job;
+	return number;
 }
 
-bool RenderContext::isDone(uint32_t job) const {
+bool RenderContext::isDone(uint32_t number) const {
 	auto completed = std::atomic_ref{progress()->completed}.load(std::memory_order_acquire);
-	return static_cast<int32_t>(completed - job) >= 0;
+	return static_cast<int32_t>(completed - number) >= 0;
 }
 
 std::span<const std::byte> RenderContext::image() const {
