@@ -11,6 +11,7 @@ src = files(
 	'src/guc-channel.cpp',
 	'src/main.cpp',
 	'src/imports.cpp',
+	'src/page-tables.cpp',
 	'src/render-context.cpp',
 	'src/submission.cpp',
 )
