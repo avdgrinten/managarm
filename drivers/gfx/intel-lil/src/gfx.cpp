@@ -502,7 +502,12 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		LilCrtc *lil_crtc = crtc->_lil;
 		auto con = device->connectorOf(lil_crtc);
 		LilPlane *lil_plane = plane->_lil;
-		auto fb = static_cast<GfxDevice::FrameBuffer *>(plane->getFrameBuffer());
+		// The plane itself has the framebuffer of whatever was captured last.
+		auto plane_state = state->plane_states().find(plane->id());
+		auto fb = std::static_pointer_cast<GfxDevice::FrameBuffer>(
+		    plane_state != state->plane_states().end() ? plane_state->second->fb
+		                                               : plane->drmState()->fb
+		);
 
 		auto new_mode = crtc_state->mode;
 		auto drm_mode = new_mode
@@ -552,7 +557,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				);
 		}
 
-		update_surface(plane, fb);
+		update_surface(plane, fb.get());
 		updated_planes.push_back(plane);
 	}
 
