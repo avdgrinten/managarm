@@ -284,7 +284,7 @@ if build_testsuite
 	testsuites = ['posix-tests']
 
 	if host_machine.system() == 'managarm'
-		testsuites += ['kernel-bench', 'kernel-tests', 'posix-torture', 'kernel-torture', 'virt-test', 'kvm-test']
+		testsuites += ['kernel-bench', 'kernel-tests', 'posix-torture', 'kernel-torture', 'virt-test', 'kvm-test', 'xe-tests']
 	endif
 
 	foreach dir : testsuites
