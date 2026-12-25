@@ -39,6 +39,10 @@ inline constexpr uint32_t copyRegister = mi(0x2A, 3);
 inline constexpr uint32_t copyToEngineRegister = 1u << 19;
 inline constexpr uint32_t copyFromEngineRegister = 1u << 18;
 
+// Writes a register of the engine, whose address is relative to the engine, to the GTT; followed by
+// the register and the address in two dwords.
+inline constexpr uint32_t storeEngineRegisterGtt = mi(0x24, 4) | 1u << 22 | 1u << 19;
+
 // Writes a dword to the GTT; followed by the address in two dwords and the value.
 inline constexpr uint32_t storeDwordGtt = mi(0x20, 4) | 1u << 22;
 

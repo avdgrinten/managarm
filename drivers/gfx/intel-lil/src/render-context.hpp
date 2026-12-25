@@ -69,8 +69,14 @@ public:
 	// Appends the job and returns its number. No more than maxPendingJobs may be pending afterwards.
 	uint32_t emitJob(const Job &job);
 
-	// Whether the job with that number is done.
+	bool hasStarted(uint32_t number) const;
 	bool isDone(uint32_t number) const;
+
+	// For how long the engine has executed the context, in ticks of its clock. Without a value
+	// while it does so, as only the engine itself knows then.
+	std::optional<uint64_t> savedRuntime() const;
+	// The lower half of the runtime when the last job started.
+	uint32_t runtimeAtStart() const;
 
 	// What the engine has saved when it last switched to another context.
 	std::span<const std::byte> image() const;
@@ -84,9 +90,13 @@ private:
 		uint32_t reserved0;
 		uint32_t started;
 		uint32_t reserved1;
+		uint32_t runtimeAtStart;
+		uint32_t reserved2;
 	};
 
 	void writeInitialRegisters();
+	// Writes the batch that the engine executes whenever it has switched to the context.
+	void writeSwitchBatch();
 	void setRegister(size_t dword, uint32_t value);
 	// Writes to the ring, padded to a qword, but does not tell the engine.
 	void writeRing(std::span<const uint32_t> commands);

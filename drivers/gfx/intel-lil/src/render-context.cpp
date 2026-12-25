@@ -13,13 +13,14 @@ namespace {
 
 constexpr size_t pageSize = 0x1000;
 
-// The parts of the memory: the ring, the image and the page of Progress.
+// The parts of the memory: the ring, the image, the page of Progress and the one with the batch
+// that the engine executes when it switches to the context.
 constexpr size_t ringSize = 0x4000;
 constexpr size_t imageOffset = ringSize;
 
 // The largest job with its padding, in dwords.
-constexpr size_t maxJobSize = 36;
-// The ring also has the first command of the context, and never gets full.
+constexpr size_t maxJobSize = 40;
+// The ring also has the first commands of the context, and never gets full.
 static_assert((RenderContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t) < ringSize);
 
 // The image starts with the context's status page. The part from this offset on is free. Linux:
@@ -32,7 +33,9 @@ constexpr uint32_t steeringRegister = engineBase + 0xCC;
 constexpr uint32_t steeringEnable = 1u << 30;
 constexpr unsigned int steeringGroupShift = 23;
 constexpr unsigned int steeringInstanceShift = 16;
-// Relative to the engine.
+// Counts while the engine executes the context, which saves it. Relative to the engine, like those
+// that follow.
+constexpr uint32_t runtimeRegister = 0x3A8;
 constexpr uint32_t generalRegister(uint32_t n) { return 0x600 + 8 * n; }
 
 // The registers that a context starts with follow the status page, as commands that load them. The
@@ -93,8 +96,9 @@ constexpr size_t ringHead = 0x05;
 constexpr size_t ringTail = 0x07;
 constexpr size_t ringStart = 0x09;
 constexpr size_t ringControl = 0x0B;
-constexpr size_t timestampLow = 0x23;
-constexpr size_t timestampHigh = 0x25;
+constexpr size_t switchBatch = 0x13;
+constexpr size_t runtimeLow = 0x23;
+constexpr size_t runtimeHigh = 0x25;
 constexpr size_t addressSpaceId = 0x2F;
 constexpr size_t pageTablesHigh = 0x31;
 constexpr size_t pageTablesLow = 0x33;
@@ -104,6 +108,11 @@ constexpr uint32_t restoreInhibit = 1u << 0;
 // Whether the engine stays with the context while that waits for a semaphore.
 constexpr uint32_t semaphoreSwitchInhibit = 1u << 3;
 constexpr uint32_t ringValid = 1u << 0;
+constexpr uint32_t switchBatchValid = 1u << 0;
+
+// Stands in the image for the lower half of a runtime that only the engine knows. Linux: xe_lrc.h,
+// XE_LRC_CTX_TIMESTAMP_ACTIVE
+constexpr uint32_t runtimeActive = 1;
 
 // Bits of the descriptor.
 constexpr uint64_t descriptorValid = 1u << 0;
@@ -213,10 +222,12 @@ checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRe
 	return true;
 }
 
-size_t RenderContext::memorySize(size_t imageSize) { return imageOffset + imageSize + pageSize; }
+size_t RenderContext::memorySize(size_t imageSize) {
+	return imageOffset + imageSize + 2 * pageSize;
+}
 
-// Linux: xe_lrc.c, xe_lrc_ctx_init(). There is no indirect context and no batch for each switch to
-// the context, as none of the workarounds in them applies.
+// Linux: xe_lrc.c, xe_lrc_ctx_init(). There is no indirect context, as none of the workarounds in
+// it applies.
 RenderContext::RenderContext(
     std::span<std::byte> memory,
     uint32_t address,
@@ -243,8 +254,8 @@ RenderContext::RenderContext(
 	setRegister(ringHead, 0);
 	setRegister(ringTail, 0);
 	setRegister(ringControl, (ringSize - pageSize) | ringValid);
-	setRegister(timestampLow, 0);
-	setRegister(timestampHigh, 0);
+	setRegister(runtimeLow, 0);
+	setRegister(runtimeHigh, 0);
 	if (addressSpace) {
 		setRegister(pageTablesHigh, addressSpace->root >> 32);
 		setRegister(pageTablesLow, static_cast<uint32_t>(addressSpace->root));
@@ -253,6 +264,28 @@ RenderContext::RenderContext(
 
 	const uint32_t first[] = {commands::enablePreemption};
 	writeRing(first);
+	writeSwitchBatch();
+}
+
+// Linux: xe_lrc.c, setup_utilization_wa()
+void RenderContext::writeSwitchBatch() {
+	using namespace commands;
+
+	const uint32_t registers = address_ + imageOffset + pageSize;
+	const uint32_t batch[] = {
+	    storeDwordGtt,
+	    registers + static_cast<uint32_t>(runtimeLow * sizeof(uint32_t)),
+	    0,
+	    runtimeActive,
+	    storeDwordGtt,
+	    registers + static_cast<uint32_t>(runtimeHigh * sizeof(uint32_t)),
+	    0,
+	    0,
+	    batchEnd,
+	};
+	const size_t offset = imageOffset + imageSize_ + pageSize;
+	std::ranges::copy(std::as_bytes(std::span{batch}), memory_.begin() + offset);
+	setRegister(switchBatch, (address_ + static_cast<uint32_t>(offset)) | switchBatchValid);
 }
 
 // Linux: xe_lrc.c, set_offsets() and set_context_control()
@@ -290,6 +323,13 @@ uint32_t RenderContext::emitJob(const Job &job) {
 	auto pipeControl = [&](uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value) {
 		emit(pipe_control::command | flags0, flags1, address, 0u, value, 0u);
 	};
+
+	emit(
+	    storeEngineRegisterGtt,
+	    runtimeRegister,
+	    progressAddress(offsetof(Progress, runtimeAtStart)),
+	    0u
+	);
 
 	emit(disablePreparser(true));
 	pipeControl(
@@ -338,9 +378,29 @@ uint32_t RenderContext::emitJob(const Job &job) {
 	return number;
 }
 
+bool RenderContext::hasStarted(uint32_t number) const {
+	auto started = std::atomic_ref{progress()->started}.load(std::memory_order_acquire);
+	return static_cast<int32_t>(started - number) >= 0;
+}
+
 bool RenderContext::isDone(uint32_t number) const {
 	auto completed = std::atomic_ref{progress()->completed}.load(std::memory_order_acquire);
 	return static_cast<int32_t>(completed - number) >= 0;
+}
+
+std::optional<uint64_t> RenderContext::savedRuntime() const {
+	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
+	auto load = [&](size_t dword) { return std::atomic_ref{registers[dword]}.load(); };
+	// The engine writes one half after the other, so the upper one may not belong to the mark.
+	auto high = load(runtimeHigh);
+	auto low = load(runtimeLow);
+	if (low == runtimeActive)
+		return std::nullopt;
+	return uint64_t{high} << 32 | low;
+}
+
+uint32_t RenderContext::runtimeAtStart() const {
+	return std::atomic_ref{progress()->runtimeAtStart}.load(std::memory_order_acquire);
 }
 
 std::span<const std::byte> RenderContext::image() const {
