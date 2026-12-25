@@ -366,6 +366,11 @@ struct Batch {
 		emit(0x2Eu << 23 | (5 - 2), to, to >> 32, from, from >> 32);
 		return *this;
 	}
+	// Adds one to a dword.
+	Batch &increment(uint64_t address) {
+		emit(0x2Fu << 23 | 0x05u << 8 | (3 - 2), address, address >> 32);
+		return *this;
+	}
 	// Writes the same value to consecutive dwords, whose number is even.
 	Batch &fill(uint64_t address, uint32_t value, uint32_t count) {
 		emit(0x20u << 23 | 1u << 21 | (3 + count - 2), address, address >> 32);
@@ -551,6 +556,22 @@ void testStore(const std::string &path) {
 			f.queue.run(f.batch().copy(address + 128, address + 64).end());
 			CHECK(buffer.load(128) == i * 3);
 		}
+	}
+}
+
+// Atomic operations need a permission of their own in the page tables.
+void testAtomics(const std::string &path) {
+	Fixture f{path};
+	constexpr uint64_t address = 0x4000'0000;
+	for (bool cached : {false, true}) {
+		Buffer buffer{f.device, pageSize, cached};
+		f.space.map(buffer, address);
+		buffer.store(8, 40);
+		auto batch = f.batch();
+		batch.increment(address + 8).increment(address + 8);
+		f.queue.run(batch.end());
+		CHECK(!f.queue.banned());
+		CHECK(buffer.load(8) == 42);
 	}
 }
 
@@ -1229,6 +1250,7 @@ struct Test {
 constexpr Test tests[] = {
     {"query", testQuery},
     {"store", testStore},
+    {"atomics", testAtomics},
     {"rebind", testRebind},
     {"partial-unbind", testPartialUnbind},
     {"large-pages", testLargePages},
