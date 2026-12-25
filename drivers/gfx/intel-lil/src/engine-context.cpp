@@ -4,8 +4,8 @@
 #include <cstring>
 #include <print>
 
+#include "engine-context.hpp"
 #include "gpu-commands.hpp"
-#include "render-context.hpp"
 
 // Linux v7.3: drivers/gpu/drm/xe/xe_lrc.c for the memory of a context, and xe_ring_ops.c for jobs.
 
@@ -21,7 +21,7 @@ constexpr size_t imageOffset = ringSize;
 // The largest job with its padding, in dwords.
 constexpr size_t maxJobSize = 40;
 // The ring also has the first commands of the context, and never gets full.
-static_assert((RenderContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t) < ringSize);
+static_assert((EngineContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t) < ringSize);
 
 // The image starts with the context's status page. The part from this offset on is free. Linux:
 // xe_lrc.h, LRC_PPHWSP_FLUSH_INVAL_SCRATCH_ADDR
@@ -226,13 +226,13 @@ checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRe
 	return true;
 }
 
-size_t RenderContext::memorySize(size_t imageSize) {
+size_t EngineContext::memorySize(size_t imageSize) {
 	return imageOffset + imageSize + 2 * pageSize;
 }
 
 // Linux: xe_lrc.c, xe_lrc_ctx_init(). There is no indirect context, as none of the workarounds in
 // it applies.
-RenderContext::RenderContext(
+EngineContext::EngineContext(
     std::span<std::byte> memory,
     uint32_t address,
     size_t imageSize,
@@ -280,7 +280,7 @@ RenderContext::RenderContext(
 }
 
 // Linux: xe_lrc.c, setup_utilization_wa()
-void RenderContext::writeSwitchBatch() {
+void EngineContext::writeSwitchBatch() {
 	using namespace commands;
 
 	const uint32_t registers = address_ + imageOffset + pageSize;
@@ -301,7 +301,7 @@ void RenderContext::writeSwitchBatch() {
 }
 
 // Linux: xe_lrc.c, set_offsets() and set_context_control()
-void RenderContext::writeInitialRegisters() {
+void EngineContext::writeInitialRegisters() {
 	using namespace commands;
 
 	for (const auto &block : registerBlocks) {
@@ -318,13 +318,13 @@ void RenderContext::writeInitialRegisters() {
 	setRegister(contextControl, enableMasked(semaphoreSwitchInhibit | restoreInhibit));
 }
 
-uint64_t RenderContext::descriptor() const {
+uint64_t EngineContext::descriptor() const {
 	return descriptorValid | descriptorLegacy64Bit | (hasAddressSpace_ ? descriptorAddressSpace : 0)
 	       | (uint64_t{address_} + imageOffset);
 }
 
 // Linux: xe_ring_ops.c, __emit_job_gen12_render_compute()
-uint32_t RenderContext::emitJob(const Job &job) {
+uint32_t EngineContext::emitJob(const Job &job) {
 	using namespace commands;
 	const uint32_t number = ++lastJob_;
 
@@ -391,17 +391,17 @@ uint32_t RenderContext::emitJob(const Job &job) {
 	return number;
 }
 
-bool RenderContext::hasStarted(uint32_t number) const {
+bool EngineContext::hasStarted(uint32_t number) const {
 	auto started = std::atomic_ref{progress()->started}.load(std::memory_order_acquire);
 	return static_cast<int32_t>(started - number) >= 0;
 }
 
-bool RenderContext::isDone(uint32_t number) const {
+bool EngineContext::isDone(uint32_t number) const {
 	auto completed = std::atomic_ref{progress()->completed}.load(std::memory_order_acquire);
 	return static_cast<int32_t>(completed - number) >= 0;
 }
 
-std::optional<uint64_t> RenderContext::savedRuntime() const {
+std::optional<uint64_t> EngineContext::savedRuntime() const {
 	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
 	auto load = [&](size_t dword) { return std::atomic_ref{registers[dword]}.load(); };
 	// The engine writes one half after the other, so the upper one may not belong to the mark.
@@ -412,15 +412,15 @@ std::optional<uint64_t> RenderContext::savedRuntime() const {
 	return uint64_t{high} << 32 | low;
 }
 
-uint32_t RenderContext::runtimeAtStart() const {
+uint32_t EngineContext::runtimeAtStart() const {
 	return std::atomic_ref{progress()->runtimeAtStart}.load(std::memory_order_acquire);
 }
 
-std::span<const std::byte> RenderContext::image() const {
+std::span<const std::byte> EngineContext::image() const {
 	return memory_.subspan(imageOffset, imageSize_);
 }
 
-void RenderContext::logState() const {
+void EngineContext::logState() const {
 	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
 	auto load = [](uint32_t &dword) { return std::atomic_ref{dword}.load(); };
 	std::println(
@@ -436,13 +436,13 @@ void RenderContext::logState() const {
 	);
 }
 
-void RenderContext::setRegister(size_t dword, uint32_t value) {
+void EngineContext::setRegister(size_t dword, uint32_t value) {
 	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
 	std::atomic_ref{registers[dword]}.store(value, std::memory_order_release);
 }
 
 // Linux: xe_lrc.c, xe_lrc_write_ring()
-void RenderContext::writeRing(std::span<const uint32_t> commands) {
+void EngineContext::writeRing(std::span<const uint32_t> commands) {
 	auto ring = reinterpret_cast<uint32_t *>(memory_.data());
 	auto write = [&](uint32_t dword) {
 		ring[tail_ / sizeof(uint32_t)] = dword;
@@ -453,10 +453,10 @@ void RenderContext::writeRing(std::span<const uint32_t> commands) {
 		write(commands::noop);
 }
 
-RenderContext::Progress *RenderContext::progress() const {
+EngineContext::Progress *EngineContext::progress() const {
 	return reinterpret_cast<Progress *>(memory_.data() + imageOffset + imageSize_);
 }
 
-uint32_t RenderContext::progressAddress(size_t offset) const {
+uint32_t EngineContext::progressAddress(size_t offset) const {
 	return address_ + imageOffset + imageSize_ + offset;
 }

@@ -67,14 +67,14 @@ async::result<std::shared_ptr<GfxDevice::QueueAllocation>>
 GfxDevice::createQueue(QueueOptions options) {
 	const auto &engine = engines_[LIL_ENGINE_RENDER];
 	auto buffer =
-	    co_await allocateGttBuffer(RenderContext::memorySize(engine.contextSize), 0, patCoherent);
+	    co_await allocateGttBuffer(EngineContext::memorySize(engine.contextSize), 0, patCoherent);
 	if (!gtUsable_) {
 		co_await freeGttBuffer(std::move(buffer));
 		co_return nullptr;
 	}
 
 	auto view = buffer.pages.view();
-	RenderContext context{
+	EngineContext context{
 	    {static_cast<std::byte *>(view.data()), view.size()},
 	    buffer.address,
 	    engine.contextSize,

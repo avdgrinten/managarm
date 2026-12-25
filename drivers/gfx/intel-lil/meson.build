@@ -6,6 +6,7 @@ lil_dep = dependency('lil', method: 'pkg-config')
 
 src = files(
 	'src/address-space.cpp',
+	'src/engine-context.cpp',
 	'src/exec-queue.cpp',
 	'src/gfx.cpp',
 	'src/gt.cpp',
@@ -13,7 +14,6 @@ src = files(
 	'src/main.cpp',
 	'src/imports.cpp',
 	'src/page-tables.cpp',
-	'src/render-context.cpp',
 	'src/submission.cpp',
 	'src/work-queue.cpp',
 	'src/xe-ioctls.cpp',

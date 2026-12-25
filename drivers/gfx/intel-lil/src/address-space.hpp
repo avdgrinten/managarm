@@ -11,8 +11,8 @@
 #include <async/result.hpp>
 #include <core/drm/core.hpp>
 
+#include "engine-context.hpp"
 #include "page-tables.hpp"
-#include "render-context.hpp"
 
 // Changes of an address space. All addresses, offsets and sizes are multiples of the page size.
 // Both ways to bind replace what was bound to the range before.

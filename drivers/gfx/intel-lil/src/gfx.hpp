@@ -120,7 +120,7 @@ private:
 		    GttBuffer buffer,
 		    GucChannel &channel,
 		    uint16_t id,
-		    RenderContext context,
+		    EngineContext context,
 		    QueuePriority priority
 		)
 		: buffer{std::move(buffer)}, queue{channel, id, std::move(context), priority} {}

@@ -9,8 +9,8 @@
 #include <async/result.hpp>
 #include <core/drm/fence.hpp>
 
+#include "engine-context.hpp"
 #include "guc-channel.hpp"
-#include "render-context.hpp"
 
 enum class QueuePriority { low, normal };
 
@@ -18,10 +18,10 @@ enum class QueuePriority { low, normal };
 class ExecQueue {
 public:
 	// The ID is the one by which the GuC knows the context.
-	ExecQueue(GucChannel &channel, uint16_t id, RenderContext context, QueuePriority priority);
+	ExecQueue(GucChannel &channel, uint16_t id, EngineContext context, QueuePriority priority);
 
 	uint16_t id() const { return id_; }
-	const RenderContext &context() const { return context_; }
+	const EngineContext &context() const { return context_; }
 
 	// Makes the context known to the GuC; false if that fails.
 	async::result<bool> start();
@@ -71,7 +71,7 @@ private:
 
 	GucChannel &channel_;
 	const uint16_t id_;
-	RenderContext context_;
+	EngineContext context_;
 	const QueuePriority priority_;
 	const uint64_t fenceContext_;
 

@@ -46,7 +46,7 @@ struct Job {
 
 // The memory of a context of the render engine: its ring of jobs, the image in which the engine
 // saves its state, and the progress of the jobs. This does not involve the GuC.
-class RenderContext {
+class EngineContext {
 public:
 	// How many jobs the ring has room for.
 	static constexpr size_t maxPendingJobs = 64;
@@ -57,7 +57,7 @@ public:
 	// The memory is zeroed, coherent and mapped at address in the GTT. The context starts with the
 	// state in defaultImage, or with an undefined one if that is empty. Without an address space, it
 	// can only access the GTT.
-	RenderContext(
+	EngineContext(
 	    std::span<std::byte> memory,
 	    uint32_t address,
 	    size_t imageSize,

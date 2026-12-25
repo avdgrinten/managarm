@@ -49,7 +49,7 @@ constexpr uint32_t minPreemptionTimeoutUs = 1;
 } // namespace
 
 ExecQueue::ExecQueue(
-    GucChannel &channel, uint16_t id, RenderContext context, QueuePriority priority
+    GucChannel &channel, uint16_t id, EngineContext context, QueuePriority priority
 )
 : channel_{channel},
   id_{id},
@@ -95,7 +95,7 @@ async::result<void> ExecQueue::submit(Job job, std::shared_ptr<drm_core::Fence> 
 	co_await submitMutex_.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
 
-	auto isFull = [&] { return pendingJobs_.size() >= RenderContext::maxPendingJobs && !banned_; };
+	auto isFull = [&] { return pendingJobs_.size() >= EngineContext::maxPendingJobs && !banned_; };
 	while (isFull())
 		co_await changed_.async_wait_if(isFull);
 	if (banned_ || failed_) {
