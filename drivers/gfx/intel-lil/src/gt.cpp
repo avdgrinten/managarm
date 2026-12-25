@@ -244,8 +244,11 @@ async::result<void> GfxDevice::startGt() {
 	);
 	// From here on, failGt() may clear this at any time.
 	gtUsable_ = true;
-	bool working = co_await setupInterrupts() && co_await recordDefaultContext()
-	               && co_await startFrequencyControl();
+	bool working = co_await setupInterrupts() && co_await recordDefaultContext();
+	if (working) {
+		co_await enableGucFeatures();
+		working = co_await startFrequencyControl();
+	}
 	if (!working)
 		failGt();
 	if (gtUsable_)

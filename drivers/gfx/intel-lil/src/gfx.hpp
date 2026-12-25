@@ -87,6 +87,8 @@ private:
 	async::result<bool> startFrequencyControl();
 	// Handles an event of the GuC; false if it makes no sense.
 	bool handleGucEvent(uint32_t action, std::span<const uint32_t> data);
+	// Turns on features of the GuC that improve its scheduling.
+	async::result<void> enableGucFeatures();
 	// Marks the GT as unusable, lets all jobs fail and logs its state.
 	void failGt();
 	async::detached abandonGt();

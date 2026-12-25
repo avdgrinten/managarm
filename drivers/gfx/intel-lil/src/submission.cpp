@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
 #include <print>
 #include <utility>
 
@@ -21,6 +22,7 @@ constexpr uint64_t batchTimeout = 1'000'000'000;
 enum class Action : uint32_t {
 	contextReset = 0x1008,
 	engineFailure = 0x1009,
+	enableFeatures = 0x550E,
 	memoryError = 0x6000,
 	stateCaptured = 0x8002,
 };
@@ -28,6 +30,11 @@ enum class Action : uint32_t {
 // Stands for the context in events that the GuC cannot attribute to one. Linux:
 // abi/guc_scheduler_abi.h, GUC_ID_UNKNOWN
 constexpr uint32_t unknownContext = 0xFFFF'FFFF;
+
+// Lets the GuC switch away from contexts that wait for a semaphore only if there is another one to
+// switch to. The lower half is the size of its value. Linux: abi/guc_klvs_abi.h,
+// GUC_KLV_OPT_IN_FEATURE_DYNAMIC_INHIBIT_CONTEXT_SWITCH_KEY
+constexpr uint32_t dynamicSwitchInhibit = 0x4003u << 16 | 0;
 
 } // namespace
 
@@ -131,6 +138,18 @@ async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBa
 	co_await destroyQueue(std::move(first));
 	co_await destroyQueue(std::move(second));
 	co_return gtUsable_;
+}
+
+// Linux: xe_guc.c, xe_guc_opt_in_features_enable()
+async::result<void> GfxDevice::enableGucFeatures() {
+	auto features = co_await allocateGttBuffer(pageSize, 0, patCoherent);
+	memcpy(features.pages.view().data(), &dynamicSwitchInhibit, sizeof(uint32_t));
+	const uint32_t message[] = {
+	    std::to_underlying(Action::enableFeatures), static_cast<uint32_t>(features.address), 0, 1
+	};
+	// The channel logs if the GuC rejects this, which is not essential.
+	co_await gucChannel_->request(message);
+	co_await freeGttBuffer(std::move(features));
 }
 
 // Linux: xe_guc_ct.c, process_g2h_msg(), and the handlers in xe_guc_submit.c
