@@ -1,0 +1,826 @@
+// Tests the interface of Linux's xe driver on Intel GPUs, without Mesa: the client writes batches
+// of a few commands itself.
+//
+// Usage: xe-tests [-d <device>] [<test>...]
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <errno.h>
+#include <fcntl.h>
+#include <functional>
+#include <optional>
+#include <print>
+#include <span>
+#include <stdexcept>
+#include <stdint.h>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+// Linux's xe_drm.h includes a drm.h that does not know about Managarm, unless this one comes first.
+#include <libdrm/drm.h>
+
+#include <drm/xe_drm.h>
+
+namespace {
+
+constexpr uint64_t pageSize = 0x1000;
+constexpr uint64_t waitTimeout = 10'000'000'000;
+
+// PAT indices. ANV uses those with a cache of the GPU and the one for scanout. Mesa:
+// src/intel/dev/intel_device_info.c, XE2_PAT_ENTRIES
+constexpr uint16_t patGpuCache = 0;
+constexpr uint16_t patGpuCacheCoherent = 1;
+constexpr uint16_t patCoherent = 2;
+constexpr uint16_t patUncached = 3;
+constexpr uint16_t patScanout = 6;
+
+#define CHECK(condition)                                                                           \
+	do {                                                                                           \
+		if (!(condition))                                                                          \
+			throw std::runtime_error{                                                              \
+			    "line " + std::to_string(__LINE__) + ": " #condition " is false"                   \
+			};                                                                                     \
+	} while (0)
+
+struct Device {
+	explicit Device(const std::string &path) : fd{open(path.c_str(), O_RDWR | O_CLOEXEC)} {
+		if (fd < 0)
+			throw std::runtime_error{"cannot open " + path + ": " + strerror(errno)};
+	}
+	Device(const Device &) = delete;
+	Device &operator=(const Device &) = delete;
+	~Device() { close(fd); }
+
+	// Returns 0 or an error.
+	int tryIoctl(unsigned long request, void *arg) const {
+		while (true) {
+			if (!ioctl(fd, request, arg))
+				return 0;
+			if (errno != EINTR && errno != EAGAIN)
+				return errno;
+		}
+	}
+
+	void doIoctl(const char *name, unsigned long request, void *arg) const {
+		if (int e = tryIoctl(request, arg))
+			throw std::runtime_error{std::string{name} + ": " + strerror(e)};
+	}
+
+	std::vector<std::byte> query(uint32_t type) const {
+		drm_xe_device_query q{};
+		q.query = type;
+		doIoctl("DEVICE_QUERY", DRM_IOCTL_XE_DEVICE_QUERY, &q);
+		std::vector<std::byte> data(q.size);
+		q.data = reinterpret_cast<uintptr_t>(data.data());
+		doIoctl("DEVICE_QUERY", DRM_IOCTL_XE_DEVICE_QUERY, &q);
+		return data;
+	}
+
+	const int fd;
+};
+
+struct Buffer {
+	// Whether the CPU caches the buffer.
+	Buffer(const Device &device, uint64_t size, bool cached, uint32_t vm = 0)
+	: device{device},
+	  size{size},
+	  pat{cached ? patGpuCacheCoherent : patGpuCache} {
+		drm_xe_gem_create create{};
+		create.size = size;
+		create.placement = 1;
+		create.vm_id = vm;
+		create.cpu_caching = cached ? DRM_XE_GEM_CPU_CACHING_WB : DRM_XE_GEM_CPU_CACHING_WC;
+		device.doIoctl("GEM_CREATE", DRM_IOCTL_XE_GEM_CREATE, &create);
+		handle = create.handle;
+
+		drm_xe_gem_mmap_offset map{};
+		map.handle = handle;
+		device.doIoctl("GEM_MMAP_OFFSET", DRM_IOCTL_XE_GEM_MMAP_OFFSET, &map);
+		auto p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, device.fd, map.offset);
+		if (p == MAP_FAILED)
+			throw std::runtime_error{std::string{"mmap: "} + strerror(errno)};
+		data = static_cast<uint32_t *>(p);
+	}
+	Buffer(const Buffer &) = delete;
+	Buffer &operator=(const Buffer &) = delete;
+	~Buffer() {
+		munmap(data, size);
+		drm_gem_close close{};
+		close.handle = handle;
+		device.tryIoctl(DRM_IOCTL_GEM_CLOSE, &close);
+	}
+
+	uint32_t load(uint64_t offset) const { return *at(offset); }
+	void store(uint64_t offset, uint32_t value) { *at(offset) = value; }
+	volatile uint32_t *at(uint64_t offset) const { return data + offset / sizeof(uint32_t); }
+
+	const Device &device;
+	const uint64_t size;
+	// Can be changed before the buffer is bound.
+	uint16_t pat;
+	uint32_t handle;
+	uint32_t *data;
+};
+
+struct Syncobj {
+	explicit Syncobj(const Device &device) : device{device} {
+		drm_syncobj_create create{};
+		device.doIoctl("SYNCOBJ_CREATE", DRM_IOCTL_SYNCOBJ_CREATE, &create);
+		handle = create.handle;
+	}
+	Syncobj(const Syncobj &) = delete;
+	Syncobj &operator=(const Syncobj &) = delete;
+	~Syncobj() {
+		drm_syncobj_destroy destroy{};
+		destroy.handle = handle;
+		device.tryIoctl(DRM_IOCTL_SYNCOBJ_DESTROY, &destroy);
+	}
+
+	drm_xe_sync at(uint64_t point, bool signal) const {
+		drm_xe_sync sync{};
+		sync.type = point ? DRM_XE_SYNC_TYPE_TIMELINE_SYNCOBJ : DRM_XE_SYNC_TYPE_SYNCOBJ;
+		sync.flags = signal ? DRM_XE_SYNC_FLAG_SIGNAL : 0;
+		sync.handle = handle;
+		sync.timeline_value = point;
+		return sync;
+	}
+	drm_xe_sync signal(uint64_t point = 0) const { return at(point, true); }
+	drm_xe_sync wait(uint64_t point = 0) const { return at(point, false); }
+
+	// Waits on the CPU.
+	void await(uint64_t point = 0) const {
+		timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		drm_syncobj_timeline_wait wait{};
+		wait.handles = reinterpret_cast<uintptr_t>(&handle);
+		wait.points = reinterpret_cast<uintptr_t>(&point);
+		wait.timeout_nsec = now.tv_sec * 1'000'000'000 + now.tv_nsec + waitTimeout;
+		wait.count_handles = 1;
+		device.doIoctl("SYNCOBJ_TIMELINE_WAIT", DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &wait);
+	}
+
+	const Device &device;
+	uint32_t handle;
+};
+
+using Syncs = std::vector<drm_xe_sync>;
+
+struct AddressSpace {
+	explicit AddressSpace(const Device &device) : device{device}, done{device} {
+		drm_xe_vm_create create{};
+		device.doIoctl("VM_CREATE", DRM_IOCTL_XE_VM_CREATE, &create);
+		id = create.vm_id;
+	}
+	AddressSpace(const AddressSpace &) = delete;
+	AddressSpace &operator=(const AddressSpace &) = delete;
+	~AddressSpace() {
+		drm_xe_vm_destroy destroy{};
+		destroy.vm_id = id;
+		device.tryIoctl(DRM_IOCTL_XE_VM_DESTROY, &destroy);
+	}
+
+	static drm_xe_vm_bind_op
+	mapOp(const Buffer &buffer, uint64_t address, uint64_t offset, uint64_t size) {
+		drm_xe_vm_bind_op op{};
+		op.op = DRM_XE_VM_BIND_OP_MAP;
+		op.obj = buffer.handle;
+		op.obj_offset = offset;
+		op.addr = address;
+		op.range = size;
+		op.pat_index = buffer.pat;
+		return op;
+	}
+	static drm_xe_vm_bind_op nullOp(uint64_t address, uint64_t size) {
+		drm_xe_vm_bind_op op{};
+		op.op = DRM_XE_VM_BIND_OP_MAP;
+		op.flags = DRM_XE_VM_BIND_FLAG_NULL;
+		op.addr = address;
+		op.range = size;
+		return op;
+	}
+	static drm_xe_vm_bind_op unmapOp(uint64_t address, uint64_t size) {
+		drm_xe_vm_bind_op op{};
+		op.op = DRM_XE_VM_BIND_OP_UNMAP;
+		op.addr = address;
+		op.range = size;
+		return op;
+	}
+	static drm_xe_vm_bind_op unmapAllOp(const Buffer &buffer) {
+		drm_xe_vm_bind_op op{};
+		op.op = DRM_XE_VM_BIND_OP_UNMAP_ALL;
+		op.obj = buffer.handle;
+		return op;
+	}
+
+	int tryBind(std::vector<drm_xe_vm_bind_op> ops, Syncs syncs, uint32_t queue = 0) {
+		drm_xe_vm_bind bind{};
+		bind.vm_id = id;
+		bind.exec_queue_id = queue;
+		bind.num_binds = ops.size();
+		if (ops.size() == 1)
+			bind.bind = ops[0];
+		else
+			bind.vector_of_binds = reinterpret_cast<uintptr_t>(ops.data());
+		bind.num_syncs = syncs.size();
+		bind.syncs = reinterpret_cast<uintptr_t>(syncs.data());
+		return device.tryIoctl(DRM_IOCTL_XE_VM_BIND, &bind);
+	}
+
+	// Changes the address space and waits until that is done.
+	void bind(std::vector<drm_xe_vm_bind_op> ops) {
+		if (int e = tryBind(std::move(ops), {done.signal(++lastBind)}))
+			throw std::runtime_error{std::string{"VM_BIND: "} + strerror(e)};
+		done.await(lastBind);
+	}
+
+	void map(const Buffer &buffer, uint64_t address) {
+		bind({mapOp(buffer, address, 0, buffer.size)});
+	}
+
+	const Device &device;
+	uint32_t id;
+	Syncobj done;
+	uint64_t lastBind = 0;
+};
+
+struct Queue {
+	explicit Queue(const AddressSpace &space, uint16_t engineClass = DRM_XE_ENGINE_CLASS_RENDER)
+	: device{space.device},
+	  done{device} {
+		drm_xe_engine_class_instance instance{};
+		instance.engine_class = engineClass;
+		drm_xe_ext_set_property priority{};
+		priority.base.name = DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY;
+		priority.property = DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY;
+		priority.value = 1;
+		drm_xe_exec_queue_create create{};
+		// As ANV does.
+		create.extensions = reinterpret_cast<uintptr_t>(&priority);
+		create.width = 1;
+		create.num_placements = 1;
+		create.vm_id = space.id;
+		create.instances = reinterpret_cast<uintptr_t>(&instance);
+		device.doIoctl("EXEC_QUEUE_CREATE", DRM_IOCTL_XE_EXEC_QUEUE_CREATE, &create);
+		id = create.exec_queue_id;
+	}
+	Queue(const Queue &) = delete;
+	Queue &operator=(const Queue &) = delete;
+	~Queue() {
+		drm_xe_exec_queue_destroy destroy{};
+		destroy.exec_queue_id = id;
+		device.tryIoctl(DRM_IOCTL_XE_EXEC_QUEUE_DESTROY, &destroy);
+	}
+
+	int tryExec(std::optional<uint64_t> batch, Syncs syncs) const {
+		drm_xe_exec exec{};
+		exec.exec_queue_id = id;
+		exec.num_batch_buffer = batch ? 1 : 0;
+		exec.address = batch.value_or(0);
+		exec.num_syncs = syncs.size();
+		exec.syncs = reinterpret_cast<uintptr_t>(syncs.data());
+		return device.tryIoctl(DRM_IOCTL_XE_EXEC, &exec);
+	}
+
+	void exec(std::optional<uint64_t> batch, Syncs syncs) const {
+		if (int e = tryExec(batch, std::move(syncs)))
+			throw std::runtime_error{std::string{"EXEC: "} + strerror(e)};
+	}
+
+	// Executes the batch and waits until it is done.
+	void run(uint64_t batch) {
+		exec(batch, {done.signal(++lastJob)});
+		done.await(lastJob);
+	}
+
+	const Device &device;
+	uint32_t id;
+	Syncobj done;
+	uint64_t lastJob = 0;
+};
+
+// Writes commands into a buffer. Linux: drivers/gpu/drm/xe/instructions/xe_mi_commands.h; Mesa:
+// src/intel/genxml/xe2.xml
+struct Batch {
+	Batch(Buffer &buffer, uint64_t address, uint64_t offset = 0)
+	: buffer{buffer},
+	  start{address + offset},
+	  position{offset} {}
+
+	void emit(auto... dwords) {
+		((buffer.store(position, static_cast<uint32_t>(dwords)), position += 4), ...);
+	}
+
+	Batch &store(uint64_t address, uint32_t value) {
+		emit(0x20u << 23 | (4 - 2), address, address >> 32, value);
+		return *this;
+	}
+	Batch &copy(uint64_t to, uint64_t from) {
+		// From Xe2 on, reads do not wait for earlier writes of the batch without a fence.
+		emit(0x09u << 23 | 3);
+		emit(0x2Eu << 23 | (5 - 2), to, to >> 32, from, from >> 32);
+		return *this;
+	}
+	// Returns the address of the batch.
+	uint64_t end() {
+		emit(0x0Au << 23, 0);
+		return start;
+	}
+
+	Buffer &buffer;
+	const uint64_t start;
+	uint64_t position;
+};
+
+// Something to run batches with.
+struct Fixture {
+	explicit Fixture(const std::string &path)
+	: device{path},
+	  space{device},
+	  queue{space},
+	  batches{device, 0x10000, false, space.id} {
+		space.map(batches, batchAddress);
+	}
+
+	// A batch that replaces the previous one.
+	Batch batch() { return {batches, batchAddress}; }
+
+	static constexpr uint64_t batchAddress = 0x7F00'0000'0000;
+
+	Device device;
+	AddressSpace space;
+	Queue queue;
+	Buffer batches;
+};
+
+// ----------------------------------------------------------------
+// Tests.
+// ----------------------------------------------------------------
+
+void testQuery(const std::string &path) {
+	Device device{path};
+	auto engineData = device.query(DRM_XE_DEVICE_QUERY_ENGINES);
+	auto engines = reinterpret_cast<const drm_xe_query_engines *>(engineData.data());
+	CHECK(engines->num_engines >= 1);
+	CHECK(engines->engines[0].instance.engine_class == DRM_XE_ENGINE_CLASS_RENDER);
+
+	auto regionData = device.query(DRM_XE_DEVICE_QUERY_MEM_REGIONS);
+	auto regions = reinterpret_cast<const drm_xe_query_mem_regions *>(regionData.data());
+	CHECK(regions->num_mem_regions == 1);
+	CHECK(regions->mem_regions[0].min_page_size == pageSize);
+
+	auto configData = device.query(DRM_XE_DEVICE_QUERY_CONFIG);
+	auto config = reinterpret_cast<const drm_xe_query_config *>(configData.data());
+	CHECK(config->num_params > DRM_XE_QUERY_CONFIG_VA_BITS);
+	CHECK(config->info[DRM_XE_QUERY_CONFIG_VA_BITS] == 48);
+	std::println(
+	    "    device {:#x}, {} MiB of memory",
+	    config->info[DRM_XE_QUERY_CONFIG_REV_AND_DEVICE_ID],
+	    regions->mem_regions[0].total_size >> 20
+	);
+
+	drm_xe_device_query wrong{};
+	wrong.query = 1000;
+	CHECK(device.tryIoctl(DRM_IOCTL_XE_DEVICE_QUERY, &wrong) == EINVAL);
+}
+
+void testStore(const std::string &path) {
+	Fixture f{path};
+	constexpr std::pair<bool, uint16_t> modes[] = {
+	    {true, patGpuCacheCoherent},
+	    {true, patCoherent},
+	    {false, patGpuCache},
+	    {false, patUncached},
+	    {false, patScanout},
+	};
+	for (auto [cached, pat] : modes) {
+		std::println("    {}, PAT {}", cached ? "cached" : "write-combining", pat);
+		fflush(stdout);
+		Buffer buffer{f.device, 2 * pageSize, cached};
+		buffer.pat = pat;
+		CHECK(!buffer.load(0) && !buffer.load(pageSize));
+		constexpr uint64_t address = 0x1234'5000;
+		f.space.map(buffer, address);
+		for (uint32_t i = 1; i <= 100; i++) {
+			f.queue.run(f.batch().store(address, i).store(address + pageSize + 4, ~i).end());
+			CHECK(buffer.load(0) == i);
+			CHECK(buffer.load(pageSize + 4) == ~i);
+		}
+		// The GPU also sees what the CPU writes.
+		for (uint32_t i = 1; i <= 100; i++) {
+			buffer.store(64, i * 3);
+			f.queue.run(f.batch().copy(address + 128, address + 64).end());
+			CHECK(buffer.load(128) == i * 3);
+		}
+	}
+}
+
+void testRebind(const std::string &path) {
+	Fixture f{path};
+	Buffer first{f.device, pageSize, false};
+	Buffer second{f.device, pageSize, false};
+	constexpr uint64_t address = 0x8000'0000;
+	uint32_t value = 0;
+	for (int i = 0; i < 200; i++) {
+		auto &buffer = i % 2 ? second : first;
+		auto &other = i % 2 ? first : second;
+		// Half of the time, there is nothing in between.
+		if (i % 4 >= 2)
+			f.space.bind({AddressSpace::unmapOp(address, pageSize)});
+		// Something else that gets the page tables which are not needed anymore.
+		const uint64_t elsewhere = address + (uint64_t{1} << (21 + 9 * (i % 3)));
+		if (i % 8 >= 4)
+			f.space.map(other, elsewhere);
+		f.space.map(buffer, address);
+		auto before = other.load(0);
+		f.queue.run(f.batch().store(address, ++value).end());
+		CHECK(buffer.load(0) == value);
+		CHECK(other.load(0) == before);
+		if (i % 8 >= 4)
+			f.space.bind({AddressSpace::unmapOp(elsewhere, pageSize)});
+	}
+}
+
+void testPartialUnbind(const std::string &path) {
+	Fixture f{path};
+	// Large enough for large pages, if the memory allows them.
+	constexpr uint64_t size = 6 << 20;
+	constexpr uint64_t address = 0x10'0000'0000;
+	Buffer buffer{f.device, size, false};
+	Buffer patch{f.device, 4 * pageSize, true};
+	for (uint64_t offset = 0; offset < size; offset += pageSize)
+		buffer.store(offset, offset);
+	f.space.map(buffer, address);
+
+	auto check = [&](uint64_t at, uint32_t value) {
+		patch.store(0, 0);
+		constexpr uint64_t result = 0x5000'0000;
+		f.space.map(patch, result);
+		f.queue.run(f.batch().copy(result, address + at).end());
+		CHECK(patch.load(0) == value);
+	};
+	check(0, 0);
+	check(size - pageSize, size - pageSize);
+
+	// Holes at the start, in the middle and at the end, which other memory fills.
+	Buffer filler{f.device, pageSize, false};
+	filler.store(0, 0xF111);
+	for (uint64_t hole : {uint64_t{0}, uint64_t{0x30'3000}, size - pageSize}) {
+		f.space.bind({AddressSpace::unmapOp(address + hole, pageSize)});
+		if (hole)
+			check(hole - pageSize, hole - pageSize);
+		if (hole + pageSize < size)
+			check(hole + pageSize, hole + pageSize);
+		f.space.map(filler, address + hole);
+		check(hole, 0xF111);
+	}
+
+	// Null pages read as zeros and ignore writes.
+	f.space.bind({AddressSpace::nullOp(address + 0x10'0000, 0x20'0000)});
+	check(0x10'0000, 0);
+	check(0x2F'F000, 0);
+	f.queue.run(f.batch().store(address + 0x18'0000, 1).end());
+	check(0x18'0000, 0);
+	CHECK(buffer.load(0x18'0000) == 0x18'0000);
+	check(0xF'F000, 0xF'F000);
+	check(0x30'0000, 0x30'0000);
+
+	// The rest of the buffer goes away, but not the filler.
+	f.space.bind({AddressSpace::unmapAllOp(buffer)});
+	check(0, 0xF111);
+	f.space.bind({AddressSpace::unmapOp(address, size)});
+
+	// Several operations at once, with an offset in the buffer.
+	f.space.bind(
+	    {AddressSpace::mapOp(buffer, address, 0, size),
+	     AddressSpace::unmapOp(address + pageSize, size - pageSize),
+	     AddressSpace::mapOp(buffer, address + pageSize, 0x40'0000, pageSize)}
+	);
+	check(0, 0);
+	check(pageSize, 0x40'0000);
+}
+
+// Null pages can be large whatever memory there is.
+void testLargePages(const std::string &path) {
+	Fixture f{path};
+	constexpr uint64_t gib = uint64_t{1} << 30;
+	constexpr uint64_t address = 0x100'0000'0000;
+	constexpr uint64_t resultAddress = 0x5000'0000;
+	Buffer page{f.device, pageSize, true};
+	Buffer result{f.device, pageSize, true};
+	page.store(0, 0xCAFE);
+	f.space.map(result, resultAddress);
+
+	auto check = [&](uint64_t at, uint32_t value) {
+		result.store(0, ~0u);
+		f.queue.run(f.batch().copy(resultAddress, address + at).end());
+		CHECK(result.load(0) == value);
+	};
+	// The GPU has used the large page before it is split.
+	for (uint64_t at : {gib + 0x1234'5000, uint64_t{0x20'0000}, 2 * gib - pageSize}) {
+		f.space.bind({AddressSpace::nullOp(address, 2 * gib)});
+		check(at, 0);
+		check(at - pageSize, 0);
+		f.space.map(page, address + at);
+		check(at, 0xCAFE);
+		check(at - pageSize, 0);
+		if (at + pageSize < 2 * gib)
+			check(at + pageSize, 0);
+		check(at ^ gib, 0);
+		// Back to large pages.
+		f.space.bind({AddressSpace::nullOp(address, 2 * gib)});
+		check(at, 0);
+	}
+}
+
+void testManyBatches(const std::string &path) {
+	Fixture f{path};
+	constexpr uint32_t numJobs = 5000;
+	Buffer results{f.device, 0x10000, true};
+	Buffer batches{f.device, 0x100000, false};
+	constexpr uint64_t resultAddress = 0x4000'0000;
+	constexpr uint64_t batchAddress = 0x6000'0000;
+	f.space.map(results, resultAddress);
+	f.space.map(batches, batchAddress);
+
+	auto start = std::chrono::steady_clock::now();
+	for (uint32_t i = 0; i < numJobs; i++) {
+		// The first dword only is right if the jobs are executed in order.
+		auto batch = Batch{batches, batchAddress, i * 64};
+		batch.store(resultAddress, i + 1).store(resultAddress + 4 * (i + 1), i + 1);
+		f.queue.exec(batch.end(), {f.queue.done.signal(i + 1)});
+	}
+	f.queue.done.await(numJobs);
+	std::chrono::duration<double, std::micro> time = std::chrono::steady_clock::now() - start;
+	CHECK(results.load(0) == numJobs);
+	for (uint32_t i = 1; i <= numJobs; i++)
+		CHECK(results.load(4 * i) == i);
+	std::println("    {:.1f} us per batch", time.count() / numJobs);
+}
+
+void testSyncs(const std::string &path) {
+	Fixture f{path};
+	Queue second{f.space};
+	Queue binds{f.space, DRM_XE_ENGINE_CLASS_VM_BIND};
+	Buffer buffer{f.device, pageSize, true};
+	Buffer batches{f.device, 0x10000, false};
+	constexpr uint64_t address = 0x9000'0000;
+	constexpr uint64_t batchAddress = 0xA000'0000;
+	f.space.map(batches, batchAddress);
+
+	// Two queues in turn, the first of which waits until the buffer is bound.
+	Syncobj bound{f.device};
+	Syncobj timeline{f.device};
+	CHECK(!f.space.tryBind(
+	    {AddressSpace::mapOp(buffer, address, 0, pageSize)}, {bound.signal()}, binds.id
+	));
+	constexpr uint32_t numSteps = 500;
+	for (uint32_t i = 0; i < numSteps; i++) {
+		Batch batch{batches, batchAddress, i * 64};
+		auto &queue = i % 2 ? second : f.queue;
+		if (!i)
+			batch.store(address, 1);
+		batch.copy(address + 4 * (i + 1), address + 4 * i);
+		queue.exec(batch.end(), {i ? timeline.wait(i) : bound.wait(), timeline.signal(i + 1)});
+	}
+	timeline.await(numSteps);
+	CHECK(buffer.load(4 * numSteps) == 1);
+
+	// Without a batch and without binds, once the queue is idle.
+	Syncobj idle{f.device};
+	f.queue.exec(std::nullopt, {idle.signal()});
+	idle.await();
+	CHECK(!f.space.tryBind({}, {idle.signal(1)}, binds.id));
+	idle.await(1);
+
+	// A fence in memory.
+	drm_xe_sync userFence{};
+	userFence.type = DRM_XE_SYNC_TYPE_USER_FENCE;
+	userFence.flags = DRM_XE_SYNC_FLAG_SIGNAL;
+	userFence.addr = address + 0xFF8;
+	userFence.timeline_value = 0x1234'5678'9ABC'DEF0;
+	f.queue.exec(f.batch().store(address, 77).end(), {userFence, timeline.signal(numSteps + 1)});
+	timeline.await(numSteps + 1);
+	CHECK(buffer.load(0) == 77);
+	CHECK(buffer.load(0xFF8) == 0x9ABC'DEF0 && buffer.load(0xFFC) == 0x1234'5678);
+}
+
+void testErrors(const std::string &path) {
+	Fixture f{path};
+	Buffer cached{f.device, pageSize, true};
+	Syncobj empty{f.device};
+	AddressSpace other{f.device};
+	constexpr uint64_t address = 0x1000'0000;
+
+	auto good = AddressSpace::mapOp(cached, address, 0, pageSize);
+	auto expectBind = [&](int error, auto change) {
+		auto op = good;
+		change(op);
+		CHECK(f.space.tryBind({op}, {}) == error);
+	};
+	expectBind(EINVAL, [](auto &op) { op.addr += 8; });
+	expectBind(EINVAL, [](auto &op) { op.addr = uint64_t{1} << 48; });
+	expectBind(EINVAL, [](auto &op) { op.addr = -pageSize; });
+	expectBind(EINVAL, [](auto &op) { op.range = 0; });
+	expectBind(EINVAL, [](auto &op) { op.range = 2 * pageSize; });
+	expectBind(EINVAL, [](auto &op) { op.obj_offset = pageSize; });
+	expectBind(EINVAL, [](auto &op) { op.pat_index = 17; });
+	expectBind(EINVAL, [](auto &op) { op.pat_index = 100; });
+	expectBind(ENOENT, [](auto &op) { op.obj = 12345; });
+	// Linux has a limit, too, but it depends on the memory.
+	CHECK(f.space.tryBind(std::vector(100'000, good), {}) == ENOMEM);
+	// The GPU would miss what is in the CPU's caches.
+	expectBind(EINVAL, [](auto &op) { op.pat_index = patUncached; });
+	// The buffer with the batches belongs to its address space.
+	CHECK(other.tryBind({AddressSpace::mapOp(f.batches, address, 0, pageSize)}, {}) == EINVAL);
+
+	CHECK(f.queue.tryExec(f.batch().end(), {empty.wait()}) == EINVAL);
+	CHECK(f.queue.tryExec(f.batch().end(), {empty.wait(1)}) == EINVAL);
+	auto unknown = empty.signal();
+	unknown.handle = 12345;
+	CHECK(f.queue.tryExec(f.batch().end(), {unknown}) == ENOENT);
+
+	drm_xe_gem_create create{};
+	create.size = pageSize + 1;
+	create.placement = 1;
+	create.cpu_caching = DRM_XE_GEM_CPU_CACHING_WB;
+	CHECK(f.device.tryIoctl(DRM_IOCTL_XE_GEM_CREATE, &create) == EINVAL);
+	create.size = uint64_t{1} << 46;
+	CHECK(f.device.tryIoctl(DRM_IOCTL_XE_GEM_CREATE, &create) == ENOMEM);
+
+	// Many operations at once, each of which changes many entries.
+	f.space.bind(
+	    std::vector(100, AddressSpace::nullOp(0x4000'0000, (uint64_t{1} << 46) - pageSize))
+	);
+
+	// Nothing of this has any effect on the queue.
+	f.space.bind({good});
+	f.queue.run(f.batch().store(address, 5).end());
+	CHECK(cached.load(0) == 5);
+
+	// An address space cannot be used anymore once it is destroyed, although the queue exists.
+	std::optional<AddressSpace> closed{std::in_place, f.device};
+	Queue orphan{*closed};
+	closed.reset();
+	CHECK(orphan.tryExec(Fixture::batchAddress, {}) == ECANCELED);
+}
+
+void testMemory(const std::string &path) {
+	Fixture f{path};
+	constexpr uint64_t size = 64 << 20;
+	constexpr uint64_t address = 0x20'0000'0000;
+	for (bool cached : {true, false}) {
+		auto start = std::chrono::steady_clock::now();
+		Buffer buffer{f.device, size, cached};
+		auto created = std::chrono::steady_clock::now();
+		f.space.map(buffer, address);
+		auto bound = std::chrono::steady_clock::now();
+		f.queue.run(f.batch().store(address, 1).store(address + size - 4, 2).end());
+		CHECK(buffer.load(0) == 1 && buffer.load(size - 4) == 2);
+		f.space.bind({AddressSpace::unmapOp(address, size)});
+
+		using Milliseconds = std::chrono::duration<double, std::milli>;
+		std::println(
+		    "    {} MiB, {}: created in {:.1f} ms, bound in {:.1f} ms",
+		    size >> 20,
+		    cached ? "cached" : "write-combining",
+		    Milliseconds{created - start}.count(),
+		    Milliseconds{bound - created}.count()
+		);
+	}
+
+	// Closing the buffer does not take it away from the GPU.
+	std::optional<Buffer> buffer{std::in_place, f.device, pageSize, false};
+	Buffer result{f.device, pageSize, true};
+	buffer->store(0, 0xABCD);
+	f.space.map(*buffer, address);
+	f.space.map(result, address + pageSize);
+	buffer.reset();
+	Buffer reuse{f.device, pageSize, false};
+	f.queue.run(f.batch().copy(address + pageSize, address).end());
+	CHECK(result.load(0) == 0xABCD);
+}
+
+// Clients that use the same addresses at the same time.
+void testIsolation(const std::string &path) {
+	constexpr int numClients = 4;
+	constexpr uint32_t numSteps = 1000;
+	std::vector<pid_t> clients;
+	for (uint32_t client = 0; client < numClients; client++) {
+		auto pid = fork();
+		CHECK(pid >= 0);
+		if (pid) {
+			clients.push_back(pid);
+			continue;
+		}
+
+		int status = 0;
+		try {
+			Fixture f{path};
+			Buffer buffer{f.device, pageSize, true};
+			constexpr uint64_t address = 0x3000'0000;
+			f.space.map(buffer, address);
+			for (uint32_t i = 0; i < numSteps; i++) {
+				const uint32_t value = client << 24 | i;
+				f.queue.run(f.batch().store(address, value).copy(address + 4, address).end());
+				CHECK(buffer.load(0) == value && buffer.load(4) == value);
+			}
+		} catch (const std::exception &e) {
+			std::println("    client {}: {}", client, e.what());
+			status = 1;
+		}
+		fflush(stdout);
+		_exit(status);
+	}
+
+	bool good = true;
+	for (auto pid : clients) {
+		int status;
+		CHECK(waitpid(pid, &status, 0) == pid);
+		good &= WIFEXITED(status) && !WEXITSTATUS(status);
+	}
+	CHECK(good);
+}
+
+// Clients that exit without cleaning up, while the GPU is busy.
+void testExit(const std::string &path) {
+	for (int i = 0; i < 20; i++) {
+		auto pid = fork();
+		CHECK(pid >= 0);
+		if (!pid) {
+			try {
+				Fixture f{path};
+				Buffer buffer{f.device, pageSize, true};
+				f.space.map(buffer, 0x3000'0000);
+				auto batch = f.batch().store(0x3000'0000, 1).end();
+				for (int j = 0; j < 200; j++)
+					f.queue.exec(batch, {});
+				_exit(0);
+			} catch (const std::exception &e) {
+				std::println("    {}", e.what());
+			}
+			fflush(stdout);
+			_exit(1);
+		}
+		int status;
+		CHECK(waitpid(pid, &status, 0) == pid);
+		CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	}
+	testStore(path);
+}
+
+struct Test {
+	const char *name;
+	void (*run)(const std::string &path);
+};
+
+constexpr Test tests[] = {
+    {"query", testQuery},
+    {"store", testStore},
+    {"rebind", testRebind},
+    {"partial-unbind", testPartialUnbind},
+    {"large-pages", testLargePages},
+    {"many-batches", testManyBatches},
+    {"syncs", testSyncs},
+    {"errors", testErrors},
+    {"memory", testMemory},
+    {"isolation", testIsolation},
+    {"exit", testExit},
+};
+
+} // namespace
+
+int main(int argc, char **argv) {
+	std::string path = "/dev/dri/renderD128";
+	std::vector<std::string> selected;
+	for (int i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "-d") && i + 1 < argc)
+			path = argv[++i];
+		else
+			selected.emplace_back(argv[i]);
+	}
+
+	int numFailed = 0;
+	for (const auto &test : tests) {
+		if (!selected.empty() && !std::ranges::contains(selected, test.name))
+			continue;
+		std::println("{}", test.name);
+		fflush(stdout);
+		try {
+			test.run(path);
+			std::println("    ok");
+		} catch (const std::exception &e) {
+			std::println("    FAILED: {}", e.what());
+			numFailed++;
+		}
+		fflush(stdout);
+	}
+	std::println("xe-tests: {}", numFailed ? "some tests have failed" : "all tests have passed");
+	return numFailed != 0;
+}
