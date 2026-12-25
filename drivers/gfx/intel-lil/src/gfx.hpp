@@ -70,6 +70,8 @@ private:
 	async::detached handleInterrupts(helix::UniqueDescriptor irq);
 	// Handles what one of the two gtInterrupts registers reports.
 	void handleGtInterrupts(unsigned int bank);
+	// Lets the GuC control the frequency of the GT; false if it does not.
+	async::result<bool> startFrequencyControl();
 	// Marks the GT as unusable and logs its state.
 	async::detached failGt();
 	// Logs what the GuC has logged.
@@ -88,6 +90,8 @@ private:
 	size_t hwconfigSize_ = 0;
 	GttBuffer gucRequests_;
 	GttBuffer gucResponses_;
+	// What the GuC shares about its control of the frequency.
+	GttBuffer frequencyData_;
 
 	arch::mem_space regs_;
 	std::optional<GucChannel> gucChannel_;

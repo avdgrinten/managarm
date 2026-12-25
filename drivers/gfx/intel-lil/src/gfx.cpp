@@ -264,6 +264,18 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 		lil_crtc->shutdown(_gpu, lil_crtc);
 	}
 
+	if (gtUsable_) {
+		LilGtFrequencies f;
+		_gpu->gt_frequencies(_gpu, &f);
+		std::println(
+		    "gfx/intel-lil: gt: running at {} MHz of {} MHz, from {} MHz to {} MHz",
+		    f.actual,
+		    f.requested,
+		    f.lowest,
+		    f.highest
+		);
+	}
+
 	lilLock.unlock();
 
 	auto config = createConfiguration();

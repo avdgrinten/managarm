@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <print>
@@ -28,6 +29,53 @@ constexpr uint64_t identityTimeout = 100'000;
 // Linux: xe_hw_engine_types.h, XE_ENGINE_CLASS_OTHER, and xe_irq_regs.h, OTHER_GUC_INSTANCE
 constexpr uint8_t otherClass = 4;
 constexpr uint8_t gucInstance = 0;
+
+// Frequency control (SLPC) of the GuC. Linux: abi/guc_actions_slpc_abi.h
+namespace slpc {
+
+constexpr uint32_t action = 0x3003;
+
+enum class Event : uint8_t {
+	reset = 0,
+	queryTaskState = 5,
+	setParameter = 6,
+};
+
+enum class Parameter : uint32_t {
+	enableDcc = 4,
+	disableDcc = 5,
+	minFrequency = 6,
+	maxFrequency = 7,
+	strategies = 26,
+	powerProfile = 27,
+};
+
+constexpr uint32_t optimizeForCompute = 1u << 0;
+constexpr uint32_t baseProfile = 0;
+
+enum class State : uint32_t {
+	running = 3,
+};
+
+struct SharedData {
+	uint32_t size;
+	State state;
+	uint32_t displayData;
+	uint32_t reserved0[29];
+	uint32_t taskStatus;
+	// Bytes with the maximal and the minimal frequency, in 50/3 MHz, and two for another domain.
+	uint32_t frequencies;
+	uint32_t reserved1[2014];
+};
+static_assert(offsetof(SharedData, taskStatus) == 128 && sizeof(SharedData) == 8192);
+
+// Linux: xe_guc_pc.c, SLPC_RESET_EXTENDED_TIMEOUT_MS
+constexpr uint64_t startTimeout = 1'000'000'000;
+constexpr uint64_t startPollInterval = 1'000'000;
+
+unsigned int toMhz(uint8_t ratio) { return (ratio * 50 + 1) / 3; }
+
+} // namespace slpc
 
 // Empty if the file cannot be read.
 std::vector<std::byte> readFile(const std::string &path) {
@@ -117,6 +165,8 @@ async::result<void> GfxDevice::startGt() {
 	gucRequests_ = co_await allocate(buffers.requests);
 	gucResponses_ = co_await allocate(buffers.responses);
 	buffers.fault_queues_dma = dmaSpace_.iova_of(gucFaultQueues_.pages.view());
+	// guc_load() also makes the GuC notice new GTT entries, so this one is already mapped as well.
+	frequencyData_ = co_await allocateGttBuffer(sizeof(slpc::SharedData), 0, patCoherent);
 	memcpy(buffers.firmware.data, firmware.data(), firmware.size());
 
 	err = _gpu->guc_load(_gpu, &buffers, &hwconfigSize_);
@@ -141,10 +191,9 @@ async::result<void> GfxDevice::startGt() {
 	);
 	// From here on, failGt() may clear this at any time.
 	gtUsable_ = true;
-	if (!co_await setupInterrupts()) {
-		gtUsable_ = false;
-		co_return;
-	}
+	bool working = co_await setupInterrupts() && co_await startFrequencyControl();
+	if (!working && gtUsable_)
+		failGt();
 	if (gtUsable_)
 		std::println("gfx/intel-lil: gt: the GuC is running");
 }
@@ -255,6 +304,72 @@ void GfxDevice::handleGtInterrupts(unsigned int bank) {
 
 	if (gucMessage)
 		gucChannel_->receive();
+}
+
+// Linux: xe_guc_pc.c, xe_guc_pc_start()
+async::result<bool> GfxDevice::startFrequencyControl() {
+	auto shared = static_cast<slpc::SharedData *>(frequencyData_.pages.view().data());
+	shared->size = sizeof(slpc::SharedData);
+
+	auto send = [&](slpc::Event event, uint32_t first, uint32_t second) -> async::result<bool> {
+		constexpr uint32_t numArguments = 2;
+		std::array<uint32_t, 4> message{
+		    slpc::action, uint32_t{std::to_underlying(event)} << 8 | numArguments, first, second
+		};
+		co_return (co_await gucChannel_->request(message)).has_value();
+	};
+	// The channel logs what the GuC rejects; none of the parameters is essential.
+	auto setParameter = [&](slpc::Parameter parameter, uint32_t value) -> async::result<void> {
+		co_await send(slpc::Event::setParameter, std::to_underlying(parameter), value);
+	};
+
+	if (!co_await send(slpc::Event::reset, frequencyData_.address, 0))
+		co_return false;
+	std::atomic_ref state{shared->state};
+	uint64_t waited = 0;
+	while (state.load() != slpc::State::running) {
+		if (waited >= slpc::startTimeout) {
+			std::println(
+			    "gfx/intel-lil: gt: frequency control does not start (state {})",
+			    std::to_underlying(state.load())
+			);
+			co_return false;
+		}
+		co_await helix::sleepFor(slpc::startPollInterval);
+		waited += slpc::startPollInterval;
+	}
+
+	// Linux: pc_modify_defaults()
+	co_await setParameter(slpc::Parameter::enableDcc, 0);
+	co_await setParameter(slpc::Parameter::disableDcc, 1);
+
+	// The GuC's own limits may only be reachable by overclocking. Linux: pc_adjust_freq_bounds()
+	if (!co_await send(slpc::Event::queryTaskState, frequencyData_.address, 0))
+		co_return false;
+	auto limits = std::atomic_ref{shared->frequencies}.load();
+	auto maxFrequency = slpc::toMhz(limits & 0xFF);
+	auto minFrequency = slpc::toMhz((limits >> 8) & 0xFF);
+	LilGtFrequencies hardware;
+	_gpu->gt_frequencies(_gpu, &hardware);
+	if (maxFrequency > hardware.highest) {
+		maxFrequency = hardware.highest;
+		co_await setParameter(slpc::Parameter::maxFrequency, hardware.highest);
+	}
+	if (minFrequency > hardware.highest) {
+		minFrequency = hardware.highest;
+		co_await setParameter(slpc::Parameter::minFrequency, hardware.highest);
+	}
+
+	co_await setParameter(slpc::Parameter::strategies, slpc::optimizeForCompute);
+	co_await setParameter(slpc::Parameter::powerProfile, slpc::baseProfile);
+
+	std::println(
+	    "gfx/intel-lil: gt: frequency control is running, from {} MHz to {} MHz, tasks {:#x}",
+	    minFrequency,
+	    maxFrequency,
+	    std::atomic_ref{shared->taskStatus}.load()
+	);
+	co_return true;
 }
 
 async::detached GfxDevice::failGt() {
