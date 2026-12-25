@@ -11,6 +11,8 @@
 
 #include <lil/intel.h>
 
+#include "guc-channel.hpp"
+
 // The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
 // caches, so scanout is uncached.
 inline constexpr uint8_t patCoherent = 2;
@@ -63,6 +65,13 @@ private:
 
 	// Starts the GuC, without which the GPU can only be used for the display.
 	async::result<void> startGt();
+	// Routes the interrupts of the GuC to the driver; false if the GPU cannot raise any.
+	async::result<bool> setupInterrupts();
+	async::detached handleInterrupts(helix::UniqueDescriptor irq);
+	// Handles what one of the two gtInterrupts registers reports.
+	void handleGtInterrupts(unsigned int bank);
+	// Marks the GT as unusable and logs its state.
+	async::detached failGt();
 	// Logs what the GuC has logged.
 	void dumpGucLog();
 
@@ -77,6 +86,11 @@ private:
 	// The table that describes the GPU to its drivers in userspace.
 	GttBuffer hwconfig_;
 	size_t hwconfigSize_ = 0;
+	GttBuffer gucRequests_;
+	GttBuffer gucResponses_;
+
+	arch::mem_space regs_;
+	std::optional<GucChannel> gucChannel_;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {

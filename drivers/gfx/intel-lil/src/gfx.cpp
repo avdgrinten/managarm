@@ -161,7 +161,9 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 		_gpu->vmem_map(_gpu, phys, i << 12, patCoherent);
 	}
 
-	// Nothing else calls into lil yet.
+	// startGt() enables the interrupts, whose handler may call into lil through failGt().
+	co_await lilMutex_.async_lock();
+	frg::unique_lock lilLock{frg::adopt_lock, lilMutex_};
 	co_await startGt();
 
 	for (size_t i = 0; i < _gpu->num_connectors; i++) {
@@ -261,6 +263,8 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 
 		lil_crtc->shutdown(_gpu, lil_crtc);
 	}
+
+	lilLock.unlock();
 
 	auto config = createConfiguration();
 	auto state = atomicState();
