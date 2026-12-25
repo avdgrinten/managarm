@@ -74,9 +74,8 @@ async::result<void> GfxDevice::destroyQueue(std::shared_ptr<QueueAllocation> all
 }
 
 async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
-	auto fence = co_await queue.submit(batch);
-	if (!fence)
-		co_return false;
+	auto fence = std::make_shared<drm_core::Fence>(queue.fenceContext());
+	co_await queue.submit(batch, fence);
 
 	{
 		async::cancellation_event cancelWait;

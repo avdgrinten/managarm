@@ -83,7 +83,7 @@ async::result<bool> ExecQueue::start() {
 }
 
 // Linux: submit_exec_queue()
-async::result<std::shared_ptr<drm_core::Fence>> ExecQueue::submit(uint32_t batch) {
+async::result<void> ExecQueue::submit(uint32_t batch, std::shared_ptr<drm_core::Fence> fence) {
 	co_await submitMutex_.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
 
@@ -91,18 +91,18 @@ async::result<std::shared_ptr<drm_core::Fence>> ExecQueue::submit(uint32_t batch
 		auto oldest = pendingJobs_.front().fence;
 		co_await oldest->wait();
 	}
-	if (failed_)
-		co_return nullptr;
+	if (failed_) {
+		fence->signal();
+		co_return;
+	}
 
-	auto fence = std::make_shared<drm_core::Fence>(fenceContext_);
-	pendingJobs_.push_back({context_.emitJob(batch), fence});
+	pendingJobs_.push_back({context_.emitJob(batch), std::move(fence)});
 
 	// The first job also gets the context scheduled.
 	const uint32_t message[] = {std::to_underlying(Action::schedule), id_};
 	bool sent = scheduled_ ? co_await channel_.send(message) : co_await setScheduling(true);
 	if (!sent)
 		fail();
-	co_return fence;
 }
 
 async::result<bool> ExecQueue::stop() {
