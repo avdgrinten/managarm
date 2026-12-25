@@ -47,10 +47,16 @@ constexpr uint16_t patGpuCacheCoherent = 1;
 constexpr uint16_t patCoherent = 2;
 constexpr uint16_t patUncached = 3;
 constexpr uint16_t patScanout = 6;
+// These compress memory. ANV uses the first two.
+constexpr uint16_t patCompressed = 9;
+constexpr uint16_t patCompressedScanout = 11;
+constexpr uint16_t patCompressedCoherent = 16;
 
 // Newer than the xe_drm.h of Managarm's linux-headers.
 // DRM_XE_EXEC_QUEUE_SET_DISABLE_STATE_CACHE_PERF_FIX
 constexpr uint32_t setDisableStateCachePerfFix = 6;
+// DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION
+constexpr uint32_t createNoCompression = 1u << 3;
 
 #define CHECK(condition)                                                                           \
 	do {                                                                                           \
@@ -99,7 +105,7 @@ struct Device {
 
 struct Buffer {
 	// Whether the CPU caches the buffer.
-	Buffer(const Device &device, uint64_t size, bool cached, uint32_t vm = 0)
+	Buffer(const Device &device, uint64_t size, bool cached, uint32_t vm = 0, uint32_t flags = 0)
 	: device{device},
 	  size{size},
 	  pat{cached ? patGpuCacheCoherent : patGpuCache} {
@@ -107,6 +113,7 @@ struct Buffer {
 		create.size = size;
 		create.placement = 1;
 		create.vm_id = vm;
+		create.flags = flags;
 		create.cpu_caching = cached ? DRM_XE_GEM_CPU_CACHING_WB : DRM_XE_GEM_CPU_CACHING_WC;
 		device.doIoctl("GEM_CREATE", DRM_IOCTL_XE_GEM_CREATE, &create);
 		handle = create.handle;
@@ -825,13 +832,108 @@ void testErrors(const std::string &path) {
 	CHECK(orphan.tryExec(Fixture::batchAddress, {}) == ECANCELED);
 }
 
+// Memory can only be compressed if the driver clears its metadata before. The command streamer does
+// not compress anything itself, so this does not find metadata that is left from earlier.
+void testCompression(const std::string &path) {
+	Fixture f{path};
+	Buffer result{f.device, pageSize, true};
+	constexpr uint64_t resultAddress = 0x1000'0000;
+	constexpr uint64_t address = 0x20'0000'0000;
+	f.space.map(result, resultAddress);
+
+	auto tryMap = [&](Buffer &buffer, uint16_t pat) {
+		buffer.pat = pat;
+		return f.space.tryBind({AddressSpace::mapOp(buffer, address, 0, buffer.size)}, {});
+	};
+	for (bool cached : {false, true}) {
+		Buffer never{f.device, pageSize, cached, 0, createNoCompression};
+		CHECK(tryMap(never, never.pat) == 0);
+		for (auto pat : {patCompressed, patCompressedScanout, patCompressedCoherent})
+			CHECK(tryMap(never, pat) == EINVAL);
+	}
+	{
+		// The GPU would miss what is in the CPU's caches.
+		Buffer cached{f.device, pageSize, true};
+		CHECK(tryMap(cached, patCompressed) == EINVAL);
+	}
+
+	constexpr std::pair<bool, uint16_t> modes[] = {
+	    {false, patCompressed},
+	    {false, patCompressedScanout},
+	    {false, patCompressedCoherent},
+	    {true, patCompressedCoherent},
+	};
+	// The driver clears the metadata of up to 4 MiB at once.
+	constexpr uint64_t part = 4 << 20;
+	for (uint64_t size : {pageSize, part, 2 * part + pageSize}) {
+		for (auto [cached, pat] : modes) {
+			Buffer buffer{f.device, size, cached};
+			buffer.pat = pat;
+			f.space.map(buffer, address);
+
+			// All of the buffer is zeroed, and keeps what is written.
+			std::vector<uint64_t> offsets;
+			for (auto offset :
+			     {uint64_t{0}, pageSize, part - 4, part, part + pageSize, 2 * part, size - 4}) {
+				if (offset < size && !std::ranges::contains(offsets, offset))
+					offsets.push_back(offset);
+			}
+			auto batch = f.batch();
+			for (uint32_t i = 0; i < offsets.size(); i++) {
+				result.store(8 * i, ~0u);
+				batch.copy(resultAddress + 8 * i, address + offsets[i])
+				    .store(address + offsets[i], i + 1)
+				    .copy(resultAddress + 8 * i + 4, address + offsets[i]);
+			}
+			f.queue.run(batch.end());
+			for (uint32_t i = 0; i < offsets.size(); i++) {
+				CHECK(!result.load(8 * i));
+				CHECK(result.load(8 * i + 4) == i + 1);
+			}
+			f.space.bind({AddressSpace::unmapOp(address, size)});
+		}
+	}
+
+	// Several clients that create buffers at the same time.
+	std::vector<pid_t> clients;
+	for (int client = 0; client < 4; client++) {
+		auto pid = fork();
+		CHECK(pid >= 0);
+		if (pid) {
+			clients.push_back(pid);
+			continue;
+		}
+		int status = 0;
+		try {
+			Device device{path};
+			for (uint64_t i = 1; i <= 100; i++)
+				Buffer{device, i % 8 * 16 * pageSize + pageSize, i % 2 == 0};
+		} catch (const std::exception &e) {
+			std::println("    client {}: {}", client, e.what());
+			status = 1;
+		}
+		fflush(stdout);
+		_exit(status);
+	}
+	bool good = true;
+	for (auto pid : clients) {
+		int status;
+		CHECK(waitpid(pid, &status, 0) == pid);
+		good &= WIFEXITED(status) && !WEXITSTATUS(status);
+	}
+	CHECK(good && !f.queue.banned());
+}
+
 void testMemory(const std::string &path) {
 	Fixture f{path};
 	constexpr uint64_t size = 64 << 20;
 	constexpr uint64_t address = 0x20'0000'0000;
-	for (bool cached : {true, false}) {
+	constexpr std::pair<bool, uint32_t> modes[] = {
+	    {true, createNoCompression}, {false, createNoCompression}, {true, 0}, {false, 0}
+	};
+	for (auto [cached, flags] : modes) {
 		auto start = std::chrono::steady_clock::now();
-		Buffer buffer{f.device, size, cached};
+		Buffer buffer{f.device, size, cached, 0, flags};
 		auto created = std::chrono::steady_clock::now();
 		f.space.map(buffer, address);
 		auto bound = std::chrono::steady_clock::now();
@@ -841,9 +943,10 @@ void testMemory(const std::string &path) {
 
 		using Milliseconds = std::chrono::duration<double, std::milli>;
 		std::println(
-		    "    {} MiB, {}: created in {:.1f} ms, bound in {:.1f} ms",
+		    "    {} MiB, {}{}: created in {:.1f} ms, bound in {:.1f} ms",
 		    size >> 20,
 		    cached ? "cached" : "write-combining",
+		    flags & createNoCompression ? "" : ", can be compressed",
 		    Milliseconds{created - start}.count(),
 		    Milliseconds{bound - created}.count()
 		);
@@ -1286,6 +1389,7 @@ constexpr Test tests[] = {
     {"many-batches", testManyBatches},
     {"syncs", testSyncs},
     {"errors", testErrors},
+    {"compression", testCompression},
     {"memory", testMemory},
     {"isolation", testIsolation},
     {"exit", testExit},
