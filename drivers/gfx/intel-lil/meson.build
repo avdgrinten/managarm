@@ -6,6 +6,7 @@ lil_dep = dependency('lil', method: 'pkg-config')
 
 src = files(
 	'src/gfx.cpp',
+	'src/gt.cpp',
 	'src/main.cpp',
 	'src/imports.cpp',
 )

@@ -11,6 +11,13 @@
 
 #include <lil/intel.h>
 
+// The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
+// caches, so scanout is uncached.
+inline constexpr uint8_t patCoherent = 2;
+inline constexpr uint8_t patUncached = 3;
+
+const char *lilErrorName(LilError err);
+
 struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevice> {
 	std::unique_ptr<drm_core::Configuration> createConfiguration() override;
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> createDumb(uint32_t width,
@@ -26,13 +33,14 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 
 private:
 	static constexpr uint64_t gtVaBase = 0x8000'0000;
+	static constexpr unsigned int gtVaOrder = 30;
 
 	protocols::hw::Device _hwDevice;
 	// The GPU address space of the GTT. Without an aperture, buffers for scanout get the first 2 GiB.
 	range_allocator _vramAllocator;
 	// The addresses of the buffers that the GuC and the engines access through the GTT. The GuC
 	// reaches neither the lowest 8 MiB nor anything from 0xFEE00000 on.
-	range_allocator gtVaAllocator_{30, 12, gtVaBase};
+	range_allocator gtVaAllocator_{gtVaOrder, 12, gtVaBase};
 	LilGpu *_gpu;
 	uint16_t _pchDevId;
 	helix::UniqueDescriptor apertureHandle_;
@@ -42,6 +50,33 @@ private:
 	arch::dma_buffer gttScratch_;
 	// The address that unused GTT entries point to.
 	uintptr_t gttScratchPhys_ = 0;
+
+	// Memory that the GuC and the engines access through the GTT.
+	struct GttBuffer {
+		helix::UniqueDescriptor memory;
+		arch::imported_dma_buffer pages;
+		GpuAddr address = 0;
+	};
+
+	// The flags are those of helAllocateMemory().
+	async::result<GttBuffer> allocateGttBuffer(size_t size, uint32_t flags, uint8_t patIndex);
+
+	// Starts the GuC, without which the GPU can only be used for the display.
+	async::result<void> startGt();
+	// Logs what the GuC has logged.
+	void dumpGucLog();
+
+	// Whether the engines can be used.
+	bool gtUsable_ = false;
+
+	// The buffers of the GuC, which it may access from startGt() on.
+	GttBuffer gucFirmware_;
+	GttBuffer gucAds_;
+	GttBuffer gucLog_;
+	GttBuffer gucFaultQueues_;
+	// The table that describes the GPU to its drivers in userspace.
+	GttBuffer hwconfig_;
+	size_t hwconfigSize_ = 0;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {

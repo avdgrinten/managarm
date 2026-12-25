@@ -47,11 +47,6 @@ constexpr uint32_t opaqueFormat(uint32_t format) {
 	}
 }
 
-// The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
-// caches, so scanout is uncached.
-constexpr uint8_t patCoherent = 2;
-constexpr uint8_t patUncached = 3;
-
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
 constexpr int lilSyncNegative = 1;
@@ -84,6 +79,8 @@ drm_mode_modeinfo toDrmMode(const LilModeInfo &lil) {
 	return r;
 }
 
+} // namespace
+
 const char *lilErrorName(LilError err) {
 	switch (err) {
 		case LIL_SUCCESS:
@@ -99,8 +96,6 @@ const char *lilErrorName(LilError err) {
 	}
 	return "unknown error";
 }
-
-} // namespace
 
 bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	return lil.clock == drm.clock && lil.hactive == drm.hdisplay
@@ -165,6 +160,9 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	for (size_t i = 0; i < _gpu->gtt_size / 8; i++) {
 		_gpu->vmem_map(_gpu, phys, i << 12, patCoherent);
 	}
+
+	// Nothing else calls into lil yet.
+	co_await startGt();
 
 	for (size_t i = 0; i < _gpu->num_connectors; i++) {
 		LilConnector *lil_con = &_gpu->connectors[i];
