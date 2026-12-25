@@ -10,18 +10,19 @@
 // Linux v7.3: drivers/gpu/drm/xe/xe_vm.c
 
 AddressSpace::AddressSpace(
-    uint32_t id, PageTablePool &pool, PageTables tables, Operations operations
+    uint32_t id, PageTablePool &pool, PageTables tables, Operations operations, bool scratchPages
 )
 : id_{id},
   pool_{pool},
   tables_{std::move(tables)},
-  operations_{std::move(operations)} {}
+  operations_{std::move(operations)},
+  hasScratchPages_{scratchPages} {}
 
 async::result<std::unique_ptr<AddressSpace>>
-AddressSpace::create(uint32_t id, PageTablePool &pool, Operations operations) {
-	auto tables = co_await PageTables::create(pool);
+AddressSpace::create(uint32_t id, PageTablePool &pool, Operations operations, bool scratchPages) {
+	auto tables = co_await PageTables::create(pool, scratchPages);
 	co_return std::unique_ptr<AddressSpace>{
-	    new AddressSpace{id, pool, std::move(tables), std::move(operations)}
+	    new AddressSpace{id, pool, std::move(tables), std::move(operations), scratchPages}
 	};
 }
 
@@ -33,7 +34,8 @@ async::result<void> AddressSpace::bind(std::vector<BindOperation> operations) {
 	for (auto &operation : operations)
 		co_await std::visit([&](auto &o) { return apply(o, unbound); }, operation);
 
-	// The GPU does not remember that nothing was mapped, so new entries need no invalidation.
+	// New entries need no invalidation: the GPU does not remember that nothing was mapped, and it
+	// forgets scratch pages before each job.
 	if (unbound.stale.start < unbound.stale.end)
 		co_await release(unbound);
 }

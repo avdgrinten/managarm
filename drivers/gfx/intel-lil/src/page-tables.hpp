@@ -31,6 +31,8 @@ struct PageTable {
 	// Uncached, so that only the copy below is read.
 	uint64_t *mapping = nullptr;
 	std::array<uint64_t, numEntries> entries{};
+	// What entries are where nothing is mapped.
+	uint64_t emptyEntry = 0;
 	size_t numUsed = 0;
 	// The tables that the entries refer to. Empty at the lowest level.
 	std::vector<std::unique_ptr<PageTable>> children;
@@ -53,8 +55,8 @@ class PageTablePool {
 public:
 	PageTablePool(arch::dma_realm &realm, arch::dma_space &space) : realm_{realm}, space_{space} {}
 
-	// Returns an empty table.
-	async::result<std::unique_ptr<PageTable>> allocate();
+	// Returns a table whose entries are all empty.
+	async::result<std::unique_ptr<PageTable>> allocate(uint64_t emptyEntry);
 	// Takes back a table that the GPU does not access anymore, with all tables below it.
 	async::result<void> free(std::unique_ptr<PageTable> table);
 
@@ -81,12 +83,15 @@ private:
 class PageTables {
 public:
 	static constexpr unsigned int addressBits = 48;
+	static constexpr unsigned int numLevels = 5;
 	static constexpr uint64_t pageSize = 0x1000;
 
 	// How many tables a call of map() or mapNull() for that size can allocate.
 	static uint64_t maxTablesFor(uint64_t size, bool null);
 
-	static async::result<PageTables> create(PageTablePool &pool);
+	// With scratch pages, everything that is not mapped consists of null pages. The GPU remembers
+	// these, so that it does not see new mappings before its TLB is invalidated.
+	static async::result<PageTables> create(PageTablePool &pool, bool scratchPages);
 
 	// What the root would be as an entry of another table.
 	uint64_t rootEntry() const;
@@ -104,7 +109,7 @@ public:
 	async::result<void> destroy();
 
 private:
-	PageTables(PageTablePool &pool, std::unique_ptr<PageTable> root);
+	explicit PageTables(PageTablePool &pool);
 
 	async::result<void> mapRun(uint64_t address, MemoryRun run, PageAttributes attributes);
 	// Clears the entries for the addresses from start to end in a table that maps those from base
@@ -123,4 +128,8 @@ private:
 
 	PageTablePool *pool_;
 	std::unique_ptr<PageTable> root_;
+	// What empty entries are, by the level of the table.
+	std::array<uint64_t, numLevels> emptyEntries_{};
+	// What empty entries of the upper levels refer to: tables that only have empty entries.
+	std::vector<std::unique_ptr<PageTable>> scratchTables_;
 };

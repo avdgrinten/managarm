@@ -204,7 +204,7 @@ private:
 	bool offersEngines() const { return _gpu->guc_firmware; }
 
 	// Null if there are too many already.
-	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace();
+	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace(bool scratchPages);
 	async::detached destroyAddressSpace(std::unique_ptr<AddressSpace> space);
 	// Destroys the queue. Jobs that are not done yet are aborted.
 	async::detached retireClientQueue(std::shared_ptr<ClientQueue> queue);

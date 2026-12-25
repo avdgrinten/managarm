@@ -17,7 +17,7 @@ namespace {
 
 // Tables of the lowest level, 0, have entries for pages of 4 KiB. Linux: xe_pci.c, ptl_desc,
 // vm_max_level
-constexpr unsigned int rootLevel = 4;
+constexpr unsigned int rootLevel = PageTables::numLevels - 1;
 // Entries up to this level can refer to pages instead of tables. Linux: xe_pt.c, MAX_HUGEPTE_LEVEL
 constexpr unsigned int maxPageLevel = 2;
 
@@ -40,6 +40,9 @@ constexpr uint64_t patBit3 = uint64_t{1} << 62;
 // The GPU does not snoop when it reads tables, so they are uncached for it and for the CPU. Linux:
 // xe_vm.c, pde_pat_index()
 constexpr uint64_t tableEntryFlags = present | writable | patBit0 | patBit1;
+
+// Linux: xe_pt.c, __xe_pt_empty_pte(), with XE_CACHE_WB
+constexpr PageAttributes scratchAttributes{.patIndex = 2, .null = true};
 
 constexpr unsigned int shiftOf(unsigned int level) { return 12 + 9 * level; }
 // The size of what an entry maps.
@@ -94,7 +97,7 @@ Pacer pacer;
 void flushWrites() { _mm_sfence(); }
 
 void setEntry(PageTable &table, size_t index, uint64_t entry) {
-	table.numUsed += (entry != 0) - (table.entries[index] != 0);
+	table.numUsed += (entry != table.emptyEntry) - (table.entries[index] != table.emptyEntry);
 	table.entries[index] = entry;
 	std::atomic_ref{table.mapping[index]}.store(entry, std::memory_order_relaxed);
 }
@@ -107,11 +110,18 @@ void setChild(PageTable &table, size_t index, std::unique_ptr<PageTable> child) 
 
 } // namespace
 
-async::result<std::unique_ptr<PageTable>> PageTablePool::allocate() {
+async::result<std::unique_ptr<PageTable>> PageTablePool::allocate(uint64_t emptyEntry) {
 	while (free_.empty())
 		co_await addChunk();
 	auto table = std::move(free_.back());
 	free_.pop_back();
+	if (table->emptyEntry != emptyEntry) {
+		for (size_t i = 0; i < PageTable::numEntries; i++)
+			setEntry(*table, i, emptyEntry);
+		table->emptyEntry = emptyEntry;
+		table->numUsed = 0;
+		co_await pacer.wrote(PageTable::numEntries);
+	}
 	co_return table;
 }
 
@@ -123,8 +133,8 @@ async::result<void> PageTablePool::free(std::unique_ptr<PageTable> table) {
 	table->children.clear();
 	co_await pacer.wrote(table->numUsed);
 	for (size_t i = 0; table->numUsed; i++) {
-		if (table->entries[i])
-			setEntry(*table, i, 0);
+		if (table->entries[i] != table->emptyEntry)
+			setEntry(*table, i, table->emptyEntry);
 	}
 	free_.push_back(std::move(table));
 }
@@ -150,9 +160,7 @@ async::result<void> PageTablePool::addChunk() {
 	chunks_.push_back(std::move(chunk));
 }
 
-PageTables::PageTables(PageTablePool &pool, std::unique_ptr<PageTable> root)
-: pool_{&pool},
-  root_{std::move(root)} {}
+PageTables::PageTables(PageTablePool &pool) : pool_{&pool} {}
 
 uint64_t PageTables::maxTablesFor(uint64_t size, bool null) {
 	uint64_t count = 0;
@@ -164,16 +172,29 @@ uint64_t PageTables::maxTablesFor(uint64_t size, bool null) {
 	return count;
 }
 
-async::result<PageTables> PageTables::create(PageTablePool &pool) {
-	auto root = co_await pool.allocate();
-	root->children.resize(PageTable::numEntries);
-	co_return PageTables{pool, std::move(root)};
+// Linux: xe_vm.c, xe_vm_create_scratch()
+async::result<PageTables> PageTables::create(PageTablePool &pool, bool scratchPages) {
+	PageTables tables{pool};
+	if (scratchPages) {
+		for (unsigned int level = 0; level < numLevels; level++) {
+			if (level <= maxPageLevel) {
+				tables.emptyEntries_[level] = pageEntry(0, level, scratchAttributes);
+				continue;
+			}
+			auto table = co_await pool.allocate(tables.emptyEntries_[level - 1]);
+			tables.emptyEntries_[level] = table->address | tableEntryFlags;
+			tables.scratchTables_.push_back(std::move(table));
+		}
+	}
+	tables.root_ = co_await tables.allocateTable(rootLevel);
+	flushWrites();
+	co_return tables;
 }
 
 uint64_t PageTables::rootEntry() const { return root_->address | tableEntryFlags; }
 
 async::result<std::unique_ptr<PageTable>> PageTables::allocateTable(unsigned int level) {
-	auto table = co_await pool_->allocate();
+	auto table = co_await pool_->allocate(emptyEntries_[level]);
 	if (level)
 		table->children.resize(PageTable::numEntries);
 	co_return table;
@@ -209,7 +230,7 @@ async::result<void> PageTables::mapRun(uint64_t address, MemoryRun run, PageAttr
 		for (unsigned int level = rootLevel; level > pageLevel; level--) {
 			auto index = indexOf(address, level);
 			if (!table->children[index]) {
-				assert(!table->entries[index]);
+				assert(table->entries[index] == table->emptyEntry);
 				setChild(*table, index, co_await allocateTable(level - 1));
 			}
 			table = table->children[index].get();
@@ -220,7 +241,7 @@ async::result<void> PageTables::mapRun(uint64_t address, MemoryRun run, PageAttr
 		auto size = sizeOf(pageLevel);
 		const auto first = index;
 		do {
-			assert(!table->entries[index]);
+			assert(table->entries[index] == table->emptyEntry);
 			setEntry(
 			    *table, index, pageEntry(attributes.null ? 0 : run.address, pageLevel, attributes)
 			);
@@ -252,7 +273,7 @@ async::result<void> PageTables::clear(
 	const auto size = sizeOf(level);
 	size_t numCleared = 0;
 	for (size_t index = (start - base) / size; base + index * size < end; index++) {
-		if (!table.entries[index])
+		if (table.entries[index] == table.emptyEntry)
 			continue;
 
 		const auto entryStart = base + index * size;
@@ -279,7 +300,7 @@ async::result<void> PageTables::clear(
 				continue;
 		}
 
-		setEntry(table, index, 0);
+		setEntry(table, index, table.emptyEntry);
 		addStale();
 		if (level && table.children[index])
 			stale.tables.push_back(std::move(table.children[index]));
@@ -300,4 +321,8 @@ async::result<void> PageTables::split(PageTable &table, unsigned int level, size
 	co_await pacer.wrote(PageTable::numEntries);
 }
 
-async::result<void> PageTables::destroy() { co_await pool_->free(std::move(root_)); }
+async::result<void> PageTables::destroy() {
+	co_await pool_->free(std::move(root_));
+	for (auto &table : scratchTables_)
+		co_await pool_->free(std::move(table));
+}

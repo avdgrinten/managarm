@@ -215,7 +215,8 @@ GfxDevice::ClientAddressSpace::~ClientAddressSpace() {
 	device->destroyAddressSpace(std::move(space));
 }
 
-async::result<std::shared_ptr<GfxDevice::ClientAddressSpace>> GfxDevice::createAddressSpace() {
+async::result<std::shared_ptr<GfxDevice::ClientAddressSpace>>
+GfxDevice::createAddressSpace(bool scratchPages) {
 	if (numAddressSpaces_ >= maxAddressSpaces)
 		co_return nullptr;
 	numAddressSpaces_++;
@@ -233,7 +234,8 @@ async::result<std::shared_ptr<GfxDevice::ClientAddressSpace>> GfxDevice::createA
 	        .leak = [this](
 	                    auto buffers
 	                ) { std::ranges::move(buffers, std::back_inserter(leakedClientBuffers_)); },
-	    }
+	    },
+	    scratchPages
 	);
 	co_return std::make_shared<ClientAddressSpace>(this, std::move(space));
 }
@@ -556,10 +558,12 @@ private:
 		managarm::fs::DrmXeVmCreateReply reply;
 		if (!self->gtUsable_) {
 			reply.set_error(Errors::CANCELED);
-		} else if (req.flags()) {
-			// TODO: Support DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE, which iris needs.
+		} else if (req.flags() & ~DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE) {
 			reply.set_error(Errors::ILLEGAL_ARGUMENT);
-		} else if (auto addressSpace = co_await self->createAddressSpace(); !addressSpace) {
+		} else if (auto addressSpace = co_await self->createAddressSpace(
+		               req.flags() & DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE
+		           );
+		           !addressSpace) {
 			reply.set_error(Errors::NO_MEMORY);
 		} else {
 			auto id = file.addressSpaceIds.allocate();

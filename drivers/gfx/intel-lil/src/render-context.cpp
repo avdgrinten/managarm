@@ -243,7 +243,8 @@ RenderContext::RenderContext(
 : memory_{memory},
   address_{address},
   imageSize_{imageSize},
-  hasAddressSpace_{addressSpace.has_value()} {
+  hasAddressSpace_{addressSpace.has_value()},
+  invalidateBeforeJobs_{addressSpace && addressSpace->invalidateBeforeJobs} {
 	assert(memory.size() >= memorySize(imageSize));
 	assert(!(address % pageSize));
 
@@ -348,7 +349,8 @@ uint32_t RenderContext::emitJob(const Job &job) {
 	    pipe_control::invalidateCommands | pipe_control::invalidateInstructions
 	        | pipe_control::invalidateTextures | pipe_control::invalidateVertices
 	        | pipe_control::invalidateConstants | pipe_control::invalidateState
-	        | pipe_control::writeQword | pipe_control::statusPage | pipe_control::stallCommands,
+	        | (invalidateBeforeJobs_ ? pipe_control::invalidateTlb : 0) | pipe_control::writeQword
+	        | pipe_control::statusPage | pipe_control::stallCommands,
 	    statusScratchOffset,
 	    0
 	);

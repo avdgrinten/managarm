@@ -104,6 +104,7 @@ inline constexpr uint32_t gtt = 1u << 24;
 // The address is an offset in the status page of the context.
 inline constexpr uint32_t statusPage = 1u << 21;
 inline constexpr uint32_t stallCommands = 1u << 20;
+inline constexpr uint32_t invalidateTlb = 1u << 18;
 inline constexpr uint32_t writeQword = 1u << 14;
 inline constexpr uint32_t flushRenderTargets = 1u << 12;
 inline constexpr uint32_t invalidateInstructions = 1u << 11;

@@ -27,6 +27,8 @@ struct ContextAddressSpace {
 	uint64_t root;
 	// Tells the address space apart from others in the TLB.
 	uint32_t id;
+	// Whether each job has to invalidate the TLB first.
+	bool invalidateBeforeJobs = false;
 };
 
 struct Job {
@@ -108,6 +110,7 @@ private:
 	uint32_t address_;
 	size_t imageSize_;
 	bool hasAddressSpace_;
+	bool invalidateBeforeJobs_;
 	// Where the next command goes, in bytes from the start of the ring.
 	uint32_t tail_ = 0;
 	uint32_t lastJob_ = 0;

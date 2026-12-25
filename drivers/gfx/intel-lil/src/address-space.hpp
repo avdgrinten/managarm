@@ -53,12 +53,14 @@ public:
 	};
 
 	static async::result<std::unique_ptr<AddressSpace>>
-	create(uint32_t id, PageTablePool &pool, Operations operations);
+	create(uint32_t id, PageTablePool &pool, Operations operations, bool scratchPages);
 
 	uint32_t id() const { return id_; }
-	ContextAddressSpace forContext() const { return {.root = tables_.rootEntry(), .id = id_}; }
+	ContextAddressSpace forContext() const {
+		return {.root = tables_.rootEntry(), .id = id_, .invalidateBeforeJobs = hasScratchPages_};
+	}
 
-	// Applies the operations in order. The GPU uses the result once this returns.
+	// Applies the operations in order. The jobs that start once this returns use the result.
 	async::result<void> bind(std::vector<BindOperation> operations);
 
 	// Unbinds everything, once no context uses the address space anymore. Returns false if the GPU
@@ -79,7 +81,13 @@ private:
 		std::vector<std::shared_ptr<drm_core::BufferObject>> buffers;
 	};
 
-	AddressSpace(uint32_t id, PageTablePool &pool, PageTables tables, Operations operations);
+	AddressSpace(
+	    uint32_t id,
+	    PageTablePool &pool,
+	    PageTables tables,
+	    Operations operations,
+	    bool scratchPages
+	);
 
 	async::result<void> apply(BindMemory &operation, Unbound &unbound);
 	async::result<void> apply(BindNull &operation, Unbound &unbound);
@@ -95,6 +103,7 @@ private:
 	PageTablePool &pool_;
 	PageTables tables_;
 	Operations operations_;
+	const bool hasScratchPages_;
 
 	// Held during bind(), until old entries are not used anymore.
 	async::mutex mutex_;
