@@ -92,7 +92,7 @@ private:
 
 	// Starts the GuC, without which the GPU can only be used for the display.
 	async::result<void> startGt();
-	// Routes the interrupts of the GuC and of the render engine to the driver; false if the GPU
+	// Routes the interrupts of the GuC and of the engines to the driver; false if the GPU
 	// cannot raise any.
 	async::result<bool> setupInterrupts();
 	async::detached handleInterrupts(helix::UniqueDescriptor irq);

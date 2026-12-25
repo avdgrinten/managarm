@@ -1,4 +1,3 @@
-#include <cassert>
 #include <print>
 #include <utility>
 
@@ -23,11 +22,11 @@ enum class Action : uint32_t {
 
 // Linux: abi/guc_scheduler_abi.h
 constexpr uint32_t registeredByDriver = 1u << 0;
-constexpr uint32_t classOf(LilEngine engine) {
-	assert(engine == LIL_ENGINE_RENDER);
-	return 0;
+constexpr uint32_t classOf(LilEngine engine) { return engine == LIL_ENGINE_RENDER ? 0 : 3; }
+// The engine of the class, as lil numbers them for the GuC.
+constexpr uint32_t instanceMask(LilEngine engine) {
+	return engine == LIL_ENGINE_COPY8 ? 1u << 1 : 1u << 0;
 }
-constexpr uint32_t firstInstance = 1u << 0;
 // Linux: xe_guc_submit.c, xe_exec_queue_prio_to_guc[]
 constexpr uint32_t gucPriority(QueuePriority priority) {
 	return priority == QueuePriority::low ? 3 : 2;
@@ -69,7 +68,7 @@ async::result<bool> ExecQueue::start() {
 	    registeredByDriver,
 	    id_,
 	    classOf(context_.engine()),
-	    firstInstance,
+	    instanceMask(context_.engine()),
 	    // The queue of work items, which only contexts of several engines have.
 	    0,
 	    0,
@@ -198,8 +197,9 @@ void ExecQueue::signalAll() {
 
 void ExecQueue::logState() const {
 	std::println(
-	    "gfx/intel-lil: gt: queue {} has {} pending jobs and is {}{}",
+	    "gfx/intel-lil: gt: queue {} of the {} engine has {} pending jobs and is {}{}",
 	    id_,
+	    engineName(context_.engine()),
 	    pendingJobs_.size(),
 	    scheduled_ ? "scheduled" : "not scheduled",
 	    banned_ ? ", but banned" : ""

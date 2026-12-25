@@ -45,7 +45,8 @@ struct Job {
 	// The address of the batch, in the address space of the context or, if that has none, in the
 	// GTT.
 	uint64_t batch;
-	// A qword that the job writes to the address space of the context once the batch is done.
+	// A qword that the job writes to the address space of the context once the batch is done. Only
+	// for the render engine.
 	std::optional<Write> finalWrite{};
 };
 
@@ -117,6 +118,7 @@ private:
 	void emitRenderInvalidation();
 	// Makes what the batch has written visible, and reports that the job is done.
 	void emitRenderCompletion(const Job &job, uint32_t number);
+	void emitCopyCompletion(const Job &job, uint32_t number);
 
 	// Writes to the ring, padded to a qword, but does not tell the engine.
 	void writeRing(std::span<const uint32_t> commands);

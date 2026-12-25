@@ -58,9 +58,13 @@ inline constexpr arch::bit_register<uint32_t> gucInterruptMask{0x1900E8};
 // xe_guc_regs.h, GUC_INTR_GUC2HOST
 inline constexpr uint16_t gucEventMessage = 1u << 15;
 
-// RENDER_COPY_INTR_ENABLE and RCS0_RSVD_INTR_MASK; the render engine is the upper unit.
-inline constexpr arch::bit_register<uint32_t> renderInterruptEnable{0x190030};
+// RENDER_COPY_INTR_ENABLE; the render engine is the upper unit and all copy engines the lower one.
+inline constexpr arch::bit_register<uint32_t> engineInterruptEnable{0x190030};
+// RCS0_RSVD_INTR_MASK and BCS_RSVD_INTR_MASK; each engine is the upper unit.
 inline constexpr arch::bit_register<uint32_t> renderInterruptMask{0x190090};
+inline constexpr arch::bit_register<uint32_t> copyInterruptMask{0x1900A0};
+// XEHPC_BCS7_BCS8_INTR_MASK
+inline constexpr arch::bit_register<uint32_t> copy8InterruptMask{0x19011C};
 // A command requested the interrupt. GT_MI_USER_INTERRUPT
 inline constexpr uint16_t engineEventUser = 1u << 0;
 

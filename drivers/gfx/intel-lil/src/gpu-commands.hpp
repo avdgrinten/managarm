@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <vector>
 
-// The commands of the render engine that the driver itself uses.
+// The commands of the engines that the driver itself uses.
 //
 // Linux v7.3: drivers/gpu/drm/xe/instructions/xe_mi_commands.h, unless a command says otherwise
 
@@ -84,9 +84,21 @@ inline constexpr uint32_t bitOr = operation(0x103);
 
 } // namespace alu
 
-// Flushes and invalidates caches, and writes a value once that is done; followed by the second
-// group of flags, the address in two dwords and the value in two dwords. Linux:
-// instructions/xe_gpu_commands.h, PIPE_CONTROL_* and PIPE_CONTROL0_*
+// Flushes what the copy engine has written, and writes a dword once that is done; followed by the
+// address in two dwords and the value.
+namespace flush {
+
+inline constexpr uint32_t command = mi(0x26, 4) | 1u << 14;
+// Also flushes the metadata of compressed memory.
+inline constexpr uint32_t metadata = 1u << 16;
+// A flag in the lower half of the address, which is one in the GTT then.
+inline constexpr uint32_t gtt = 1u << 2;
+
+} // namespace flush
+
+// Flushes and invalidates caches of the render engine, and writes a value once that is done;
+// followed by the second group of flags, the address in two dwords and the value in two dwords.
+// Linux: instructions/xe_gpu_commands.h, PIPE_CONTROL_* and PIPE_CONTROL0_*
 namespace pipe_control {
 
 inline constexpr uint32_t command = 0x3u << 29 | 0x3u << 27 | 0x2u << 24 | (6 - 2);

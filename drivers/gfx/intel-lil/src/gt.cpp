@@ -32,6 +32,7 @@ constexpr uint32_t pciRevisionOffset = 0x08;
 
 // Linux: xe_hw_engine_types.h, enum xe_engine_class, and xe_irq_regs.h, OTHER_GUC_INSTANCE
 constexpr uint8_t renderClass = 0;
+constexpr uint8_t copyClass = 3;
 constexpr uint8_t otherClass = 4;
 constexpr uint8_t gucInstance = 0;
 
@@ -282,7 +283,8 @@ async::result<void> GfxDevice::startGt() {
 	);
 	// From here on, failGt() may clear this at any time.
 	gtUsable_ = true;
-	bool working = co_await setupInterrupts() && co_await recordDefaultContext(LIL_ENGINE_RENDER);
+	bool working = co_await setupInterrupts() && co_await recordDefaultContext(LIL_ENGINE_RENDER)
+	               && co_await recordDefaultContext(LIL_ENGINE_COPY0);
 	if (working) {
 		co_await enableGucFeatures();
 		working = co_await startFrequencyControl();
@@ -335,10 +337,18 @@ async::result<bool> GfxDevice::setupInterrupts() {
 	);
 
 	// Linux: xe_irq.c, xe_irq_enable_hwe()
-	regs_.store(regs::renderInterruptEnable, regs::upperUnit(regs::engineEventUser));
 	regs_.store(
-	    regs::renderInterruptMask,
-	    arch::bit_value<uint32_t>{~(uint32_t{regs::engineEventUser} << 16)}
+	    regs::engineInterruptEnable,
+	    regs::upperUnit(regs::engineEventUser) | regs::lowerUnit(regs::engineEventUser)
+	);
+	for (auto mask : {regs::renderInterruptMask, regs::copyInterruptMask})
+		regs_.store(mask, arch::bit_value<uint32_t>{~(uint32_t{regs::engineEventUser} << 16)});
+	// Linux does not distinguish the units of this one.
+	regs_.store(
+	    regs::copy8InterruptMask,
+	    arch::bit_value<uint32_t>{
+	        ~(uint32_t{regs::engineEventUser} << 16 | uint32_t{regs::engineEventUser})
+	    }
 	);
 
 	auto irq = co_await _hwDevice.installMsi(0);
@@ -409,7 +419,7 @@ void GfxDevice::handleGtInterrupts(unsigned int bank) {
 		auto events = identity & regs::interrupt_identity::events;
 		if (unitClass == otherClass && instance == gucInstance)
 			gucMessage |= events & regs::gucEventMessage;
-		if (unitClass == renderClass)
+		if (unitClass == renderClass || unitClass == copyClass)
 			jobsDone |= events & regs::engineEventUser;
 	}
 	// The messages and the progress of the jobs are only read afterwards, so that whatever happens

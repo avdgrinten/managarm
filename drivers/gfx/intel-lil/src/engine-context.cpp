@@ -27,8 +27,9 @@ static_assert((EngineContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t
 // xe_lrc.h, LRC_PPHWSP_FLUSH_INVAL_SCRATCH_ADDR
 constexpr uint32_t statusScratchOffset = 0x34 * 4;
 
-// Where the registers of the render engine start. Linux: regs/xe_engine_regs.h
+// Where the registers of the engines start. Linux: regs/xe_engine_regs.h
 constexpr uint32_t renderBase = 0x2000;
+constexpr uint32_t copyBase = 0x22000;
 constexpr uint32_t steeringRegister = renderBase + 0xCC;
 // Has the bit that turns off an optimization of the state cache for which Mesa needs more flushes.
 // Linux: regs/xe_gt_regs.h, COMMON_SLICE_CHICKEN3
@@ -43,7 +44,8 @@ constexpr uint32_t runtimeRegister = 0x3A8;
 constexpr uint32_t generalRegister(uint32_t n) { return 0x600 + 8 * n; }
 
 // The registers that a context starts with follow the status page, as commands that load them. The
-// engine expects each at its place. Linux: xe_lrc.c, XE2_CTX_COMMON and xe2_rcs_offsets
+// engine expects each at its place. Linux: xe_lrc.c, XE2_CTX_COMMON, xe2_rcs_offsets and
+// xe2_bcs_offsets
 struct RegisterBlock {
 	// The place of the command, in dwords.
 	size_t dword;
@@ -86,11 +88,20 @@ constexpr uint16_t schedulingRegisters[] = {
 constexpr uint16_t powerRegisters[] = {
     0x0C8, // R_PWR_CLK_STATE
 };
+constexpr uint16_t copyRegisters[] = {
+    0x200, // BCS_SWCTRL
+    0x204, // BLIT_CCTL
+};
 constexpr RegisterBlock renderBlocks[] = {
     {0x01, true, ringRegisters},
     {0x21, true, addressSpaceRegisters},
     {0x36, true, schedulingRegisters},
     {0x41, false, powerRegisters},
+};
+constexpr RegisterBlock copyBlocks[] = {
+    {0x01, true, ringRegisters},
+    {0x21, true, addressSpaceRegisters},
+    {0x41, true, copyRegisters},
 };
 
 struct EngineLayout {
@@ -102,10 +113,11 @@ struct EngineLayout {
 };
 
 constexpr EngineLayout renderLayout{renderBase, renderBlocks, 0x44};
+// Also for BCS8, as the addresses in an image are relative to the engine.
+constexpr EngineLayout copyLayout{copyBase, copyBlocks, 0x46};
 
 const EngineLayout &layoutOf(LilEngine engine) {
-	assert(engine == LIL_ENGINE_RENDER);
-	return renderLayout;
+	return engine == LIL_ENGINE_RENDER ? renderLayout : copyLayout;
 }
 
 // The dwords with the values of registers in these blocks. Linux: regs/xe_lrc_layout.h
@@ -211,7 +223,19 @@ std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registe
 	return batch;
 }
 
-const char *engineName(LilEngine engine) { return engine == LIL_ENGINE_RENDER ? "render" : "copy"; }
+const char *engineName(LilEngine engine) {
+	switch (engine) {
+		case LIL_ENGINE_RENDER:
+			return "render";
+		case LIL_ENGINE_COPY0:
+			return "BCS0";
+		case LIL_ENGINE_COPY8:
+			return "BCS8";
+		case LIL_NUM_ENGINES:
+			break;
+	}
+	return "unknown";
+}
 
 bool checkDefaultImage(
     LilEngine engine,
@@ -231,7 +255,8 @@ bool checkDefaultImage(
 	    engineName(engine),
 	    numSaved
 	);
-	if (!numSaved) {
+	// The driver starts all rings at 0, and there is always a job.
+	if (!state[ringHead]) {
 		std::println(
 		    "gfx/intel-lil: gt: the {} engine does not save its state", engineName(engine)
 		);
@@ -277,6 +302,8 @@ EngineContext::EngineContext(
   invalidateBeforeJobs_{addressSpace && addressSpace->invalidateBeforeJobs} {
 	assert(memory.size() >= memorySize(imageSize));
 	assert(!(address % pageSize));
+	// Only the driver itself uses the copy engine, and it does not need either.
+	assert(engine == LIL_ENGINE_RENDER || !(invalidateBeforeJobs_ || disableStateCachePerfFix));
 
 	if (defaultImage.empty()) {
 		writeInitialRegisters();
@@ -365,7 +392,8 @@ uint32_t EngineContext::emitJob(const Job &job) {
 	    progressAddress(offsetof(Progress, runtimeAtStart)),
 	    0u
 	);
-	emitRenderInvalidation();
+	if (engine_ == LIL_ENGINE_RENDER)
+		emitRenderInvalidation();
 	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
 	emit(
 	    batchStart | (hasAddressSpace_ ? batchInAddressSpace : 0), low(job.batch), high(job.batch)
@@ -373,7 +401,10 @@ uint32_t EngineContext::emitJob(const Job &job) {
 
 	// Nothing may come between the end of the job and the write that reports it.
 	emit(disablePreemption);
-	emitRenderCompletion(job, number);
+	if (engine_ == LIL_ENGINE_RENDER)
+		emitRenderCompletion(job, number);
+	else
+		emitCopyCompletion(job, number);
 	emit(userInterrupt, enablePreemption, arbCheck);
 
 	assert(commands_.size() <= maxJobSize);
@@ -424,6 +455,18 @@ void EngineContext::emitRenderCompletion(const Job &job, uint32_t number) {
 	    pipe_control::gtt | pipe_control::writeQword | pipe_control::flush
 	        | pipe_control::stallCommands,
 	    progressAddress(offsetof(Progress, completed)),
+	    number
+	);
+}
+
+// Linux: xe_ring_ops.c, emit_migration_job_gen12()
+void EngineContext::emitCopyCompletion(const Job &job, uint32_t number) {
+	using namespace commands;
+	assert(!job.finalWrite);
+	emit(
+	    flush::command | flush::metadata,
+	    progressAddress(offsetof(Progress, completed)) | flush::gtt,
+	    0u,
 	    number
 	);
 }

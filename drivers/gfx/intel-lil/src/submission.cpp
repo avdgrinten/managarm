@@ -148,19 +148,22 @@ async::detached GfxDevice::watchQueues() {
 }
 
 // Linux: xe_guc_submit.c, check_timeout(). A context that does not run may have to wait for
-// others, so it only counts as stuck if nothing else runs either.
+// others, so it only counts as stuck if nothing else runs on its engine either.
 async::result<void> GfxDevice::checkQueues() {
 	const int64_t timeout = jobTimeoutSeconds * gtInfo_.timestamp_frequency;
 
-	bool progress = false;
+	std::array<bool, LIL_NUM_ENGINES> progress{};
 	std::vector<std::shared_ptr<QueueAllocation>> stalled;
+	auto progressOf = [&](const QueueAllocation &allocation) -> bool & {
+		return progress[allocation.queue.context().engine()];
+	};
 	auto ban = [&](const std::shared_ptr<QueueAllocation> &allocation, const char *reason) {
 		std::println(
 		    "gfx/intel-lil: gt: queue {} is banned, as {}", allocation->queue.id(), reason
 		);
 		allocation->queue.logState();
 		banQueue(allocation);
-		progress = true;
+		progressOf(*allocation) = true;
 	};
 
 	auto queues = queues_;
@@ -169,7 +172,7 @@ async::result<void> GfxDevice::checkQueues() {
 		if (!queue.hasPendingJobs())
 			continue;
 		if (queue.banned()) {
-			progress = true;
+			progressOf(*allocation) = true;
 			continue;
 		}
 		auto runtime = co_await runtimeOf(queue);
@@ -178,7 +181,7 @@ async::result<void> GfxDevice::checkQueues() {
 		// Neither a lost interrupt nor what happened meanwhile is a reason to ban the queue.
 		queue.signalCompleted();
 		if (!queue.hasPendingJobs() || queue.banned()) {
-			progress = true;
+			progressOf(*allocation) = true;
 			continue;
 		}
 
@@ -189,7 +192,7 @@ async::result<void> GfxDevice::checkQueues() {
 			allocation->watchedJob = job;
 			allocation->watchedRuntime = *runtime;
 			allocation->numStalls = 0;
-			progress = true;
+			progressOf(*allocation) = true;
 		} else {
 			allocation->numStalls++;
 			stalled.push_back(allocation);
@@ -215,7 +218,7 @@ async::result<void> GfxDevice::checkQueues() {
 		return allocation->queue.context().hasStarted(allocation->watchedJob);
 	});
 	for (auto &allocation : stalled) {
-		if (progress)
+		if (progressOf(*allocation))
 			allocation->numStalls = 0;
 		else if (allocation->numStalls >= maxStalls)
 			ban(allocation, "neither its job nor any other one makes progress");
@@ -247,7 +250,9 @@ async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
 // Linux: xe_gt.c, xe_gt_record_default_lrcs(), and xe_guc_ads.c, guc_golden_lrc_populate()
 async::result<bool> GfxDevice::recordDefaultContext(LilEngine engine) {
 	std::array<LilContextRegister, LIL_MAX_CONTEXT_REGISTERS> registers;
-	auto numRegisters = _gpu->context_registers(_gpu, registers.data());
+	// Contexts of the copy engine have none that the driver has to set.
+	auto numRegisters =
+	    engine == LIL_ENGINE_RENDER ? _gpu->context_registers(_gpu, registers.data()) : 0;
 	auto usedRegisters = std::span{registers}.first(numRegisters);
 	auto setup = makeSetupBatch(usedRegisters);
 	auto empty = makeSetupBatch({});
@@ -269,6 +274,9 @@ async::result<bool> GfxDevice::recordDefaultContext(LilEngine engine) {
 
 	auto ads = static_cast<std::byte *>(gucAds_.pages.view().data());
 	std::ranges::copy(state.defaultContext, ads + state.defaultContextOffset);
+	// All engines of a class start with the same one.
+	if (engine == LIL_ENGINE_COPY0)
+		engines_[LIL_ENGINE_COPY8].defaultContext = state.defaultContext;
 	co_return true;
 }
 
