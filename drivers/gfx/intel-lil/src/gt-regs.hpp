@@ -101,4 +101,9 @@ inline constexpr arch::scalar_register<uint32_t> displayInterrupts{0x44200};
 // xe_guc_regs.h, GUC_HOST_INTERRUPT
 inline constexpr arch::scalar_register<uint32_t> gucNotify{0x1901F0};
 
+// Reading it has no effect of its own.
+//
+// xe_regs.h, VF_CAP_REG
+inline constexpr arch::scalar_register<uint32_t> vfCapabilities{0x1901F8};
+
 } // namespace regs

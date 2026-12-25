@@ -60,8 +60,12 @@ private:
 		GpuAddr address = 0;
 	};
 
-	// The flags are those of helAllocateMemory().
+	// The flags are those of helAllocateMemory(). The buffer can be used right away, or once lil has
+	// loaded the GuC.
 	async::result<GttBuffer> allocateGttBuffer(size_t size, uint32_t flags, uint8_t patIndex);
+	async::result<void> freeGttBuffer(GttBuffer buffer);
+	// Makes the GuC and the engines use the current entries of the GTT; false if that fails.
+	async::result<bool> invalidateGtt();
 
 	// Starts the GuC, without which the GPU can only be used for the display.
 	async::result<void> startGt();
@@ -95,6 +99,9 @@ private:
 
 	arch::mem_space regs_;
 	std::optional<GucChannel> gucChannel_;
+	uint32_t lastInvalidation_ = 0;
+	// Memory that the GuC and the engines may still access, although it is not used anymore.
+	std::vector<GttBuffer> leakedBuffers_;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {

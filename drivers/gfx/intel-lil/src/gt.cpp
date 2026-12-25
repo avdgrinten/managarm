@@ -30,6 +30,19 @@ constexpr uint64_t identityTimeout = 100'000;
 constexpr uint8_t otherClass = 4;
 constexpr uint8_t gucInstance = 0;
 
+// Invalidation of the TLB through the GuC. Linux: abi/guc_actions_abi.h
+namespace tlb {
+
+constexpr uint32_t invalidate = 0x7000;
+constexpr uint32_t invalidateDone = 0x7001;
+
+// What to invalidate. The bits from 8 on are 0, so that the GuC waits for the accesses that use the
+// old entries.
+constexpr uint32_t ofGuc = 3;
+constexpr uint32_t flushCaches = 1u << 31;
+
+} // namespace tlb
+
 // Frequency control (SLPC) of the GuC. Linux: abi/guc_actions_slpc_abi.h
 namespace slpc {
 
@@ -120,7 +133,40 @@ GfxDevice::allocateGttBuffer(size_t size, uint32_t flags, uint8_t patIndex) {
 		for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
 			_gpu->vmem_map(_gpu, iova + off, buffer.address + page, patIndex);
 	});
+	if (gucChannel_)
+		co_await invalidateGtt();
 	co_return buffer;
+}
+
+// Linux: xe_ggtt.c, xe_ggtt_invalidate(), and xe_guc_tlb_inval.c, send_tlb_inval_ggtt()
+async::result<bool> GfxDevice::invalidateGtt() {
+	// Without a read, the GuC may still see the old entries on Lunar Lake.
+	(void)regs_.load(regs::vfCapabilities);
+
+	// 0 is not a valid number.
+	if (!++lastInvalidation_)
+		++lastInvalidation_;
+	const uint32_t number = lastInvalidation_;
+	const uint32_t message[] = {tlb::invalidate, number, tlb::ofGuc | tlb::flushCaches};
+	const uint32_t event[] = {tlb::invalidateDone, number};
+	co_return co_await gucChannel_->sendForEvent(message, event);
+}
+
+async::result<void> GfxDevice::freeGttBuffer(GttBuffer buffer) {
+	// After a failure, nothing tells whether the buffer is still in use.
+	if (!gtUsable_) {
+		leakedBuffers_.push_back(std::move(buffer));
+		co_return;
+	}
+
+	auto size = buffer.pages.view().size();
+	for (size_t page = 0; page < size; page += 0x1000)
+		_gpu->vmem_map(_gpu, gttScratchPhys_, buffer.address + page, patCoherent);
+	if (!co_await invalidateGtt()) {
+		leakedBuffers_.push_back(std::move(buffer));
+		co_return;
+	}
+	gtVaAllocator_.free(buffer.address, size);
 }
 
 async::result<void> GfxDevice::startGt() {
