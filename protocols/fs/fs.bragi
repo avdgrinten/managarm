@@ -1650,6 +1650,131 @@ head(128):
 	uint32 res_handle;
 }
 
+// Driver ioctls of Intel's Xe GPUs (DRM_IOCTL_XE_*). These are only sent on fds
+// with posix::fdPersonalityDrmXe.
+
+// The request is followed by a buffer of `size` bytes with the client's data, as some queries have
+// parameters in there, and the reply by a buffer of at most that size with the result.
+message DrmXeDeviceQueryRequest 200 {
+head(128):
+	uint32 query;
+	uint32 size;
+}
+
+// With a `size` of 0 in the request, `size` is the one that the client has to pass.
+message DrmXeDeviceQueryReply 201 {
+head(128):
+	Errors error;
+	uint32 size;
+}
+
+// The request is followed by a buffer of `num_properties` struct drm_xe_ext_set_property.
+message DrmXeGemCreateRequest 202 {
+head(128):
+	uint64 size;
+	uint32 placement;
+	uint32 flags;
+	uint32 vm_id;
+	uint32 cpu_caching;
+	uint32 num_properties;
+}
+
+message DrmXeGemCreateReply 203 {
+head(128):
+	Errors error;
+	uint32 handle;
+}
+
+message DrmXeGemMmapOffsetRequest 204 {
+head(128):
+	uint32 handle;
+	uint32 flags;
+}
+
+message DrmXeGemMmapOffsetReply 205 {
+head(128):
+	Errors error;
+	uint64 offset;
+}
+
+message DrmXeVmCreateRequest 206 {
+head(128):
+	uint32 flags;
+}
+
+message DrmXeVmCreateReply 207 {
+head(128):
+	Errors error;
+	uint32 vm_id;
+}
+
+message DrmXeVmDestroyRequest 208 {
+head(128):
+	uint32 vm_id;
+}
+
+message DrmXeVmDestroyReply 209 {
+head(128):
+	Errors error;
+}
+
+// The request is followed by buffers of `num_binds` struct drm_xe_vm_bind_op and `num_syncs`
+// struct drm_xe_sync.
+message DrmXeVmBindRequest 210 {
+head(128):
+	uint32 vm_id;
+	uint32 exec_queue_id;
+	uint32 num_binds;
+	uint32 num_syncs;
+}
+
+message DrmXeVmBindReply 211 {
+head(128):
+	Errors error;
+}
+
+// The request is followed by buffers of `width * num_placements` struct
+// drm_xe_engine_class_instance and `num_properties` struct drm_xe_ext_set_property.
+message DrmXeExecQueueCreateRequest 212 {
+head(128):
+	uint32 width;
+	uint32 num_placements;
+	uint32 vm_id;
+	uint32 flags;
+	uint32 num_properties;
+}
+
+message DrmXeExecQueueCreateReply 213 {
+head(128):
+	Errors error;
+	uint32 exec_queue_id;
+}
+
+message DrmXeExecQueueDestroyRequest 214 {
+head(128):
+	uint32 exec_queue_id;
+}
+
+message DrmXeExecQueueDestroyReply 215 {
+head(128):
+	Errors error;
+}
+
+// The request is followed by a buffer of `num_syncs` struct drm_xe_sync. As queues only have one
+// batch per job, `address` is that of the batch.
+message DrmXeExecRequest 216 {
+head(128):
+	uint32 exec_queue_id;
+	uint32 num_batch_buffer;
+	uint64 address;
+	uint32 num_syncs;
+}
+
+message DrmXeExecReply 217 {
+head(128):
+	Errors error;
+}
+
 // ioctls of sync_file fds (SYNC_IOC_*).
 
 // Followed by the credentials of the calling thread (to install the new fd)

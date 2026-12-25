@@ -26,6 +26,8 @@ enum FdPersonality {
 	fdPersonalityDefault = 1,
 	// DRM device of virtio-gpu: driver ioctls are DRM_IOCTL_VIRTGPU_* (see fs.bragi's DrmVirtgpu*).
 	fdPersonalityDrmVirtgpu = 2,
+	// DRM device of an Intel GPU: driver ioctls are DRM_IOCTL_XE_* (see fs.bragi's DrmXe*).
+	fdPersonalityDrmXe = 3,
 };
 
 // One entry of the shared file descriptor table. The sequence number acts as a
