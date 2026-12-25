@@ -2,12 +2,16 @@
 // of a few commands itself.
 //
 // Usage: xe-tests [-d <device>] [<test>...]
+//
+// The scanout test only runs if it is selected, as it needs the primary node (/dev/dri/card*) and
+// that nothing else uses the display.
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <errno.h>
 #include <fcntl.h>
+#include <format>
 #include <functional>
 #include <optional>
 #include <print>
@@ -19,6 +23,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -27,11 +32,13 @@
 #include <libdrm/drm.h>
 
 #include <drm/xe_drm.h>
+#include <linux/dma-buf.h>
 
 namespace {
 
 constexpr uint64_t pageSize = 0x1000;
-constexpr uint64_t waitTimeout = 10'000'000'000;
+// Longer than it takes to ban a queue.
+constexpr uint64_t waitTimeout = 20'000'000'000;
 
 // PAT indices. ANV uses those with a cache of the GPU and the one for scanout. Mesa:
 // src/intel/dev/intel_device_info.c, XE2_PAT_ENTRIES
@@ -40,6 +47,10 @@ constexpr uint16_t patGpuCacheCoherent = 1;
 constexpr uint16_t patCoherent = 2;
 constexpr uint16_t patUncached = 3;
 constexpr uint16_t patScanout = 6;
+
+// Newer than the xe_drm.h of Managarm's linux-headers.
+// DRM_XE_EXEC_QUEUE_SET_DISABLE_STATE_CACHE_PERF_FIX
+constexpr uint32_t setDisableStateCachePerfFix = 6;
 
 #define CHECK(condition)                                                                           \
 	do {                                                                                           \
@@ -251,24 +262,18 @@ struct AddressSpace {
 };
 
 struct Queue {
-	explicit Queue(const AddressSpace &space, uint16_t engineClass = DRM_XE_ENGINE_CLASS_RENDER)
+	using Properties = std::vector<std::pair<uint32_t, uint64_t>>;
+
+	// The properties are those that ANV sets.
+	explicit Queue(
+	    const AddressSpace &space,
+	    uint16_t engineClass = DRM_XE_ENGINE_CLASS_RENDER,
+	    const Properties &properties = {{DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY, 1}}
+	)
 	: device{space.device},
 	  done{device} {
-		drm_xe_engine_class_instance instance{};
-		instance.engine_class = engineClass;
-		drm_xe_ext_set_property priority{};
-		priority.base.name = DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY;
-		priority.property = DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY;
-		priority.value = 1;
-		drm_xe_exec_queue_create create{};
-		// As ANV does.
-		create.extensions = reinterpret_cast<uintptr_t>(&priority);
-		create.width = 1;
-		create.num_placements = 1;
-		create.vm_id = space.id;
-		create.instances = reinterpret_cast<uintptr_t>(&instance);
-		device.doIoctl("EXEC_QUEUE_CREATE", DRM_IOCTL_XE_EXEC_QUEUE_CREATE, &create);
-		id = create.exec_queue_id;
+		if (int e = tryCreate(space, engineClass, properties, id))
+			throw std::runtime_error{std::string{"EXEC_QUEUE_CREATE: "} + strerror(e)};
 	}
 	Queue(const Queue &) = delete;
 	Queue &operator=(const Queue &) = delete;
@@ -276,6 +281,38 @@ struct Queue {
 		drm_xe_exec_queue_destroy destroy{};
 		destroy.exec_queue_id = id;
 		device.tryIoctl(DRM_IOCTL_XE_EXEC_QUEUE_DESTROY, &destroy);
+	}
+
+	static int tryCreate(
+	    const AddressSpace &space, uint16_t engineClass, const Properties &properties, uint32_t &id
+	) {
+		drm_xe_engine_class_instance instance{};
+		instance.engine_class = engineClass;
+		std::vector<drm_xe_ext_set_property> extensions(properties.size());
+		uint64_t first = 0;
+		for (size_t i = 0; i < properties.size(); i++) {
+			extensions[i].base.name = DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY;
+			extensions[i].base.next_extension = first;
+			std::tie(extensions[i].property, extensions[i].value) = properties[i];
+			first = reinterpret_cast<uintptr_t>(&extensions[i]);
+		}
+		drm_xe_exec_queue_create create{};
+		create.extensions = first;
+		create.width = 1;
+		create.num_placements = 1;
+		create.vm_id = space.id;
+		create.instances = reinterpret_cast<uintptr_t>(&instance);
+		int e = space.device.tryIoctl(DRM_IOCTL_XE_EXEC_QUEUE_CREATE, &create);
+		id = create.exec_queue_id;
+		return e;
+	}
+
+	bool banned() const {
+		drm_xe_exec_queue_get_property property{};
+		property.exec_queue_id = id;
+		property.property = DRM_XE_EXEC_QUEUE_GET_PROPERTY_BAN;
+		device.doIoctl("EXEC_QUEUE_GET_PROPERTY", DRM_IOCTL_XE_EXEC_QUEUE_GET_PROPERTY, &property);
+		return property.value;
 	}
 
 	int tryExec(std::optional<uint64_t> batch, Syncs syncs) const {
@@ -311,6 +348,7 @@ struct Batch {
 	Batch(Buffer &buffer, uint64_t address, uint64_t offset = 0)
 	: buffer{buffer},
 	  start{address + offset},
+	  offset{offset},
 	  position{offset} {}
 
 	void emit(auto... dwords) {
@@ -327,6 +365,21 @@ struct Batch {
 		emit(0x2Eu << 23 | (5 - 2), to, to >> 32, from, from >> 32);
 		return *this;
 	}
+	// Writes the same value to consecutive dwords, whose number is even.
+	Batch &fill(uint64_t address, uint32_t value, uint32_t count) {
+		emit(0x20u << 23 | 1u << 21 | (3 + count - 2), address, address >> 32);
+		for (uint32_t i = 0; i < count; i++)
+			emit(value);
+		return *this;
+	}
+	// Ends the batch with a loop. Other contexts can interrupt it if it is preemptible.
+	uint64_t endless(bool preemptible) {
+		const auto loop = start + (position - offset);
+		if (preemptible)
+			emit(0x05u << 23);
+		emit(0x31u << 23 | 1u << 8 | (3 - 2), loop, loop >> 32);
+		return start;
+	}
 	// Returns the address of the batch.
 	uint64_t end() {
 		emit(0x0Au << 23, 0);
@@ -335,6 +388,7 @@ struct Batch {
 
 	Buffer &buffer;
 	const uint64_t start;
+	const uint64_t offset;
 	uint64_t position;
 };
 
@@ -384,6 +438,84 @@ void testQuery(const std::string &path) {
 	    config->info[DRM_XE_QUERY_CONFIG_REV_AND_DEVICE_ID],
 	    regions->mem_regions[0].total_size >> 20
 	);
+
+	auto gtData = device.query(DRM_XE_DEVICE_QUERY_GT_LIST);
+	auto gts = reinterpret_cast<const drm_xe_query_gt_list *>(gtData.data());
+	CHECK(gts->num_gt == 1);
+	const auto &gt = gts->gt_list[0];
+	CHECK(gt.type == DRM_XE_QUERY_GT_TYPE_MAIN && gt.near_mem_regions == 1);
+	std::println(
+	    "    graphics IP {}.{:02} revision {}, timestamps at {} Hz",
+	    gt.ip_ver_major,
+	    gt.ip_ver_minor,
+	    gt.ip_ver_rev,
+	    gt.reference_clock
+	);
+
+	auto hwconfig = device.query(DRM_XE_DEVICE_QUERY_HWCONFIG);
+	CHECK(!hwconfig.empty() && !(hwconfig.size() % 4));
+	std::println("    hwconfig table of {} dwords", hwconfig.size() / 4);
+
+	auto topology = device.query(DRM_XE_DEVICE_QUERY_GT_TOPOLOGY);
+	int numMasks = 0;
+	for (size_t offset = 0; offset < topology.size(); numMasks++) {
+		drm_xe_query_topology_mask mask;
+		CHECK(offset + sizeof(mask) <= topology.size());
+		memcpy(&mask, topology.data() + offset, sizeof(mask));
+		offset += sizeof(mask);
+		CHECK(offset + mask.num_bytes <= topology.size());
+		std::string bytes;
+		bool empty = true;
+		for (size_t i = mask.num_bytes; i--;) {
+			auto byte = std::to_integer<unsigned int>(topology[offset + i]);
+			bytes += std::format("{:02x}", byte);
+			empty &= !byte;
+		}
+		CHECK(!empty);
+		std::println("    topology mask {}: {}", mask.type, bytes);
+		offset += mask.num_bytes;
+	}
+	CHECK(numMasks == 4);
+
+	auto readCycles = [&] {
+		drm_xe_query_engine_cycles cycles{};
+		cycles.eci.engine_class = DRM_XE_ENGINE_CLASS_RENDER;
+		cycles.clockid = CLOCK_MONOTONIC;
+		drm_xe_device_query q{};
+		q.query = DRM_XE_DEVICE_QUERY_ENGINE_CYCLES;
+		q.size = sizeof(cycles);
+		q.data = reinterpret_cast<uintptr_t>(&cycles);
+		device.doIoctl("DEVICE_QUERY", DRM_IOCTL_XE_DEVICE_QUERY, &q);
+		return cycles;
+	};
+	auto before = readCycles();
+	usleep(200'000);
+	auto after = readCycles();
+	const double seconds = (after.cpu_timestamp - before.cpu_timestamp) / 1e9;
+	const double frequency = (after.engine_cycles - before.engine_cycles) / seconds;
+	std::println(
+	    "    the engine's clock runs at {:.0f} Hz, read in {} ns", frequency, after.cpu_delta
+	);
+	CHECK(frequency > gt.reference_clock * 0.98 && frequency < gt.reference_clock * 1.02);
+
+	drm_xe_query_uc_fw_version firmware{};
+	firmware.uc_type = XE_QUERY_UC_TYPE_GUC_SUBMISSION;
+	drm_xe_device_query firmwareQuery{};
+	firmwareQuery.query = DRM_XE_DEVICE_QUERY_UC_FW_VERSION;
+	firmwareQuery.size = sizeof(firmware);
+	firmwareQuery.data = reinterpret_cast<uintptr_t>(&firmware);
+	device.doIoctl("DEVICE_QUERY", DRM_IOCTL_XE_DEVICE_QUERY, &firmwareQuery);
+	std::println(
+	    "    GuC submission interface {}.{}.{}",
+	    firmware.major_ver,
+	    firmware.minor_ver,
+	    firmware.patch_ver
+	);
+	CHECK(firmware.major_ver == 1 && !firmware.branch_ver);
+	firmware = {};
+	firmware.uc_type = XE_QUERY_UC_TYPE_HUC;
+	// The driver does not load it.
+	CHECK(device.tryIoctl(DRM_IOCTL_XE_DEVICE_QUERY, &firmwareQuery));
 
 	drm_xe_device_query wrong{};
 	wrong.query = 1000;
@@ -775,6 +907,285 @@ void testExit(const std::string &path) {
 	testStore(path);
 }
 
+void testProperties(const std::string &path) {
+	Fixture f{path};
+	Buffer buffer{f.device, pageSize, true};
+	constexpr uint64_t address = 0x3000'0000;
+	f.space.map(buffer, address);
+
+	constexpr uint32_t priority = DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY;
+	const Queue::Properties accepted[] = {
+	    {},
+	    {{priority, 0}},
+	    {{priority, 1}, {setDisableStateCachePerfFix, 1}},
+	};
+	uint32_t value = 0;
+	for (const auto &properties : accepted) {
+		Queue queue{f.space, DRM_XE_ENGINE_CLASS_RENDER, properties};
+		queue.run(f.batch().store(address, ++value).end());
+		CHECK(buffer.load(0) == value);
+		CHECK(!queue.banned());
+	}
+
+	auto create = [&](const Queue::Properties &properties) {
+		uint32_t id;
+		return Queue::tryCreate(f.space, DRM_XE_ENGINE_CLASS_RENDER, properties, id);
+	};
+	CHECK(create({{priority, 2}}) == EPERM);
+	CHECK(create({{priority, 3}}) == EINVAL);
+	CHECK(create({{1000, 0}}) == EINVAL);
+}
+
+// Checks that a queue is banned, but nothing else is affected.
+void checkBan(Fixture &f, Queue &banned) {
+	CHECK(banned.banned());
+	CHECK(banned.tryExec(Fixture::batchAddress, {}) == ECANCELED);
+
+	Buffer buffer{f.device, pageSize, true};
+	constexpr uint64_t address = 0x7000'0000;
+	f.space.map(buffer, address);
+	Queue fresh{f.space};
+	for (auto queue : {&f.queue, &fresh}) {
+		buffer.store(0, 0);
+		queue->run(f.batch().store(address, 0x600D).end());
+		CHECK(buffer.load(0) == 0x600D);
+		CHECK(!queue->banned());
+	}
+}
+
+void testHang(const std::string &path) {
+	constexpr uint64_t address = 0x3000'0000;
+	constexpr uint64_t endlessAddress = 0x7100'0000'0000;
+	for (bool preemptible : {true, false}) {
+		Fixture f{path};
+		Buffer buffer{f.device, pageSize, true};
+		Buffer batches{f.device, 2 * pageSize, false};
+		f.space.map(buffer, address);
+		f.space.map(batches, endlessAddress);
+
+		// More jobs than fit into a ring wait behind the endless one.
+		Queue victim{f.space};
+		constexpr uint32_t numJobs = 100;
+		auto start = std::chrono::steady_clock::now();
+		auto endless = Batch{batches, endlessAddress}.store(address, 1).endless(preemptible);
+		auto next = Batch{batches, endlessAddress, pageSize}.store(address + 4, 1).end();
+		victim.exec(endless, {victim.done.signal(1)});
+		for (uint32_t i = 2; i <= numJobs; i++)
+			victim.exec(next, {victim.done.signal(i)});
+
+		// Another queue still gets its turn.
+		for (uint32_t i = 1; i <= 20; i++) {
+			f.queue.run(f.batch().store(address + 8, i).end());
+			CHECK(buffer.load(8) == i);
+		}
+		std::chrono::duration<double> others = std::chrono::steady_clock::now() - start;
+		victim.done.await(numJobs);
+		std::chrono::duration<double> banned = std::chrono::steady_clock::now() - start;
+		std::println(
+		    "    {}: other jobs done after {:.2f} s, queue banned after {:.2f} s",
+		    preemptible ? "preemptible" : "not preemptible",
+		    others.count(),
+		    banned.count()
+		);
+		// What the endless batch has written may be lost with the caches of the GPU.
+		CHECK(!buffer.load(4));
+		checkBan(f, victim);
+	}
+}
+
+void testFault(const std::string &path) {
+	constexpr uint64_t address = 0x3000'0000;
+	constexpr uint64_t unmapped = 0xDEAD'0000'0000 >> 1;
+	for (bool write : {false, true}) {
+		Fixture f{path};
+		Buffer buffer{f.device, pageSize, true};
+		f.space.map(buffer, address);
+		Queue victim{f.space};
+		auto batch = f.batch();
+		if (write)
+			batch.store(unmapped, 1);
+		else
+			batch.copy(address, unmapped);
+		auto start = std::chrono::steady_clock::now();
+		victim.run(batch.end());
+		// The job may still get done, as the GPU does not wait for the result of a write.
+		for (int i = 0; i < 5000 && !victim.banned(); i++)
+			usleep(1000);
+		std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
+		std::println("    {}: banned after {:.1f} ms", write ? "write" : "read", time.count());
+		// This is faster than the timeout for jobs.
+		CHECK(time.count() < 3000);
+		checkBan(f, victim);
+	}
+}
+
+// Destroying a queue aborts its jobs, and so does exiting.
+void testAbort(const std::string &path) {
+	for (bool preemptible : {true, false}) {
+		Fixture f{path};
+		Syncobj aborted{f.device};
+		auto start = std::chrono::steady_clock::now();
+		{
+			Queue victim{f.space};
+			auto batch = f.batch().endless(preemptible);
+			for (uint32_t i = 1; i <= 100; i++)
+				victim.exec(batch, {aborted.signal(i)});
+		}
+		aborted.await(100);
+		std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
+		std::println("    aborted after {:.1f} ms", time.count());
+		// This is faster than the timeout for jobs.
+		CHECK(time.count() < 3000);
+		f.queue.run(f.batch().end());
+	}
+
+	auto pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		try {
+			Fixture f{path};
+			f.queue.exec(f.batch().endless(false), {});
+			_exit(0);
+		} catch (const std::exception &e) {
+			std::println("    {}", e.what());
+		}
+		fflush(stdout);
+		_exit(1);
+	}
+	int status;
+	CHECK(waitpid(pid, &status, 0) == pid);
+	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	testStore(path);
+}
+
+// Shows what the GPU draws on the first display that is connected, which takes a few seconds.
+void testScanout(const std::string &path) {
+	Fixture f{path};
+	auto &device = f.device;
+
+	drm_mode_card_res resources{};
+	device.doIoctl("GETRESOURCES", DRM_IOCTL_MODE_GETRESOURCES, &resources);
+	std::vector<uint32_t> connectorIds(resources.count_connectors);
+	resources.connector_id_ptr = reinterpret_cast<uintptr_t>(connectorIds.data());
+	resources.count_fbs = resources.count_crtcs = resources.count_encoders = 0;
+	device.doIoctl("GETRESOURCES", DRM_IOCTL_MODE_GETRESOURCES, &resources);
+
+	uint32_t connectorId = 0;
+	uint32_t crtcId = 0;
+	drm_mode_modeinfo mode{};
+	for (auto id : connectorIds) {
+		drm_mode_get_connector connector{};
+		connector.connector_id = id;
+		device.doIoctl("GETCONNECTOR", DRM_IOCTL_MODE_GETCONNECTOR, &connector);
+		if (connector.connection != 1 || !connector.count_modes || !connector.count_encoders)
+			continue;
+		std::vector<drm_mode_modeinfo> modes(connector.count_modes);
+		std::vector<uint32_t> encoderIds(connector.count_encoders);
+		connector.modes_ptr = reinterpret_cast<uintptr_t>(modes.data());
+		connector.encoders_ptr = reinterpret_cast<uintptr_t>(encoderIds.data());
+		connector.count_props = 0;
+		device.doIoctl("GETCONNECTOR", DRM_IOCTL_MODE_GETCONNECTOR, &connector);
+		drm_mode_get_encoder encoder{};
+		encoder.encoder_id = encoderIds[0];
+		device.doIoctl("GETENCODER", DRM_IOCTL_MODE_GETENCODER, &encoder);
+		connectorId = id;
+		crtcId = encoder.crtc_id;
+		mode = modes[0];
+		break;
+	}
+	CHECK(connectorId && crtcId);
+	std::println("    mode {}x{}", mode.hdisplay, mode.vdisplay);
+
+	// Each command writes this many pixels.
+	constexpr uint32_t chunk = 256;
+	constexpr uint32_t colors[] = {0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF};
+	const uint32_t width = (mode.hdisplay + chunk - 1) / chunk * chunk;
+	const uint32_t height = mode.vdisplay;
+	const uint64_t size = (uint64_t{width} * height * 4 + pageSize - 1) / pageSize * pageSize;
+	const uint64_t numChunks = uint64_t{width} / chunk * height;
+	const uint64_t batchSize = (numChunks * (chunk + 3) * 4 + 2 * pageSize) / pageSize * pageSize;
+	constexpr uint64_t imageAddress = 0x20'0000'0000;
+	constexpr uint64_t drawAddress = 0x30'0000'0000;
+
+	Buffer images[] = {{device, size, false}, {device, size, false}};
+	Buffer commands{device, batchSize, false};
+	f.space.map(commands, drawAddress);
+	uint32_t framebuffers[2];
+	for (uint32_t i = 0; i < 2; i++) {
+		auto &image = images[i];
+		image.pat = patScanout;
+		f.space.map(image, imageAddress + i * (uint64_t{1} << 32));
+		drm_mode_fb_cmd2 fb{};
+		fb.width = mode.hdisplay;
+		fb.height = height;
+		fb.pixel_format = 'X' | 'R' << 8 | '2' << 16 | '4' << 24;
+		fb.handles[0] = image.handle;
+		fb.pitches[0] = width * 4;
+		device.doIoctl("ADDFB2", DRM_IOCTL_MODE_ADDFB2, &fb);
+		framebuffers[i] = fb.fb_id;
+	}
+	Buffer cached{device, size, true};
+	drm_mode_fb_cmd2 unusable{};
+	unusable.width = mode.hdisplay;
+	unusable.height = height;
+	unusable.pixel_format = 'X' | 'R' << 8 | '2' << 16 | '4' << 24;
+	unusable.handles[0] = cached.handle;
+	unusable.pitches[0] = width * 4;
+	CHECK(device.tryIoctl(DRM_IOCTL_MODE_ADDFB2, &unusable) == EINVAL);
+
+	for (uint32_t i = 0; i < 2; i++) {
+		// Four bars, whose order is reversed in the second image.
+		Batch batch{commands, drawAddress};
+		for (uint32_t y = 0; y < height; y++) {
+			for (uint32_t x = 0; x < width; x += chunk) {
+				const uint32_t bar = std::min(x * 4 / mode.hdisplay, 3u);
+				batch.fill(
+				    imageAddress + i * (uint64_t{1} << 32) + (uint64_t{y} * width + x) * 4,
+				    colors[i ? 3 - bar : bar],
+				    chunk
+				);
+			}
+		}
+
+		// The buffer gets the fence of the batch, for which the flip has to wait, as in WSI.
+		Syncobj drawn{device};
+		f.queue.exec(batch.end(), {drawn.signal()});
+		drm_syncobj_handle syncFile{};
+		syncFile.handle = drawn.handle;
+		syncFile.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
+		device.doIoctl("SYNCOBJ_HANDLE_TO_FD", DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &syncFile);
+		drm_prime_handle prime{};
+		prime.handle = images[i].handle;
+		prime.flags = O_CLOEXEC | O_RDWR;
+		device.doIoctl("PRIME_HANDLE_TO_FD", DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime);
+		dma_buf_import_sync_file import{};
+		import.flags = DMA_BUF_SYNC_WRITE;
+		import.fd = syncFile.fd;
+		CHECK(!ioctl(prime.fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import));
+		close(syncFile.fd);
+		close(prime.fd);
+
+		drm_mode_crtc crtc{};
+		crtc.crtc_id = crtcId;
+		crtc.fb_id = framebuffers[i];
+		crtc.set_connectors_ptr = reinterpret_cast<uintptr_t>(&connectorId);
+		crtc.count_connectors = 1;
+		crtc.mode_valid = 1;
+		crtc.mode = mode;
+		device.doIoctl("SETCRTC", DRM_IOCTL_MODE_SETCRTC, &crtc);
+		for (uint64_t offset : {uint64_t{0}, uint64_t{width} * height * 4 - 4})
+			CHECK(images[i].load(offset) == colors[i ? (offset ? 0 : 3) : (offset ? 3 : 0)]);
+		std::println(
+		    "    the display shows bars: {}",
+		    i ? "white, blue, green, red" : "red, green, blue, white"
+		);
+		fflush(stdout);
+		sleep(5);
+	}
+	for (auto id : framebuffers)
+		device.doIoctl("RMFB", DRM_IOCTL_MODE_RMFB, &id);
+}
+
 struct Test {
 	const char *name;
 	void (*run)(const std::string &path);
@@ -792,7 +1203,13 @@ constexpr Test tests[] = {
     {"memory", testMemory},
     {"isolation", testIsolation},
     {"exit", testExit},
+    {"properties", testProperties},
+    {"abort", testAbort},
+    {"fault", testFault},
+    {"hang", testHang},
 };
+
+constexpr Test scanoutTest = {"scanout", testScanout};
 
 } // namespace
 
@@ -806,10 +1223,16 @@ int main(int argc, char **argv) {
 			selected.emplace_back(argv[i]);
 	}
 
-	int numFailed = 0;
+	std::vector<Test> toRun;
 	for (const auto &test : tests) {
-		if (!selected.empty() && !std::ranges::contains(selected, test.name))
-			continue;
+		if (selected.empty() || std::ranges::contains(selected, test.name))
+			toRun.push_back(test);
+	}
+	if (std::ranges::contains(selected, scanoutTest.name))
+		toRun.push_back(scanoutTest);
+
+	int numFailed = 0;
+	for (const auto &test : toRun) {
 		std::println("{}", test.name);
 		fflush(stdout);
 		try {
