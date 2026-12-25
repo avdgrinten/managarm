@@ -138,6 +138,7 @@ private:
 	};
 
 	struct QueueOptions {
+		LilEngine engine = LIL_ENGINE_RENDER;
 		std::optional<ContextAddressSpace> addressSpace;
 		QueuePriority priority = QueuePriority::normal;
 		bool disableStateCachePerfFix = false;
@@ -157,10 +158,11 @@ private:
 	async::result<std::optional<uint64_t>> runtimeOf(const ExecQueue &queue);
 	// Executes a batch and waits until it is done; false if it does not get done.
 	async::result<bool> executeBatch(ExecQueue &queue, uint32_t batch);
-	// Lets the render engine save the state that new contexts start with; false if it does not.
-	async::result<bool> recordDefaultContext();
+	// Lets the engine save the state that new contexts start with; false if it does not.
+	async::result<bool> recordDefaultContext(LilEngine engine);
 	// Executes the first batch in a new context, and stores the image of that as the default context.
-	async::result<bool> saveContext(uint32_t setupBatch, uint32_t emptyBatch);
+	async::result<bool>
+	saveContext(LilEngine engine, uint32_t setupBatch, uint32_t emptyBatch);
 
 	// What follows is for the clients that use the engines. Their interface is that of Linux's xe
 	// driver.

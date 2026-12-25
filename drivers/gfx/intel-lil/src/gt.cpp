@@ -282,7 +282,7 @@ async::result<void> GfxDevice::startGt() {
 	);
 	// From here on, failGt() may clear this at any time.
 	gtUsable_ = true;
-	bool working = co_await setupInterrupts() && co_await recordDefaultContext();
+	bool working = co_await setupInterrupts() && co_await recordDefaultContext(LIL_ENGINE_RENDER);
 	if (working) {
 		co_await enableGucFeatures();
 		working = co_await startFrequencyControl();

@@ -27,9 +27,9 @@ static_assert((EngineContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t
 // xe_lrc.h, LRC_PPHWSP_FLUSH_INVAL_SCRATCH_ADDR
 constexpr uint32_t statusScratchOffset = 0x34 * 4;
 
-// The registers of the render engine. Linux: regs/xe_engine_regs.h
-constexpr uint32_t engineBase = 0x2000;
-constexpr uint32_t steeringRegister = engineBase + 0xCC;
+// Where the registers of the render engine start. Linux: regs/xe_engine_regs.h
+constexpr uint32_t renderBase = 0x2000;
+constexpr uint32_t steeringRegister = renderBase + 0xCC;
 // Has the bit that turns off an optimization of the state cache for which Mesa needs more flushes.
 // Linux: regs/xe_gt_regs.h, COMMON_SLICE_CHICKEN3
 constexpr uint32_t sliceRegister = 0x7304;
@@ -43,7 +43,7 @@ constexpr uint32_t runtimeRegister = 0x3A8;
 constexpr uint32_t generalRegister(uint32_t n) { return 0x600 + 8 * n; }
 
 // The registers that a context starts with follow the status page, as commands that load them. The
-// engine expects each at its place. Linux: xe_lrc.c, xe2_rcs_offsets
+// engine expects each at its place. Linux: xe_lrc.c, XE2_CTX_COMMON and xe2_rcs_offsets
 struct RegisterBlock {
 	// The place of the command, in dwords.
 	size_t dword;
@@ -86,13 +86,27 @@ constexpr uint16_t schedulingRegisters[] = {
 constexpr uint16_t powerRegisters[] = {
     0x0C8, // R_PWR_CLK_STATE
 };
-constexpr RegisterBlock registerBlocks[] = {
+constexpr RegisterBlock renderBlocks[] = {
     {0x01, true, ringRegisters},
     {0x21, true, addressSpaceRegisters},
     {0x36, true, schedulingRegisters},
     {0x41, false, powerRegisters},
 };
-constexpr size_t registersEnd = 0x44;
+
+struct EngineLayout {
+	// Where the registers of the engine start.
+	uint32_t base;
+	std::span<const RegisterBlock> blocks;
+	// The dword after the last block.
+	size_t registersEnd;
+};
+
+constexpr EngineLayout renderLayout{renderBase, renderBlocks, 0x44};
+
+const EngineLayout &layoutOf(LilEngine engine) {
+	assert(engine == LIL_ENGINE_RENDER);
+	return renderLayout;
+}
 
 // The dwords with the values of registers in these blocks. Linux: regs/xe_lrc_layout.h
 constexpr size_t contextControl = 0x03;
@@ -125,6 +139,9 @@ constexpr uint64_t descriptorLegacy64Bit = 3u << 3;
 constexpr uint64_t descriptorAddressSpace = 1u << 8;
 
 constexpr uint32_t enableMasked(uint32_t bits) { return bits << 16 | bits; }
+
+constexpr uint32_t low(uint64_t value) { return static_cast<uint32_t>(value); }
+constexpr uint32_t high(uint64_t value) { return static_cast<uint32_t>(value >> 32); }
 
 } // namespace
 
@@ -194,19 +211,30 @@ std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registe
 	return batch;
 }
 
-bool
-checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRegister> registers) {
+const char *engineName(LilEngine engine) { return engine == LIL_ENGINE_RENDER ? "render" : "copy"; }
+
+bool checkDefaultImage(
+    LilEngine engine,
+    std::span<const std::byte> image,
+    std::span<const LilContextRegister> registers
+) {
 	std::vector<uint32_t> state(image.size() / sizeof(uint32_t) - pageSize / sizeof(uint32_t));
 	memcpy(state.data(), image.data() + pageSize, state.size() * sizeof(uint32_t));
 
 	// The driver has only written the registers at the start.
-	auto numSaved =
-	    std::ranges::count_if(std::span{state}.subspan(registersEnd + 1), [](uint32_t dword) {
-		    return dword != 0;
-	    });
-	std::println("gfx/intel-lil: gt: the default context has {} dwords of state", numSaved);
+	auto numSaved = std::ranges::count_if(
+	    std::span{state}.subspan(layoutOf(engine).registersEnd + 1),
+	    [](uint32_t dword) { return dword != 0; }
+	);
+	std::println(
+	    "gfx/intel-lil: gt: the default context of the {} engine has {} dwords of state",
+	    engineName(engine),
+	    numSaved
+	);
 	if (!numSaved) {
-		std::println("gfx/intel-lil: gt: the render engine does not save its state");
+		std::println(
+		    "gfx/intel-lil: gt: the {} engine does not save its state", engineName(engine)
+		);
 		return false;
 	}
 
@@ -233,6 +261,7 @@ size_t EngineContext::memorySize(size_t imageSize) {
 // Linux: xe_lrc.c, xe_lrc_ctx_init(). There is no indirect context, as none of the workarounds in
 // it applies.
 EngineContext::EngineContext(
+    LilEngine engine,
     std::span<std::byte> memory,
     uint32_t address,
     size_t imageSize,
@@ -240,7 +269,8 @@ EngineContext::EngineContext(
     std::optional<ContextAddressSpace> addressSpace,
     bool disableStateCachePerfFix
 )
-: memory_{memory},
+: engine_{engine},
+  memory_{memory},
   address_{address},
   imageSize_{imageSize},
   hasAddressSpace_{addressSpace.has_value()},
@@ -304,16 +334,17 @@ void EngineContext::writeSwitchBatch() {
 void EngineContext::writeInitialRegisters() {
 	using namespace commands;
 
-	for (const auto &block : registerBlocks) {
+	const auto &layout = layoutOf(engine_);
+	for (const auto &block : layout.blocks) {
 		setRegister(
 		    block.dword,
 		    loadRegisters(block.registers.size()) | loadEngineRegisters
 		        | (block.posted ? loadPosted : 0)
 		);
 		for (size_t i = 0; i < block.registers.size(); i++)
-			setRegister(block.dword + 1 + 2 * i, engineBase + block.registers[i]);
+			setRegister(block.dword + 1 + 2 * i, layout.base + block.registers[i]);
 	}
-	setRegister(registersEnd, batchEnd | 1u << 0);
+	setRegister(layout.registersEnd, batchEnd | 1u << 0);
 
 	setRegister(contextControl, enableMasked(semaphoreSwitchInhibit | restoreInhibit));
 }
@@ -323,28 +354,45 @@ uint64_t EngineContext::descriptor() const {
 	       | (uint64_t{address_} + imageOffset);
 }
 
-// Linux: xe_ring_ops.c, __emit_job_gen12_render_compute()
 uint32_t EngineContext::emitJob(const Job &job) {
 	using namespace commands;
 	const uint32_t number = ++lastJob_;
 
 	commands_.clear();
-	auto emit = [&](auto... dwords) { (commands_.push_back(dwords), ...); };
-	auto low = [](uint64_t value) { return static_cast<uint32_t>(value); };
-	auto high = [](uint64_t value) { return static_cast<uint32_t>(value >> 32); };
-	auto pipeControl = [&](uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value) {
-		emit(pipe_control::command | flags0, flags1, address, 0u, value, 0u);
-	};
-
 	emit(
 	    storeEngineRegisterGtt,
 	    runtimeRegister,
 	    progressAddress(offsetof(Progress, runtimeAtStart)),
 	    0u
 	);
+	emitRenderInvalidation();
+	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
+	emit(
+	    batchStart | (hasAddressSpace_ ? batchInAddressSpace : 0), low(job.batch), high(job.batch)
+	);
 
+	// Nothing may come between the end of the job and the write that reports it.
+	emit(disablePreemption);
+	emitRenderCompletion(job, number);
+	emit(userInterrupt, enablePreemption, arbCheck);
+
+	assert(commands_.size() <= maxJobSize);
+	writeRing(commands_);
+	// The engine only reads this once the GuC tells it about the job.
+	setRegister(ringTail, tail_);
+	return number;
+}
+
+void
+EngineContext::emitPipeControl(uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value) {
+	emit(commands::pipe_control::command | flags0, flags1, address, 0u, value, 0u);
+}
+
+// Linux: xe_ring_ops.c, __emit_job_gen12_render_compute()
+void EngineContext::emitRenderInvalidation() {
+	using namespace commands;
 	emit(disablePreparser(true));
-	pipeControl(
+	emitPipeControl(
 	    pipe_control::invalidateL3ReadOnly,
 	    pipe_control::invalidateCommands | pipe_control::invalidateInstructions
 	        | pipe_control::invalidateTextures | pipe_control::invalidateVertices
@@ -355,15 +403,11 @@ uint32_t EngineContext::emitJob(const Job &job) {
 	    0
 	);
 	emit(disablePreparser(false));
+}
 
-	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
-	emit(
-	    batchStart | (hasAddressSpace_ ? batchInAddressSpace : 0), low(job.batch), high(job.batch)
-	);
-
-	// Nothing may come between the end of the job and the write that reports it.
-	emit(disablePreemption);
-	pipeControl(
+void EngineContext::emitRenderCompletion(const Job &job, uint32_t number) {
+	using namespace commands;
+	emitPipeControl(
 	    pipe_control::flushHdcPipeline | pipe_control::flushUntypedDataport,
 	    pipe_control::flushTiles | pipe_control::flushRenderTargets | pipe_control::flushDepth
 	        | pipe_control::flushData | pipe_control::flush | pipe_control::stallCommands,
@@ -375,20 +419,13 @@ uint32_t EngineContext::emitJob(const Job &job) {
 		auto [address, value] = *job.finalWrite;
 		emit(storeQword, low(address), high(address), low(value), high(value));
 	}
-	pipeControl(
+	emitPipeControl(
 	    0,
 	    pipe_control::gtt | pipe_control::writeQword | pipe_control::flush
 	        | pipe_control::stallCommands,
 	    progressAddress(offsetof(Progress, completed)),
 	    number
 	);
-	emit(userInterrupt, enablePreemption, arbCheck);
-
-	assert(commands_.size() <= maxJobSize);
-	writeRing(commands_);
-	// The engine only reads this once the GuC tells it about the job.
-	setRegister(ringTail, tail_);
-	return number;
 }
 
 bool EngineContext::hasStarted(uint32_t number) const {

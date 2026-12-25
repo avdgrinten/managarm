@@ -14,7 +14,7 @@
 
 enum class QueuePriority { low, normal };
 
-// Executes jobs one after the other on the render engine, in a context that the GuC schedules.
+// Executes jobs one after the other on an engine, in a context that the GuC schedules.
 class ExecQueue {
 public:
 	// The ID is the one by which the GuC knows the context.

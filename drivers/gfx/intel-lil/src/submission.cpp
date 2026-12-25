@@ -65,7 +65,7 @@ constexpr uint32_t dynamicSwitchInhibit = featureKey(0x4003);
 
 async::result<std::shared_ptr<GfxDevice::QueueAllocation>>
 GfxDevice::createQueue(QueueOptions options) {
-	const auto &engine = engines_[LIL_ENGINE_RENDER];
+	const auto &engine = engines_[options.engine];
 	auto buffer =
 	    co_await allocateGttBuffer(EngineContext::memorySize(engine.contextSize), 0, patCoherent);
 	if (!gtUsable_) {
@@ -75,6 +75,7 @@ GfxDevice::createQueue(QueueOptions options) {
 
 	auto view = buffer.pages.view();
 	EngineContext context{
+	    options.engine,
 	    {static_cast<std::byte *>(view.data()), view.size()},
 	    buffer.address,
 	    engine.contextSize,
@@ -118,7 +119,7 @@ async::result<std::optional<uint64_t>> GfxDevice::runtimeOf(const ExecQueue &que
 	if (!queue.hasPendingJobs())
 		co_return std::nullopt;
 	LilEngineClocks clocks;
-	if (!_gpu->engine_clocks(_gpu, LIL_ENGINE_RENDER, &clocks)) {
+	if (!_gpu->engine_clocks(_gpu, context.engine(), &clocks)) {
 		if (++numClockFailures_ >= maxStalls)
 			failGt();
 		co_return std::nullopt;
@@ -233,18 +234,18 @@ async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
 	}
 	if (!fence->isSignaled()) {
 		queue.signalCompleted();
-		std::println(
-		    "gfx/intel-lil: gt: {}",
-		    fence->isSignaled() ? "the interrupt of the render engine was lost"
-		                        : "the render engine does not finish a batch"
-		);
+		auto name = engineName(queue.context().engine());
+		if (fence->isSignaled())
+			std::println("gfx/intel-lil: gt: the interrupt of the {} engine was lost", name);
+		else
+			std::println("gfx/intel-lil: gt: the {} engine does not finish a batch", name);
 		failGt();
 	}
 	co_return !queue.banned() && !queue.failed();
 }
 
 // Linux: xe_gt.c, xe_gt_record_default_lrcs(), and xe_guc_ads.c, guc_golden_lrc_populate()
-async::result<bool> GfxDevice::recordDefaultContext() {
+async::result<bool> GfxDevice::recordDefaultContext(LilEngine engine) {
 	std::array<LilContextRegister, LIL_MAX_CONTEXT_REGISTERS> registers;
 	auto numRegisters = _gpu->context_registers(_gpu, registers.data());
 	auto usedRegisters = std::span{registers}.first(numRegisters);
@@ -260,23 +261,24 @@ async::result<bool> GfxDevice::recordDefaultContext() {
 	std::ranges::copy(std::as_bytes(std::span{setup}), data);
 	std::ranges::copy(std::as_bytes(std::span{empty}), data + emptyOffset);
 
-	bool recorded = co_await saveContext(batches.address, batches.address + emptyOffset);
+	bool recorded = co_await saveContext(engine, batches.address, batches.address + emptyOffset);
 	co_await freeGttBuffer(std::move(batches));
-	const auto &engine = engines_[LIL_ENGINE_RENDER];
-	if (!recorded || !checkDefaultImage(engine.defaultContext, usedRegisters))
+	const auto &state = engines_[engine];
+	if (!recorded || !checkDefaultImage(engine, state.defaultContext, usedRegisters))
 		co_return false;
 
 	auto ads = static_cast<std::byte *>(gucAds_.pages.view().data());
-	std::ranges::copy(engine.defaultContext, ads + engine.defaultContextOffset);
+	std::ranges::copy(state.defaultContext, ads + state.defaultContextOffset);
 	co_return true;
 }
 
-async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBatch) {
-	auto first = co_await createQueue({});
+async::result<bool>
+GfxDevice::saveContext(LilEngine engine, uint32_t setupBatch, uint32_t emptyBatch) {
+	auto first = co_await createQueue({.engine = engine});
 	if (!first || !co_await executeBatch(first->queue, setupBatch))
 		co_return false;
 	// The engine saves the first context when it switches to the second one.
-	auto second = co_await createQueue({});
+	auto second = co_await createQueue({.engine = engine});
 	if (!second || !co_await executeBatch(second->queue, emptyBatch))
 		co_return false;
 
@@ -285,7 +287,7 @@ async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBa
 		co_return false;
 
 	auto image = first->queue.context().image();
-	engines_[LIL_ENGINE_RENDER].defaultContext.assign(image.begin(), image.end());
+	engines_[engine].defaultContext.assign(image.begin(), image.end());
 	co_await destroyQueue(std::move(first));
 	co_await destroyQueue(std::move(second));
 	co_return gtUsable_;
@@ -358,7 +360,7 @@ bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) 
 		case Action::contextReset:
 			if (data.empty())
 				return false;
-			return banAffected("the GuC has reset the render engine because of it");
+			return banAffected("the GuC has reset its engine because of it");
 		case Action::memoryError:
 			if (data.empty())
 				return false;

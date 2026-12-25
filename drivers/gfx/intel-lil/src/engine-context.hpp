@@ -12,10 +12,15 @@
 // all other contexts are supposed to inherit.
 std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registers);
 
-// Checks whether the render engine has saved its state in the image, and logs which of the
-// registers do not have their values there.
-bool
-checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRegister> registers);
+const char *engineName(LilEngine engine);
+
+// Checks whether the engine has saved its state in the image, and logs which of the registers do
+// not have their values there.
+bool checkDefaultImage(
+    LilEngine engine,
+    std::span<const std::byte> image,
+    std::span<const LilContextRegister> registers
+);
 
 // What the render engine needs of a batch: it reads that many bytes beyond its end. Linux:
 // xe_bb.c, bb_prefetch()
@@ -44,7 +49,7 @@ struct Job {
 	std::optional<Write> finalWrite{};
 };
 
-// The memory of a context of the render engine: its ring of jobs, the image in which the engine
+// The memory of a context of an engine: its ring of jobs, the image in which the engine
 // saves its state, and the progress of the jobs. This does not involve the GuC.
 class EngineContext {
 public:
@@ -58,6 +63,7 @@ public:
 	// state in defaultImage, or with an undefined one if that is empty. Without an address space, it
 	// can only access the GTT.
 	EngineContext(
+	    LilEngine engine,
 	    std::span<std::byte> memory,
 	    uint32_t address,
 	    size_t imageSize,
@@ -65,6 +71,8 @@ public:
 	    std::optional<ContextAddressSpace> addressSpace,
 	    bool disableStateCachePerfFix = false
 	);
+
+	LilEngine engine() const { return engine_; }
 
 	// How the GuC and the engine refer to the context.
 	uint64_t descriptor() const;
@@ -101,11 +109,21 @@ private:
 	// Writes the batch that the engine executes whenever it has switched to the context.
 	void writeSwitchBatch();
 	void setRegister(size_t dword, uint32_t value);
+
+	// These append to commands_.
+	void emit(auto... dwords) { (commands_.push_back(dwords), ...); }
+	void emitPipeControl(uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value);
+	// Makes the batch of a job see what the CPU has written.
+	void emitRenderInvalidation();
+	// Makes what the batch has written visible, and reports that the job is done.
+	void emitRenderCompletion(const Job &job, uint32_t number);
+
 	// Writes to the ring, padded to a qword, but does not tell the engine.
 	void writeRing(std::span<const uint32_t> commands);
 	Progress *progress() const;
 	uint32_t progressAddress(size_t offset) const;
 
+	LilEngine engine_;
 	std::span<std::byte> memory_;
 	uint32_t address_;
 	size_t imageSize_;

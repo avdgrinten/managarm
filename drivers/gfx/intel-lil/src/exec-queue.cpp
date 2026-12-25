@@ -1,3 +1,4 @@
+#include <cassert>
 #include <print>
 #include <utility>
 
@@ -22,7 +23,10 @@ enum class Action : uint32_t {
 
 // Linux: abi/guc_scheduler_abi.h
 constexpr uint32_t registeredByDriver = 1u << 0;
-constexpr uint32_t renderClass = 0;
+constexpr uint32_t classOf(LilEngine engine) {
+	assert(engine == LIL_ENGINE_RENDER);
+	return 0;
+}
 constexpr uint32_t firstInstance = 1u << 0;
 // Linux: xe_guc_submit.c, xe_exec_queue_prio_to_guc[]
 constexpr uint32_t gucPriority(QueuePriority priority) {
@@ -64,7 +68,7 @@ async::result<bool> ExecQueue::start() {
 	    std::to_underlying(Action::registerContext),
 	    registeredByDriver,
 	    id_,
-	    renderClass,
+	    classOf(context_.engine()),
 	    firstInstance,
 	    // The queue of work items, which only contexts of several engines have.
 	    0,
