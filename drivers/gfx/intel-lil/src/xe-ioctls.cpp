@@ -218,6 +218,9 @@ async::detached GfxDevice::destroyAddressSpace(std::unique_ptr<AddressSpace> spa
 }
 
 async::detached GfxDevice::retireClientQueue(std::shared_ptr<ClientQueue> queue) {
+	// Linux: xe_exec_queue_kill()
+	if (queue->allocation)
+		co_await queue->allocation->queue.ban();
 	co_await queue->work->drain();
 	if (queue->allocation)
 		co_await destroyQueue(std::move(queue->allocation));
@@ -702,7 +705,6 @@ private:
 		} else if (auto it = file.queues.find(req.exec_queue_id()); it == file.queues.end()) {
 			reply.set_error(Errors::FILE_NOT_FOUND);
 		} else {
-			// TODO: Linux aborts the jobs, if there are any left.
 			self->retireClientQueue(std::move(it->second));
 			file.queues.erase(it);
 			file.queueIds.free(req.exec_queue_id());
@@ -738,7 +740,8 @@ private:
 		auto allocation = queue->allocation;
 		co_await queue->work->waitForSpace();
 
-		if (allocation->queue.failed() || (req.num_batch_buffer() && queue->addressSpace->closed))
+		if (allocation->queue.banned() || allocation->queue.failed()
+		    || (req.num_batch_buffer() && queue->addressSpace->closed))
 			co_return Errors::CANCELED;
 		auto syncs = parseSyncs(file, entries, req.num_batch_buffer());
 		if (!syncs)
@@ -750,8 +753,10 @@ private:
 			co_return Errors::SUCCESS;
 		}
 		Job job{.batch = req.address(), .finalWrite = syncs->userFence};
-		auto submit = [allocation, job](WorkQueue::Fence fence) {
-			return allocation->queue.submit(job, std::move(fence));
+		auto submit =
+		    [self = self, allocation, job](WorkQueue::Fence fence) -> async::result<void> {
+			co_await allocation->queue.submit(job, std::move(fence));
+			self->jobSubmitted_.raise();
 		};
 		syncs->signalWith(queue->work->push(std::move(syncs->waitFor), std::move(submit)));
 		co_return Errors::SUCCESS;

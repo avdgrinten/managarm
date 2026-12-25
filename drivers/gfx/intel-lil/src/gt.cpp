@@ -214,6 +214,7 @@ async::result<void> GfxDevice::startGt() {
 		co_return;
 	}
 
+	_gpu->gt_info(_gpu, &gtInfo_);
 	auto path = std::string{"/usr/lib/firmware/"} + _gpu->guc_firmware;
 	auto firmware = readFile(path);
 	if (firmware.empty()) {
@@ -292,6 +293,7 @@ async::result<void> GfxDevice::startGt() {
 	pciRevision_ = co_await _hwDevice.loadPciSpace(pciRevisionOffset, 1);
 	maxClientMemory_ = (co_await core::getMemoryInformation()).totalMemory / 2;
 	syncobjSupport = true;
+	watchQueues();
 }
 
 // Linux: xe_irq.c, xe_irq_reset() and xe_irq_postinstall(), and xe_guc.c, guc_enable_irq()

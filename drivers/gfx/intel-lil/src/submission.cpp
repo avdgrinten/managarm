@@ -2,10 +2,14 @@
 #include <array>
 #include <cassert>
 #include <cstring>
+#include <format>
 #include <print>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <async/cancellation.hpp>
+#include <frg/mutex.hpp>
 #include <helix/timer.hpp>
 #include <lil/intel.h>
 
@@ -17,6 +21,13 @@ constexpr size_t pageSize = 0x1000;
 
 // Linux: xe_gt.c, emit_wa_job() and emit_nop_job()
 constexpr uint64_t batchTimeout = 1'000'000'000;
+
+// For how long the engine may execute a job of a client. Linux: xe_hw_engine.c,
+// hw_engine_init_early()
+constexpr uint64_t jobTimeoutSeconds = 5;
+constexpr uint64_t watchInterval = 1'000'000'000;
+// How often in a row nothing may happen.
+constexpr unsigned int maxStalls = 5;
 
 // Linux: abi/guc_actions_abi.h, enum xe_guc_action
 enum class Action : uint32_t {
@@ -31,10 +42,19 @@ enum class Action : uint32_t {
 // abi/guc_scheduler_abi.h, GUC_ID_UNKNOWN
 constexpr uint32_t unknownContext = 0xFFFF'FFFF;
 
+// The GuC does not know what kind of memory error it was. Linux: abi/guc_actions_abi.h,
+// XE_GUC_CAT_ERR_TYPE_INVALID
+constexpr uint32_t unknownMemoryError = 0xDEAD'BEEF;
+
+// The features have no values. Linux: abi/guc_klvs_abi.h, GUC_KLV_OPT_IN_FEATURE_*_KEY
+constexpr uint32_t featureKey(uint32_t feature) { return feature << 16 | 0; }
+
+// Lets the GuC tell the type of memory errors.
+constexpr uint32_t memoryErrorTypes = featureKey(0x4001);
+
 // Lets the GuC switch away from contexts that wait for a semaphore only if there is another one to
-// switch to. The lower half is the size of its value. Linux: abi/guc_klvs_abi.h,
-// GUC_KLV_OPT_IN_FEATURE_DYNAMIC_INHIBIT_CONTEXT_SWITCH_KEY
-constexpr uint32_t dynamicSwitchInhibit = 0x4003u << 16 | 0;
+// switch to.
+constexpr uint32_t dynamicSwitchInhibit = featureKey(0x4003);
 
 } // namespace
 
@@ -75,6 +95,125 @@ async::result<void> GfxDevice::destroyQueue(std::shared_ptr<QueueAllocation> all
 	co_await freeGttBuffer(std::move(allocation->buffer));
 }
 
+async::detached GfxDevice::banQueue(std::shared_ptr<QueueAllocation> allocation) {
+	co_await allocation->queue.ban();
+}
+
+async::result<std::optional<uint64_t>> GfxDevice::runtimeOf(const ExecQueue &queue) {
+	const auto &context = queue.context();
+	if (auto runtime = context.savedRuntime())
+		co_return runtime;
+
+	co_await lilMutex_.async_lock();
+	frg::unique_lock lilLock{frg::adopt_lock, lilMutex_};
+	// The memory of the context only exists for sure as long as there are pending jobs, and both
+	// the mutex and lil let others run.
+	if (!queue.hasPendingJobs())
+		co_return std::nullopt;
+	LilEngineClocks clocks;
+	if (!_gpu->engine_clocks(_gpu, LIL_ENGINE_RENDER, &clocks)) {
+		if (++numClockFailures_ >= maxStalls)
+			failGt();
+		co_return std::nullopt;
+	}
+	numClockFailures_ = 0;
+	if (!queue.hasPendingJobs())
+		co_return std::nullopt;
+	// The engine may have switched to another context before its clock was read.
+	if (auto runtime = context.savedRuntime())
+		co_return runtime;
+	co_return clocks.context_runtime;
+}
+
+async::detached GfxDevice::watchQueues() {
+	auto isIdle = [&] {
+		return std::ranges::none_of(queues_, [](const auto &entry) {
+			return entry.second->queue.hasPendingJobs();
+		});
+	};
+	while (gtUsable_) {
+		while (isIdle())
+			co_await jobSubmitted_.async_wait_if(isIdle);
+		co_await helix::sleepFor(watchInterval);
+		co_await checkQueues();
+	}
+}
+
+// Linux: xe_guc_submit.c, check_timeout(). A context that does not run may have to wait for
+// others, so it only counts as stuck if nothing else runs either.
+async::result<void> GfxDevice::checkQueues() {
+	const int64_t timeout = jobTimeoutSeconds * gtInfo_.timestamp_frequency;
+
+	bool progress = false;
+	std::vector<std::shared_ptr<QueueAllocation>> stalled;
+	auto ban = [&](const std::shared_ptr<QueueAllocation> &allocation, const char *reason) {
+		std::println(
+		    "gfx/intel-lil: gt: queue {} is banned, as {}", allocation->queue.id(), reason
+		);
+		allocation->queue.logState();
+		banQueue(allocation);
+		progress = true;
+	};
+
+	auto queues = queues_;
+	for (auto &[id, allocation] : queues) {
+		auto &queue = allocation->queue;
+		if (!queue.hasPendingJobs())
+			continue;
+		if (queue.banned()) {
+			progress = true;
+			continue;
+		}
+		auto runtime = co_await runtimeOf(queue);
+		if (!runtime)
+			continue;
+		// Neither a lost interrupt nor what happened meanwhile is a reason to ban the queue.
+		queue.signalCompleted();
+		if (!queue.hasPendingJobs() || queue.banned()) {
+			progress = true;
+			continue;
+		}
+
+		auto job = queue.firstPendingJob();
+		if (job != allocation->watchedJob)
+			allocation->firstRuntime = *runtime;
+		if (job != allocation->watchedJob || *runtime != allocation->watchedRuntime) {
+			allocation->watchedJob = job;
+			allocation->watchedRuntime = *runtime;
+			allocation->numStalls = 0;
+			progress = true;
+		} else {
+			allocation->numStalls++;
+			stalled.push_back(allocation);
+		}
+
+		// A context may also hang before its job starts. The result is negative if the job has
+		// started after the runtime was read.
+		auto start = queue.context().hasStarted(job)
+		                 ? queue.context().runtimeAtStart()
+		                 : static_cast<uint32_t>(allocation->firstRuntime);
+		if (static_cast<int32_t>(static_cast<uint32_t>(*runtime) - start) >= timeout)
+			ban(allocation, "its job runs for too long");
+	}
+
+	// The queues may have changed while the others were checked.
+	std::erase_if(stalled, [](const auto &allocation) {
+		const auto &queue = allocation->queue;
+		return !queue.hasPendingJobs() || queue.banned()
+		       || queue.firstPendingJob() != allocation->watchedJob;
+	});
+	// Those that wait for their turn are the least likely ones to be the reason.
+	std::ranges::stable_partition(stalled, [](const auto &allocation) {
+		return allocation->queue.context().hasStarted(allocation->watchedJob);
+	});
+	for (auto &allocation : stalled) {
+		if (progress)
+			allocation->numStalls = 0;
+		else if (allocation->numStalls >= maxStalls)
+			ban(allocation, "neither its job nor any other one makes progress");
+	}
+}
+
 async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
 	auto fence = std::make_shared<drm_core::Fence>(queue.fenceContext());
 	co_await queue.submit({.batch = batch}, fence);
@@ -94,7 +233,7 @@ async::result<bool> GfxDevice::executeBatch(ExecQueue &queue, uint32_t batch) {
 		);
 		failGt();
 	}
-	co_return !queue.failed();
+	co_return !queue.banned() && !queue.failed();
 }
 
 // Linux: xe_gt.c, xe_gt_record_default_lrcs(), and xe_guc_ads.c, guc_golden_lrc_populate()
@@ -134,6 +273,10 @@ async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBa
 	if (!second || !co_await executeBatch(second->queue, emptyBatch))
 		co_return false;
 
+	// An error that the GuC has reported afterwards makes the image useless.
+	if (first->queue.banned())
+		co_return false;
+
 	auto image = first->queue.context().image();
 	engines_[LIL_ENGINE_RENDER].defaultContext.assign(image.begin(), image.end());
 	co_await destroyQueue(std::move(first));
@@ -144,9 +287,13 @@ async::result<bool> GfxDevice::saveContext(uint32_t setupBatch, uint32_t emptyBa
 // Linux: xe_guc.c, xe_guc_opt_in_features_enable()
 async::result<void> GfxDevice::enableGucFeatures() {
 	auto features = co_await allocateGttBuffer(pageSize, 0, patCoherent);
-	memcpy(features.pages.view().data(), &dynamicSwitchInhibit, sizeof(uint32_t));
+	const uint32_t keys[] = {memoryErrorTypes, dynamicSwitchInhibit};
+	memcpy(features.pages.view().data(), keys, sizeof(keys));
 	const uint32_t message[] = {
-	    std::to_underlying(Action::enableFeatures), static_cast<uint32_t>(features.address), 0, 1
+	    std::to_underlying(Action::enableFeatures),
+	    static_cast<uint32_t>(features.address),
+	    0,
+	    std::size(keys),
 	};
 	// The channel logs if the GuC rejects this, which is not essential.
 	co_await gucChannel_->request(message);
@@ -155,6 +302,21 @@ async::result<void> GfxDevice::enableGucFeatures() {
 
 // Linux: xe_guc_ct.c, process_g2h_msg(), and the handlers in xe_guc_submit.c
 bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) {
+	// Bans the queue because of which the GuC has sent the event.
+	auto banAffected = [&](const std::string &reason) {
+		auto it = queues_.find(data[0]);
+		if (it == queues_.end())
+			return false;
+		// ban() itself also makes the GuC reset the engine.
+		auto allocation = it->second;
+		if (!allocation->queue.banned()) {
+			std::println("gfx/intel-lil: gt: queue {} is banned, as {}", data[0], reason);
+			allocation->queue.logState();
+			banQueue(std::move(allocation));
+		}
+		return true;
+	};
+
 	switch (static_cast<Action>(action)) {
 		case Action::stateCaptured:
 			// The GuC has no registers to capture.
@@ -162,11 +324,7 @@ bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) 
 		case Action::contextReset:
 			if (data.empty())
 				return false;
-			std::println(
-			    "gfx/intel-lil: gt: the GuC has reset the render engine because of queue {}",
-			    data[0]
-			);
-			break;
+			return banAffected("the GuC has reset the render engine because of it");
 		case Action::memoryError:
 			if (data.empty())
 				return false;
@@ -177,10 +335,13 @@ bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) 
 				);
 				return true;
 			}
-			std::println(
-			    "gfx/intel-lil: gt: queue {} has accessed an address that is not mapped", data[0]
+			if (data.size() < 2 || data[1] == unknownMemoryError)
+				return banAffected("it has accessed an address that is not mapped");
+			return banAffected(
+			    std::format(
+			        "it has accessed an address that is not mapped (error type {:#x})", data[1]
+			    )
 			);
-			break;
 		case Action::engineFailure:
 			if (data.size() != 3)
 				return false;
@@ -190,10 +351,9 @@ bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) 
 			    data[0],
 			    data[2]
 			);
-			break;
+			failGt();
+			return true;
 		default:
 			return false;
 	}
-	failGt();
-	return true;
 }

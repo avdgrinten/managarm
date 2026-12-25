@@ -10,6 +10,7 @@
 
 #include <arch/dma_pool.hpp>
 #include <async/mutex.hpp>
+#include <async/recurring-event.hpp>
 #include <core/drm/core.hpp>
 #include <core/id-allocator.hpp>
 #include <protocols/hw/client.hpp>
@@ -116,6 +117,14 @@ private:
 
 		GttBuffer buffer;
 		ExecQueue queue;
+
+		// What watchQueues() has seen last: the first pending job, for how long the engine had
+		// executed the context then and when it saw the job for the first time, and how often in a
+		// row nothing has changed.
+		uint32_t watchedJob = 0;
+		uint64_t watchedRuntime = 0;
+		uint64_t firstRuntime = 0;
+		unsigned int numStalls = 0;
 	};
 
 	// Creates a queue, whose context is a copy of the default context if there is one already. Null
@@ -123,6 +132,13 @@ private:
 	async::result<std::shared_ptr<QueueAllocation>>
 	createQueue(std::optional<ContextAddressSpace> addressSpace);
 	async::result<void> destroyQueue(std::shared_ptr<QueueAllocation> allocation);
+	async::detached banQueue(std::shared_ptr<QueueAllocation> allocation);
+	// Bans the queues of clients whose jobs do not get done.
+	async::detached watchQueues();
+	async::result<void> checkQueues();
+	// For how long the engine has executed the context of the queue; nothing if the queue has no
+	// pending jobs anymore or the GT does not wake up.
+	async::result<std::optional<uint64_t>> runtimeOf(const ExecQueue &queue);
 	// Executes a batch and waits until it is done; false if it does not get done.
 	async::result<bool> executeBatch(ExecQueue &queue, uint32_t batch);
 	// Lets the render engine save the state that new contexts start with; false if it does not.
@@ -174,7 +190,7 @@ private:
 	// Null if there are too many already.
 	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace();
 	async::detached destroyAddressSpace(std::unique_ptr<AddressSpace> space);
-	// Destroys the queue once it has executed all jobs.
+	// Destroys the queue. Jobs that are not done yet are aborted.
 	async::detached retireClientQueue(std::shared_ptr<ClientQueue> queue);
 
 	// Whether the engines can be used.
@@ -188,6 +204,7 @@ private:
 	// The table that describes the GPU to its drivers in userspace.
 	GttBuffer hwconfig_;
 	size_t hwconfigSize_ = 0;
+	LilGtInfo gtInfo_{};
 	GttBuffer gucRequests_;
 	GttBuffer gucResponses_;
 	// What the GuC shares about its control of the frequency.
@@ -215,6 +232,10 @@ private:
 	id_allocator<uint16_t> queueIds_{0, maxQueueId};
 	// By the ID.
 	std::map<uint16_t, std::shared_ptr<QueueAllocation>> queues_;
+	// Raised when a client has submitted a job.
+	async::recurring_event jobSubmitted_;
+	// How often in a row the GT did not wake up for runtimeOf().
+	unsigned int numClockFailures_ = 0;
 
 	// Linux: xe_device_types.h, XE_MAX_ASID. Kernel contexts use 0.
 	id_allocator<uint32_t> addressSpaceIds_{1, (1 << 20) - 1};
