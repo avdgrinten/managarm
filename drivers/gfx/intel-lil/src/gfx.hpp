@@ -85,6 +85,8 @@ private:
 	void handleGtInterrupts(unsigned int bank);
 	// Lets the GuC control the frequency of the GT; false if it does not.
 	async::result<bool> startFrequencyControl();
+	// Logs the frequency of the GT and what the GuC does about it.
+	async::result<void> logFrequency();
 	// Handles an event of the GuC; false if it makes no sense.
 	bool handleGucEvent(uint32_t action, std::span<const uint32_t> data);
 	// Turns on features of the GuC that improve its scheduling.

@@ -64,6 +64,9 @@ enum class Parameter : uint32_t {
 	powerProfile = 27,
 };
 
+// The second dword of a request, which has two more.
+constexpr uint32_t argument(Event event) { return uint32_t{std::to_underlying(event)} << 8 | 2; }
+
 constexpr uint32_t optimizeForCompute = 1u << 0;
 constexpr uint32_t baseProfile = 0;
 
@@ -388,10 +391,7 @@ async::result<bool> GfxDevice::startFrequencyControl() {
 	shared->size = sizeof(slpc::SharedData);
 
 	auto send = [&](slpc::Event event, uint32_t first, uint32_t second) -> async::result<bool> {
-		constexpr uint32_t numArguments = 2;
-		std::array<uint32_t, 4> message{
-		    slpc::action, uint32_t{std::to_underlying(event)} << 8 | numArguments, first, second
-		};
+		std::array<uint32_t, 4> message{slpc::action, slpc::argument(event), first, second};
 		co_return (co_await gucChannel_->request(message)).has_value();
 	};
 	// The channel logs what the GuC rejects; none of the parameters is essential.
@@ -446,6 +446,26 @@ async::result<bool> GfxDevice::startFrequencyControl() {
 	    std::atomic_ref{shared->taskStatus}.load()
 	);
 	co_return true;
+}
+
+async::result<void> GfxDevice::logFrequency() {
+	auto shared = static_cast<slpc::SharedData *>(frequencyData_.pages.view().data());
+	const uint32_t query[] = {
+	    slpc::action, slpc::argument(slpc::Event::queryTaskState), frequencyData_.address, 0
+	};
+	if (!co_await gucChannel_->request(query))
+		co_return;
+
+	LilGtFrequencies f;
+	_gpu->gt_frequencies(_gpu, &f);
+	std::println(
+	    "gfx/intel-lil: gt: running at {} MHz of {} MHz, from {} MHz to {} MHz, tasks {:#x}",
+	    f.actual,
+	    f.requested,
+	    f.lowest,
+	    f.highest,
+	    std::atomic_ref{shared->taskStatus}.load()
+	);
 }
 
 void GfxDevice::failGt() {
