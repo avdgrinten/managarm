@@ -16,8 +16,11 @@
 
 #include <lil/intel.h>
 
+#include "address-space.hpp"
 #include "exec-queue.hpp"
 #include "guc-channel.hpp"
+#include "page-tables.hpp"
+#include "work-queue.hpp"
 
 // The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
 // caches, so scanout is uncached.
@@ -38,6 +41,11 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 	std::tuple<int, int, int> driverVersion() override;
 	//returns name, desc, date
 	std::tuple<std::string, std::string, std::string> driverInfo() override;
+
+	smarter::shared_ptr<drm_core::File> createFile(std::shared_ptr<drm_core::Device> self) override;
+	uint64_t fdPersonality() override;
+	async::result<void> driverIoctl(drm_core::File &file, uint32_t id,
+			helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) override;
 
 private:
 	static constexpr uint64_t gtVaBase = 0x8000'0000;
@@ -122,6 +130,53 @@ private:
 	// Executes the first batch in a new context, and stores the image of that as the default context.
 	async::result<bool> saveContext(uint32_t setupBatch, uint32_t emptyBatch);
 
+	// What follows is for the clients that use the engines. Their interface is that of Linux's xe
+	// driver.
+
+	struct HandleXeIoctl;
+
+	// An address space and its default queue of changes.
+	struct ClientAddressSpace {
+		ClientAddressSpace(GfxDevice *device, std::unique_ptr<AddressSpace> space);
+		ClientAddressSpace(const ClientAddressSpace &) = delete;
+		ClientAddressSpace &operator=(const ClientAddressSpace &) = delete;
+		~ClientAddressSpace();
+
+		GfxDevice *device;
+		std::unique_ptr<AddressSpace> space;
+		std::shared_ptr<WorkQueue> binds;
+		// Whether the client has destroyed it, although a queue may still use it.
+		bool closed = false;
+	};
+
+	struct ClientQueue {
+		std::shared_ptr<ClientAddressSpace> addressSpace;
+		std::shared_ptr<WorkQueue> work;
+		// Null if the queue only changes the address space.
+		std::shared_ptr<QueueAllocation> allocation;
+	};
+
+	struct File final : drm_core::File {
+		File(std::shared_ptr<GfxDevice> device);
+		~File() override;
+
+		GfxDevice *device;
+		// By the IDs that the client knows. Those of queues and of address spaces are independent.
+		std::map<uint32_t, std::shared_ptr<ClientAddressSpace>> addressSpaces;
+		std::map<uint32_t, std::shared_ptr<ClientQueue>> queues;
+		id_allocator<uint32_t> addressSpaceIds;
+		id_allocator<uint32_t> queueIds;
+	};
+
+	// Whether the GPU has engines that clients can use, unless the GT fails.
+	bool offersEngines() const { return _gpu->guc_firmware; }
+
+	// Null if there are too many already.
+	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace();
+	async::detached destroyAddressSpace(std::unique_ptr<AddressSpace> space);
+	// Destroys the queue once it has executed all jobs.
+	async::detached retireClientQueue(std::shared_ptr<ClientQueue> queue);
+
 	// Whether the engines can be used.
 	bool gtUsable_ = false;
 
@@ -161,6 +216,24 @@ private:
 	// By the ID.
 	std::map<uint16_t, std::shared_ptr<QueueAllocation>> queues_;
 
+	// Linux: xe_device_types.h, XE_MAX_ASID. Kernel contexts use 0.
+	id_allocator<uint32_t> addressSpaceIds_{1, (1 << 20) - 1};
+	PageTablePool pageTablePool_{_dmaRealm, dmaSpace_};
+	// How many address spaces and queues of clients there are, and how much memory their buffers
+	// have, in bytes.
+	size_t numAddressSpaces_ = 0;
+	size_t numClientQueues_ = 0;
+	size_t clientMemory_ = 0;
+	size_t maxClientMemory_ = 0;
+	// The changes of address spaces that wait in queues, and how many tables they may need.
+	size_t numPendingBinds_ = 0;
+	uint64_t numPendingTables_ = 0;
+	// Buffers that the GPU may still access, although they are not bound anymore.
+	std::vector<std::shared_ptr<drm_core::BufferObject>> leakedClientBuffers_;
+
+	uint16_t pciDevice_ = 0;
+	uint8_t pciRevision_ = 0;
+
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {
 		// The pages of a buffer come from the DMA pool on GPUs with an aperture, through which
@@ -177,19 +250,39 @@ public:
 		    uint32_t height,
 		    size_t size
 		);
+		// Creates a buffer for the engines, which is not mapped in the GTT. If there is an address
+		// space, the buffer can only be bound to that one.
+		BufferObject(
+		    GfxDevice *device,
+		    arch::imported_dma_buffer pages,
+		    helix::UniqueDescriptor memory,
+		    size_t size,
+		    bool cached,
+		    const std::shared_ptr<ClientAddressSpace> &addressSpace
+		);
 		~BufferObject() override;
 
 		std::shared_ptr<drm_core::BufferObject> sharedBufferObject() override;
 		size_t getSize() override;
 		std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() override;
 
+		// Whether the buffer can be scanned out.
+		bool isInGtt() const { return _gpuAddr.has_value(); }
 		GpuAddr getAddress();
+		// Whether the CPU's caches may have contents of the buffer.
+		bool isCached() const { return cached_; }
+		bool canBindTo(const std::shared_ptr<ClientAddressSpace> &addressSpace) const;
+		// Where the memory of a part of the buffer is for the GPU.
+		std::vector<MemoryRun> memoryRuns(uint64_t offset, uint64_t size) const;
 		// Makes the CPU's writes to the buffer visible to the display engine.
 		void flushForScanout();
 	private:
 		GfxDevice *_device;
-		GpuAddr _gpuAddr;
+		std::optional<GpuAddr> _gpuAddr;
 		size_t _size;
+		bool cached_;
+		bool isPrivate_ = false;
+		std::weak_ptr<ClientAddressSpace> addressSpace_;
 		// What clients map: a slice of the aperture, or the memory object of pages_.
 		helix::UniqueDescriptor memory_;
 		Pages pages_;

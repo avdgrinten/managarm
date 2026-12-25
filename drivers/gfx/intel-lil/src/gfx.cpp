@@ -344,11 +344,11 @@ std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors> GfxD
 	bool supported = std::ranges::any_of(planes_, [&](const auto &plane) {
 		return std::ranges::contains(plane->getFormats(), opaqueFormat(format));
 	});
-	if (!supported || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
+	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
+	// TODO: Map buffers of the engines into the GTT.
+	if (!supported || !bo->isInGtt() || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
 	    || pitch > (_gpu->vram ? maxPitchAperture : maxPitch))
 		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
-
-	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, width, height, pitch);
 	fb->setupWeakPtr(fb);
@@ -364,7 +364,8 @@ std::tuple<int, int, int> GfxDevice::driverVersion() { return {1, 0, 0}; }
 
 // returns name, desc, date
 std::tuple<std::string, std::string, std::string> GfxDevice::driverInfo() {
-	return {"intel-lil", "Intel GPU driver based on lil", "0"};
+	// Mesa selects its backend by the name.
+	return {offersEngines() ? "xe" : "intel-lil", "Intel GPU driver based on lil", "0"};
 }
 
 bool GfxDevice::Configuration::capture(
@@ -723,21 +724,64 @@ GfxDevice::BufferObject::BufferObject(
   _device{device},
   _gpuAddr{gpu_addr},
   _size{size},
+  cached_{std::holds_alternative<arch::imported_dma_buffer>(pages)},
   memory_{std::move(memory)},
   pages_{std::move(pages)} {
 	_size = (_size + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
 }
 
+GfxDevice::BufferObject::BufferObject(
+    GfxDevice *device,
+    arch::imported_dma_buffer pages,
+    helix::UniqueDescriptor memory,
+    size_t size,
+    bool cached,
+    const std::shared_ptr<ClientAddressSpace> &addressSpace
+)
+: drm_core::BufferObject{0, 0},
+  _device{device},
+  _size{size},
+  cached_{cached},
+  isPrivate_{addressSpace != nullptr},
+  addressSpace_{addressSpace},
+  memory_{std::move(memory)},
+  pages_{std::move(pages)} {}
+
 GfxDevice::BufferObject::~BufferObject() {
+	if (!isInGtt()) {
+		_device->clientMemory_ -= _size;
+		return;
+	}
+
 	// The GTT entries point to the scratch page again before the pages and the range are reused.
 	auto gpu = _device->_gpu;
 	for (size_t page = 0; page < _size; page += 0x1000)
-		gpu->vmem_map(gpu, _device->gttScratchPhys_, _gpuAddr + page, patCoherent);
+		gpu->vmem_map(gpu, _device->gttScratchPhys_, *_gpuAddr + page, patCoherent);
 
-	_device->_vramAllocator.free(_gpuAddr, _size);
+	_device->_vramAllocator.free(*_gpuAddr, _size);
 }
 
-GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr; }
+GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr.value(); }
+
+bool GfxDevice::BufferObject::canBindTo(
+    const std::shared_ptr<ClientAddressSpace> &addressSpace
+) const {
+	return !isPrivate_ || addressSpace_.lock() == addressSpace;
+}
+
+std::vector<MemoryRun>
+GfxDevice::BufferObject::memoryRuns(uint64_t offset, uint64_t size) const {
+	std::vector<MemoryRun> runs;
+	// GPUs with an aperture do not offer their engines to clients.
+	auto view = std::get<arch::imported_dma_buffer>(pages_).view();
+	_device->dmaSpace_.for_iova_ranges_of(
+	    view.subview(offset, size),
+	    [&](uintptr_t address, size_t length) {
+		    runs.push_back({.address = address, .size = length});
+	    }
+	);
+	return runs;
+}
 
 void GfxDevice::BufferObject::flushForScanout() {
 	if (!_device->_gpu->scanout_needs_flush)

@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <core/memory-info.hpp>
 #include <core/process-data.hpp>
 #include <frg/bitops.hpp>
 #include <frg/mutex.hpp>
@@ -25,6 +26,9 @@ namespace {
 
 // Linux polls for the identity of an interrupt for 100 us as well: xe_irq.c, gt_engine_identity()
 constexpr uint64_t identityTimeout = 100'000;
+
+constexpr uint32_t pciDeviceOffset = 0x02;
+constexpr uint32_t pciRevisionOffset = 0x08;
 
 // Linux: xe_hw_engine_types.h, enum xe_engine_class, and xe_irq_regs.h, OTHER_GUC_INSTANCE
 constexpr uint8_t renderClass = 0;
@@ -283,6 +287,11 @@ async::result<void> GfxDevice::startGt() {
 		failGt();
 	if (gtUsable_)
 		std::println("gfx/intel-lil: gt: the GuC is running");
+
+	pciDevice_ = co_await _hwDevice.loadPciSpace(pciDeviceOffset, 2);
+	pciRevision_ = co_await _hwDevice.loadPciSpace(pciRevisionOffset, 1);
+	maxClientMemory_ = (co_await core::getMemoryInformation()).totalMemory / 2;
+	syncobjSupport = true;
 }
 
 // Linux: xe_irq.c, xe_irq_reset() and xe_irq_postinstall(), and xe_guc.c, guc_enable_irq()
