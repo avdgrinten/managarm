@@ -415,6 +415,23 @@ bool GfxDevice::Configuration::capture(
 
 		lil_crtcs.push_back(crtc->_lil);
 		lil_modes.push_back(crtc_state->lilMode);
+
+		// lil's planes always show the start of the buffer on the entire CRTC. Compositors try
+		// buffers of clients in other ways and depend on the error.
+		auto plane = crtc->primaryPlane();
+		auto plane_it = state->plane_states().find(plane->id());
+		if (plane_it == state->plane_states().end())
+			continue;
+		auto plane_state = plane_it->second;
+		if (!plane_state->fb)
+			continue;
+		const uint32_t width = drm_mode->hdisplay;
+		const uint32_t height = drm_mode->vdisplay;
+		if (plane_state->src_x || plane_state->src_y || plane_state->crtc_x || plane_state->crtc_y
+		    || plane_state->src_w != width || plane_state->src_h != height
+		    || plane_state->crtc_w != width || plane_state->crtc_h != height
+		    || plane_state->fb->getWidth() < width || plane_state->fb->getHeight() < height)
+			return false;
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
