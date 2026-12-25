@@ -299,11 +299,6 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 		auto pages = _dmaRealm.importMemory(helix::BorrowedDescriptor{memory}, 0, mappingSize);
 
 		async::run(dmaSpace_.ensure_mapped(pages.view()), helix::currentDispatcher);
-		size_t page = 0;
-		dmaSpace_.for_iova_ranges_of(pages.view(), [&](uintptr_t iova, size_t length) {
-			for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
-				_gpu->vmem_map(_gpu, iova + off, gpuVa + page, patUncached);
-		});
 
 		auto buffer = createBufferObject<GfxDevice::BufferObject>(
 		    this, gpuVa, std::move(pages), std::move(memory), width, height, size
@@ -345,10 +340,11 @@ std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors> GfxD
 		return std::ranges::contains(plane->getFormats(), opaqueFormat(format));
 	});
 	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
-	// TODO: Map buffers of the engines into the GTT.
-	if (!supported || !bo->isInGtt() || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
+	if (!supported || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
 	    || pitch > (_gpu->vram ? maxPitchAperture : maxPitch))
 		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	if (auto mapped = bo->mapForScanout(); !mapped)
+		return std::unexpected{mapped.error()};
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, width, height, pitch);
 	fb->setupWeakPtr(fb);
@@ -455,6 +451,21 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		co_await crtc->commitMutex_.async_lock();
 		commitLocks.emplace_back(frg::adopt_lock, crtc->commitMutex_);
 	}
+
+	// The engines may still render to the new buffers. This comes first, as other calls into lil do
+	// not have to wait for them.
+	bool waited = false;
+	for (auto &[id, plane_state] : state->plane_states()) {
+		auto fb = std::static_pointer_cast<GfxDevice::FrameBuffer>(plane_state->fb);
+		if (!fb || fb->getBufferObject()->pendingFences(false).empty())
+			continue;
+		co_await fb->getBufferObject()->waitFences(false);
+		waited = true;
+	}
+	// Fences resume the commit from within the handler of the GT's interrupts, which must not have
+	// to wait for a modeset.
+	if (waited)
+		co_await helix::sleepFor(0);
 
 	co_await device->lilMutex_.async_lock();
 	frg::unique_lock lilLock{frg::adopt_lock, device->lilMutex_};
@@ -728,6 +739,9 @@ GfxDevice::BufferObject::BufferObject(
   memory_{std::move(memory)},
   pages_{std::move(pages)} {
 	_size = (_size + (kHelPageSize - 1)) & ~(kHelPageSize - 1);
+	// createDumb() maps buffers from the DMA pool.
+	if (std::holds_alternative<arch::imported_dma_buffer>(pages_))
+		mapIntoGtt(gpu_addr);
 }
 
 GfxDevice::BufferObject::BufferObject(
@@ -742,16 +756,17 @@ GfxDevice::BufferObject::BufferObject(
   _device{device},
   _size{size},
   cached_{cached},
+  forEngines_{true},
   isPrivate_{addressSpace != nullptr},
   addressSpace_{addressSpace},
   memory_{std::move(memory)},
   pages_{std::move(pages)} {}
 
 GfxDevice::BufferObject::~BufferObject() {
-	if (!isInGtt()) {
+	if (forEngines_)
 		_device->clientMemory_ -= _size;
+	if (!_gpuAddr)
 		return;
-	}
 
 	// The GTT entries point to the scratch page again before the pages and the range are reused.
 	auto gpu = _device->_gpu;
@@ -759,6 +774,31 @@ GfxDevice::BufferObject::~BufferObject() {
 		gpu->vmem_map(gpu, _device->gttScratchPhys_, *_gpuAddr + page, patCoherent);
 
 	_device->_vramAllocator.free(*_gpuAddr, _size);
+}
+
+// Linux: xe/display/xe_display_bo.c, xe_display_bo_framebuffer_init(), and xe/display/xe_fb_pin.c
+std::expected<void, managarm::fs::Errors> GfxDevice::BufferObject::mapForScanout() {
+	if (_gpuAddr)
+		return {};
+	// The display engine does not see what the GPU leaves in the CPU's caches.
+	if (cached_)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	auto address = _device->_vramAllocator.try_allocate(_size);
+	if (!address)
+		return std::unexpected{managarm::fs::Errors::NO_MEMORY};
+	mapIntoGtt(*address);
+	_gpuAddr = *address;
+	return {};
+}
+
+void GfxDevice::BufferObject::mapIntoGtt(GpuAddr address) {
+	auto gpu = _device->_gpu;
+	auto view = std::get<arch::imported_dma_buffer>(pages_).view();
+	size_t page = 0;
+	_device->dmaSpace_.for_iova_ranges_of(view, [&](uintptr_t iova, size_t length) {
+		for (size_t off = 0; off < length; off += 0x1000, page += 0x1000)
+			gpu->vmem_map(gpu, iova + off, address + page, patUncached);
+	});
 }
 
 GpuAddr GfxDevice::BufferObject::getAddress() { return _gpuAddr.value(); }
@@ -786,9 +826,11 @@ GfxDevice::BufferObject::memoryRuns(uint64_t offset, uint64_t size) const {
 void GfxDevice::BufferObject::flushForScanout() {
 	if (!_device->_gpu->scanout_needs_flush)
 		return;
-	// Only buffers with their own memory are mapped cacheable; the aperture is write-combining.
-	if (auto pages = std::get_if<arch::imported_dma_buffer>(&pages_))
-		arch::cache_writeback(reinterpret_cast<uintptr_t>(pages->view().data()), _size);
+	// The aperture and the buffers of the engines that can be scanned out are write-combining.
+	if (cached_) {
+		auto view = std::get<arch::imported_dma_buffer>(pages_).view();
+		arch::cache_writeback(reinterpret_cast<uintptr_t>(view.data()), _size);
+	}
 }
 
 std::shared_ptr<drm_core::BufferObject> GfxDevice::BufferObject::sharedBufferObject() {

@@ -286,7 +286,7 @@ public:
 		    uint32_t height,
 		    size_t size
 		);
-		// Creates a buffer for the engines, which is not mapped in the GTT. If there is an address
+		// Creates a buffer for the engines, which is not mapped in the GTT yet. If there is an address
 		// space, the buffer can only be bound to that one.
 		BufferObject(
 		    GfxDevice *device,
@@ -302,8 +302,9 @@ public:
 		size_t getSize() override;
 		std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() override;
 
-		// Whether the buffer can be scanned out.
-		bool isInGtt() const { return _gpuAddr.has_value(); }
+		// Maps the buffer in the GTT, unless it is mapped already; an error if it cannot be scanned
+		// out.
+		std::expected<void, managarm::fs::Errors> mapForScanout();
 		GpuAddr getAddress();
 		// Whether the CPU's caches may have contents of the buffer.
 		bool isCached() const { return cached_; }
@@ -313,10 +314,14 @@ public:
 		// Makes the CPU's writes to the buffer visible to the display engine.
 		void flushForScanout();
 	private:
+		void mapIntoGtt(GpuAddr address);
+
 		GfxDevice *_device;
 		std::optional<GpuAddr> _gpuAddr;
 		size_t _size;
 		bool cached_;
+		// Whether the buffer is for the engines, and counts as memory of clients.
+		bool forEngines_ = false;
 		bool isPrivate_ = false;
 		std::weak_ptr<ClientAddressSpace> addressSpace_;
 		// What clients map: a slice of the aperture, or the memory object of pages_.
