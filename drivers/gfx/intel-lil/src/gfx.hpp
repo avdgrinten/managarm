@@ -207,6 +207,8 @@ private:
 
 	// Null if there are too many already.
 	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace(bool scratchPages);
+	// Creates the address space itself, which does not have to be for a client.
+	async::result<std::unique_ptr<AddressSpace>> makeAddressSpace(bool scratchPages);
 	async::detached destroyAddressSpace(std::unique_ptr<AddressSpace> space);
 	// Destroys the queue. Jobs that are not done yet are aborted.
 	async::detached retireClientQueue(std::shared_ptr<ClientQueue> queue);
@@ -416,6 +418,11 @@ public:
 	};
 
 private:
+	// Creates a buffer for the engines, see BufferObject. It counts as memory of clients.
+	async::result<std::shared_ptr<BufferObject>> createEngineBuffer(
+	    size_t size, bool cached, const std::shared_ptr<ClientAddressSpace> &addressSpace
+	);
+
 	// The connector that the CRTC drives.
 	Connector *connectorOf(LilCrtc *crtc);
 

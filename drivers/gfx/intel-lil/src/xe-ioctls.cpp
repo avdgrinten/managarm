@@ -221,7 +221,12 @@ GfxDevice::createAddressSpace(bool scratchPages) {
 		co_return nullptr;
 	numAddressSpaces_++;
 
-	auto space = co_await AddressSpace::create(
+	auto space = co_await makeAddressSpace(scratchPages);
+	co_return std::make_shared<ClientAddressSpace>(this, std::move(space));
+}
+
+async::result<std::unique_ptr<AddressSpace>> GfxDevice::makeAddressSpace(bool scratchPages) {
+	co_return co_await AddressSpace::create(
 	    addressSpaceIds_.allocate(),
 	    pageTablePool_,
 	    {
@@ -237,7 +242,29 @@ GfxDevice::createAddressSpace(bool scratchPages) {
 	    },
 	    scratchPages
 	);
-	co_return std::make_shared<ClientAddressSpace>(this, std::move(space));
+}
+
+async::result<std::shared_ptr<GfxDevice::BufferObject>> GfxDevice::createEngineBuffer(
+    size_t size, bool cached, const std::shared_ptr<ClientAddressSpace> &addressSpace
+) {
+	// The buffer gives this back.
+	clientMemory_ += size;
+
+	HelHandle memoryHandle;
+	HEL_CHECK(helAllocateMemory(
+	    core::getProcessHierarchy(),
+	    size,
+	    cached ? 0 : kHelAllocWriteCombine,
+	    nullptr,
+	    &memoryHandle
+	));
+	helix::UniqueDescriptor memory{memoryHandle};
+	auto pages = _dmaRealm.importMemory(helix::BorrowedDescriptor{memory}, 0, size);
+	co_await dmaSpace_.ensure_mapped(pages.view());
+
+	co_return createBufferObject<BufferObject>(
+	    this, std::move(pages), std::move(memory), size, cached, addressSpace
+	);
 }
 
 async::detached GfxDevice::destroyAddressSpace(std::unique_ptr<AddressSpace> space) {
@@ -500,24 +527,8 @@ private:
 
 		if (req.size() > self->maxClientMemory_ - self->clientMemory_)
 			co_return std::unexpected{Errors::NO_MEMORY};
-		// The buffer gives this back.
-		self->clientMemory_ += req.size();
-
-		HelHandle memoryHandle;
-		HEL_CHECK(helAllocateMemory(
-		    core::getProcessHierarchy(),
-		    req.size(),
-		    cached ? 0 : kHelAllocWriteCombine,
-		    nullptr,
-		    &memoryHandle
-		));
-		helix::UniqueDescriptor memory{memoryHandle};
-		auto pages = self->_dmaRealm.importMemory(helix::BorrowedDescriptor{memory}, 0, req.size());
-		co_await self->dmaSpace_.ensure_mapped(pages.view());
-
-		co_return file.createHandle(self->createBufferObject<BufferObject>(
-		    self, std::move(pages), std::move(memory), req.size(), cached, addressSpace
-		));
+		auto bo = co_await self->createEngineBuffer(req.size(), cached, addressSpace);
+		co_return file.createHandle(std::move(bo));
 	}
 
 	async::result<std::expected<void, DispatchError>> handle(
