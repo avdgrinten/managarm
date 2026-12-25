@@ -1760,6 +1760,18 @@ head(128):
 	Errors error;
 }
 
+message DrmXeExecQueueGetPropertyRequest 218 {
+head(128):
+	uint32 exec_queue_id;
+	uint32 property;
+}
+
+message DrmXeExecQueueGetPropertyReply 219 {
+head(128):
+	Errors error;
+	uint64 value;
+}
+
 // The request is followed by a buffer of `num_syncs` struct drm_xe_sync. As queues only have one
 // batch per job, `address` is that of the batch.
 message DrmXeExecRequest 216 {
