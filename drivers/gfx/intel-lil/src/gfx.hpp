@@ -319,6 +319,10 @@ public:
 		// Whether the CPU's caches may have contents of the buffer.
 		bool isCached() const { return cached_; }
 		bool canBindTo(const std::shared_ptr<ClientAddressSpace> &addressSpace) const;
+		// Whether clients may access the buffer in ways that compress it. This is only safe once
+		// its metadata is cleared, or if there is none.
+		bool canBeCompressed() const { return canBeCompressed_; }
+		void allowCompression() { canBeCompressed_ = true; }
 		// What a buffer for the engines contains.
 		std::span<std::byte> bytes() const;
 		// Where the memory of a part of the buffer is for the GPU.
@@ -335,6 +339,7 @@ public:
 		// Whether the buffer is for the engines, and counts as memory of clients.
 		bool forEngines_ = false;
 		bool isPrivate_ = false;
+		bool canBeCompressed_ = false;
 		std::weak_ptr<ClientAddressSpace> addressSpace_;
 		// What clients map: a slice of the aperture, or the memory object of pages_.
 		helix::UniqueDescriptor memory_;

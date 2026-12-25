@@ -66,7 +66,7 @@ constexpr uint64_t highPriority = 2;
 // The PAT indices that clients can use, see lil's src/panther_lake/gt-caching.hpp.
 constexpr uint32_t patBits(auto... indices) { return ((1u << indices) | ...); }
 constexpr uint32_t reservedPats = patBits(17, 18, 19);
-// Memory that is compressed needs metadata, which nothing initializes yet.
+// Accesses that compress memory.
 constexpr uint32_t compressedPats = patBits(9, 10, 11, 12, 14, 15, 16, 21, 25, 29);
 // Accesses that snoop the CPU's caches.
 constexpr uint32_t coherentPats = patBits(1, 2, 4, 5, 7, 16, 22, 23, 26, 27, 30, 31);
@@ -529,9 +529,11 @@ private:
 			co_return std::unexpected{Errors::NO_MEMORY};
 		auto bo = co_await self->createEngineBuffer(req.size(), cached, addressSpace);
 		// Linux: xe_bo.c, xe_bo_needs_ccs_pages()
-		if (self->gtInfo_.compression && !(req.flags() & createNoCompression)
-		    && !co_await self->clearMetadata(bo))
-			co_return std::unexpected{Errors::CANCELED};
+		if (!(req.flags() & createNoCompression)) {
+			if (self->gtInfo_.compression && !co_await self->clearMetadata(bo))
+				co_return std::unexpected{Errors::CANCELED};
+			bo->allowCompression();
+		}
 		co_return file.createHandle(std::move(bo));
 	}
 
@@ -745,8 +747,8 @@ private:
 			return invalid;
 		if (bo->isCached() && !containsPat(coherentPats, bind.pat_index))
 			return invalid;
-		if (containsPat(compressedPats, bind.pat_index))
-			return std::unexpected{Errors::NOT_SUPPORTED};
+		if (containsPat(compressedPats, bind.pat_index) && !bo->canBeCompressed())
+			return invalid;
 		return BindMemory{
 		    .address = bind.addr,
 		    .size = bind.range,
