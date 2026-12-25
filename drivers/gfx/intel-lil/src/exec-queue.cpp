@@ -40,6 +40,8 @@ constexpr uint32_t policyKey(Policy policy) { return std::to_underlying(policy) 
 // Linux: xe_hw_engine.c, hw_engine_init_early(), and Kconfig.profile
 constexpr uint32_t timesliceUs = 1'000;
 constexpr uint32_t preemptionTimeoutUs = 640'000;
+// Linux: xe_guc_submit.c, set_min_preemption_timeout()
+constexpr uint32_t minPreemptionTimeoutUs = 1;
 
 } // namespace
 
@@ -87,11 +89,13 @@ async::result<void> ExecQueue::submit(Job job, std::shared_ptr<drm_core::Fence> 
 	co_await submitMutex_.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
 
-	while (pendingJobs_.size() >= RenderContext::maxPendingJobs) {
-		auto oldest = pendingJobs_.front().fence;
-		co_await oldest->wait();
-	}
-	if (failed_) {
+	auto isFull = [&] { return pendingJobs_.size() >= RenderContext::maxPendingJobs && !banned_; };
+	while (isFull())
+		co_await changed_.async_wait_if(isFull);
+	if (banned_ || failed_) {
+		// The fences of earlier jobs come first, for which ban() needs the mutex.
+		lock.unlock();
+		co_await waitUntilIdle();
 		fence->signal();
 		co_return;
 	}
@@ -105,14 +109,43 @@ async::result<void> ExecQueue::submit(Job job, std::shared_ptr<drm_core::Fence> 
 		fail();
 }
 
-async::result<bool> ExecQueue::stop() {
+// Linux: guc_exec_queue_timedout_job()
+async::result<void> ExecQueue::ban() {
+	if (std::exchange(banned_, true))
+		co_return;
+	changed_.raise();
+
 	co_await submitMutex_.async_lock();
 	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
 
-	while (!pendingJobs_.empty()) {
-		auto last = pendingJobs_.back().fence;
-		co_await last->wait();
+	if (failed_)
+		co_return;
+	if (scheduled_) {
+		// The GuC resets the engine if the context does not let go of it.
+		const uint32_t policy[] = {
+		    std::to_underlying(Action::updatePolicies),
+		    id_,
+		    policyKey(Policy::preemptionTimeout),
+		    minPreemptionTimeoutUs,
+		};
+		// If this fails, the GT has failed, and with it the queue.
+		if (!co_await channel_.send(policy) || !co_await setScheduling(false))
+			co_return;
 	}
+	signalAll();
+}
+
+async::result<void> ExecQueue::waitUntilIdle() {
+	while (!pendingJobs_.empty())
+		co_await changed_.async_wait_if([&] { return !pendingJobs_.empty(); });
+}
+
+async::result<bool> ExecQueue::stop() {
+	// Without the mutex, which ban() needs.
+	co_await waitUntilIdle();
+	co_await submitMutex_.async_lock();
+	frg::unique_lock lock{frg::adopt_lock, submitMutex_};
+
 	if (failed_)
 		co_return false;
 
@@ -137,8 +170,7 @@ void ExecQueue::signalCompleted() {
 
 void ExecQueue::fail() {
 	failed_ = true;
-	while (!pendingJobs_.empty())
-		signalFirst();
+	signalAll();
 }
 
 void ExecQueue::signalFirst() {
@@ -146,14 +178,21 @@ void ExecQueue::signalFirst() {
 	auto fence = std::move(pendingJobs_.front().fence);
 	pendingJobs_.pop_front();
 	fence->signal();
+	changed_.raise();
+}
+
+void ExecQueue::signalAll() {
+	while (!pendingJobs_.empty())
+		signalFirst();
 }
 
 void ExecQueue::logState() const {
 	std::println(
-	    "gfx/intel-lil: gt: queue {} has {} pending jobs and is {}",
+	    "gfx/intel-lil: gt: queue {} has {} pending jobs and is {}{}",
 	    id_,
 	    pendingJobs_.size(),
-	    scheduled_ ? "scheduled" : "not scheduled"
+	    scheduled_ ? "scheduled" : "not scheduled",
+	    banned_ ? ", but banned" : ""
 	);
 	context_.logState();
 }
