@@ -40,7 +40,8 @@ enum Errors {
 	IO_ERROR = 37,
 	BUSY = 38,
 	NO_MEMORY = 39,
-	READONLY_FILESYSTEM = 40
+	READONLY_FILESYSTEM = 40,
+	CANCELED = 41
 }
 
 consts FileType int64 {

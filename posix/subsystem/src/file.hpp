@@ -328,6 +328,7 @@ inline Error operator|(protocols::fs::Error e, ToPosixError) {
 		case protocols::fs::Error::addressNotAvailable:
 		case protocols::fs::Error::invalidProtocolOption:
 		case protocols::fs::Error::connectionRefused:
+		case protocols::fs::Error::canceled:
 			break;
 	}
 	std::cout << std::format("posix: unmapped protocols::fs::Error {}", static_cast<int>(e)) << std::endl;
@@ -376,6 +377,7 @@ inline Error operator|(managarm::fs::Errors e, ToPosixError) {
 		case managarm::fs::Errors::ADDRESS_NOT_AVAILABLE:
 		case managarm::fs::Errors::INVALID_PROTOCOL_OPTION:
 		case managarm::fs::Errors::CONNECTION_REFUSED:
+		case managarm::fs::Errors::CANCELED:
 			break;
 	}
 	std::println("posix: unmapped managarm::fs::Errors Error {}", static_cast<int>(e));
