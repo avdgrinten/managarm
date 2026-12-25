@@ -30,6 +30,10 @@ constexpr uint32_t statusScratchOffset = 0x34 * 4;
 // The registers of the render engine. Linux: regs/xe_engine_regs.h
 constexpr uint32_t engineBase = 0x2000;
 constexpr uint32_t steeringRegister = engineBase + 0xCC;
+// Has the bit that turns off an optimization of the state cache for which Mesa needs more flushes.
+// Linux: regs/xe_gt_regs.h, COMMON_SLICE_CHICKEN3
+constexpr uint32_t sliceRegister = 0x7304;
+constexpr uint32_t disableStateCachePerfFixBit = 1u << 13;
 constexpr uint32_t steeringEnable = 1u << 30;
 constexpr unsigned int steeringGroupShift = 23;
 constexpr unsigned int steeringInstanceShift = 16;
@@ -233,7 +237,8 @@ RenderContext::RenderContext(
     uint32_t address,
     size_t imageSize,
     std::span<const std::byte> defaultImage,
-    std::optional<ContextAddressSpace> addressSpace
+    std::optional<ContextAddressSpace> addressSpace,
+    bool disableStateCachePerfFix
 )
 : memory_{memory},
   address_{address},
@@ -264,6 +269,12 @@ RenderContext::RenderContext(
 
 	const uint32_t first[] = {commands::enablePreemption};
 	writeRing(first);
+	if (disableStateCachePerfFix) {
+		const uint32_t disable[] = {
+		    commands::loadRegisters(1), sliceRegister, enableMasked(disableStateCachePerfFixBit)
+		};
+		writeRing(disable);
+	}
 	writeSwitchBatch();
 }
 

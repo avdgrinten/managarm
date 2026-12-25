@@ -113,8 +113,14 @@ private:
 
 	// A queue and the memory of its context.
 	struct QueueAllocation {
-		QueueAllocation(GttBuffer buffer, GucChannel &channel, uint16_t id, RenderContext context)
-		: buffer{std::move(buffer)}, queue{channel, id, std::move(context)} {}
+		QueueAllocation(
+		    GttBuffer buffer,
+		    GucChannel &channel,
+		    uint16_t id,
+		    RenderContext context,
+		    QueuePriority priority
+		)
+		: buffer{std::move(buffer)}, queue{channel, id, std::move(context), priority} {}
 
 		GttBuffer buffer;
 		ExecQueue queue;
@@ -128,10 +134,16 @@ private:
 		unsigned int numStalls = 0;
 	};
 
+	struct QueueOptions {
+		std::optional<ContextAddressSpace> addressSpace;
+		QueuePriority priority = QueuePriority::normal;
+		bool disableStateCachePerfFix = false;
+	};
+
 	// Creates a queue, whose context is a copy of the default context if there is one already. Null
 	// if the GT fails.
 	async::result<std::shared_ptr<QueueAllocation>>
-	createQueue(std::optional<ContextAddressSpace> addressSpace);
+	createQueue(QueueOptions options);
 	async::result<void> destroyQueue(std::shared_ptr<QueueAllocation> allocation);
 	async::detached banQueue(std::shared_ptr<QueueAllocation> allocation);
 	// Bans the queues of clients whose jobs do not get done.

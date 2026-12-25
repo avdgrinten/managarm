@@ -31,6 +31,10 @@ using managarm::fs::Errors;
 //
 // DRM_XE_QUERY_CONFIG_FLAG_HAS_NO_COMPRESSION_HINT
 constexpr uint64_t configNoCompressionHint = 1u << 3;
+// DRM_XE_QUERY_CONFIG_FLAG_HAS_DISABLE_STATE_CACHE_PERF_FIX
+constexpr uint64_t configDisableStateCachePerfFix = 1u << 4;
+// DRM_XE_EXEC_QUEUE_SET_DISABLE_STATE_CACHE_PERF_FIX
+constexpr uint32_t setDisableStateCachePerfFix = 6;
 // DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION
 constexpr uint32_t createNoCompression = 1u << 3;
 // DRM_XE_VM_BIND_FLAG_CHECK_PXP
@@ -57,6 +61,7 @@ constexpr uint32_t systemMemory = 0;
 
 // Linux: xe_exec_queue_types.h, enum xe_exec_queue_priority
 constexpr uint64_t normalPriority = 1;
+constexpr uint64_t highPriority = 2;
 
 // The PAT indices that clients can use, see lil's src/panther_lake/gt-caching.hpp.
 constexpr uint32_t patBits(auto... indices) { return ((1u << indices) | ...); }
@@ -347,7 +352,8 @@ private:
 				std::array<uint64_t, DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY + 1> info{};
 				info[DRM_XE_QUERY_CONFIG_REV_AND_DEVICE_ID] =
 				    self->pciDevice_ | uint32_t{self->pciRevision_} << 16;
-				info[DRM_XE_QUERY_CONFIG_FLAGS] = configNoCompressionHint;
+				info[DRM_XE_QUERY_CONFIG_FLAGS] =
+				    configNoCompressionHint | configDisableStateCachePerfFix;
 				info[DRM_XE_QUERY_CONFIG_MIN_ALIGNMENT] = PageTables::pageSize;
 				info[DRM_XE_QUERY_CONFIG_VA_BITS] = PageTables::addressBits;
 				info[DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY] = normalPriority;
@@ -773,15 +779,27 @@ private:
 		const bool binds = instances[0].engine_class == DRM_XE_ENGINE_CLASS_VM_BIND;
 		if (!binds && instances[0].engine_class != DRM_XE_ENGINE_CLASS_RENDER)
 			co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+		QueueOptions options;
 		for (const auto &p : properties) {
-			if (p.base.name != DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY
-			    || p.property != DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY)
+			if (p.base.name != DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY)
 				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
-			if (p.value > normalPriority)
-				co_return std::unexpected{Errors::INSUFFICIENT_PERMISSIONS};
-			// TODO: Support the low priority.
-			if (p.value != normalPriority)
-				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+			switch (p.property) {
+				case DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY:
+					if (p.value > highPriority)
+						co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+					if (p.value > normalPriority)
+						co_return std::unexpected{Errors::INSUFFICIENT_PERMISSIONS};
+					options.priority =
+					    p.value == normalPriority ? QueuePriority::normal : QueuePriority::low;
+					break;
+				case setDisableStateCachePerfFix:
+					if (binds)
+						co_return std::unexpected{Errors::NOT_SUPPORTED};
+					options.disableStateCachePerfFix |= p.value != 0;
+					break;
+				default:
+					co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+			}
 		}
 		auto addressSpace = find(file.addressSpaces, req.vm_id());
 		if (!addressSpace)
@@ -795,7 +813,8 @@ private:
 		if (binds) {
 			queue->work = std::make_shared<WorkQueue>(drm_core::allocateFenceContext(1));
 		} else {
-			queue->allocation = co_await self->createQueue(addressSpace->space->forContext());
+			options.addressSpace = addressSpace->space->forContext();
+			queue->allocation = co_await self->createQueue(options);
 			if (!queue->allocation)
 				co_return std::unexpected{Errors::CANCELED};
 			queue->work = std::make_shared<WorkQueue>(queue->allocation->queue.fenceContext());

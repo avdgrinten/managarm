@@ -24,7 +24,10 @@ enum class Action : uint32_t {
 constexpr uint32_t registeredByDriver = 1u << 0;
 constexpr uint32_t renderClass = 0;
 constexpr uint32_t firstInstance = 1u << 0;
-constexpr uint32_t normalPriority = 2;
+// Linux: xe_guc_submit.c, xe_exec_queue_prio_to_guc[]
+constexpr uint32_t gucPriority(QueuePriority priority) {
+	return priority == QueuePriority::low ? 3 : 2;
+}
 
 // Linux: abi/guc_klvs_abi.h, GUC_CONTEXT_POLICIES_KLV_ID_*
 enum class Policy : uint32_t {
@@ -45,10 +48,13 @@ constexpr uint32_t minPreemptionTimeoutUs = 1;
 
 } // namespace
 
-ExecQueue::ExecQueue(GucChannel &channel, uint16_t id, RenderContext context)
+ExecQueue::ExecQueue(
+    GucChannel &channel, uint16_t id, RenderContext context, QueuePriority priority
+)
 : channel_{channel},
   id_{id},
   context_{std::move(context)},
+  priority_{priority},
   fenceContext_{drm_core::allocateFenceContext(1)} {}
 
 // Linux: register_exec_queue() and init_policies()
@@ -73,7 +79,7 @@ async::result<bool> ExecQueue::start() {
 	    std::to_underlying(Action::updatePolicies),
 	    id_,
 	    policyKey(Policy::priority),
-	    normalPriority,
+	    gucPriority(priority_),
 	    policyKey(Policy::timeslice),
 	    timesliceUs,
 	    policyKey(Policy::preemptionTimeout),

@@ -12,11 +12,13 @@
 #include "guc-channel.hpp"
 #include "render-context.hpp"
 
+enum class QueuePriority { low, normal };
+
 // Executes jobs one after the other on the render engine, in a context that the GuC schedules.
 class ExecQueue {
 public:
 	// The ID is the one by which the GuC knows the context.
-	ExecQueue(GucChannel &channel, uint16_t id, RenderContext context);
+	ExecQueue(GucChannel &channel, uint16_t id, RenderContext context, QueuePriority priority);
 
 	uint16_t id() const { return id_; }
 	const RenderContext &context() const { return context_; }
@@ -70,6 +72,7 @@ private:
 	GucChannel &channel_;
 	const uint16_t id_;
 	RenderContext context_;
+	const QueuePriority priority_;
 	const uint64_t fenceContext_;
 
 	// Held while a job is submitted, to keep them in order.

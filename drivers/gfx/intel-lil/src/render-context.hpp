@@ -60,7 +60,8 @@ public:
 	    uint32_t address,
 	    size_t imageSize,
 	    std::span<const std::byte> defaultImage,
-	    std::optional<ContextAddressSpace> addressSpace
+	    std::optional<ContextAddressSpace> addressSpace,
+	    bool disableStateCachePerfFix = false
 	);
 
 	// How the GuC and the engine refer to the context.
