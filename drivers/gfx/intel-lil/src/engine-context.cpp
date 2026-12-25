@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <print>
 
 #include "engine-context.hpp"
@@ -42,6 +43,9 @@ constexpr unsigned int steeringInstanceShift = 16;
 // that follow.
 constexpr uint32_t runtimeRegister = 0x3A8;
 constexpr uint32_t generalRegister(uint32_t n) { return 0x600 + 8 * n; }
+
+// The MOCS entry for accesses that bypass the caches, see lil's src/panther_lake/gt-caching.hpp.
+constexpr uint32_t mocsUncached = 3;
 
 // The registers that a context starts with follow the status page, as commands that load them. The
 // engine expects each at its place. Linux: xe_lrc.c, XE2_CTX_COMMON, xe2_rcs_offsets and
@@ -220,6 +224,29 @@ std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registe
 		emit(loadRegisters(1), steeringRegister, 0u);
 
 	emit(batchEnd);
+	return batch;
+}
+
+// Linux: xe_migrate.c, emit_copy_ccs()
+std::vector<uint32_t> makeMetadataClearBatch(uint64_t address, uint64_t size, uint64_t zeros) {
+	using namespace commands;
+	static_assert(maxMetadataClearPart == copy_metadata::maxPages * pageSize);
+
+	std::vector<uint32_t> batch;
+	for (uint64_t offset = 0; offset < size; offset += maxMetadataClearPart) {
+		const auto part = std::min(size - offset, maxMetadataClearPart);
+		const auto to = address + offset;
+		const uint32_t command[metadataClearDwords] = {
+		    copy_metadata::command | copy_metadata::fromContents
+		        | copy_metadata::pages(part / pageSize),
+		    low(zeros),
+		    high(zeros) | copy_metadata::mocs(mocsUncached),
+		    low(to),
+		    high(to) | copy_metadata::mocs(mocsUncached),
+		};
+		batch.insert(batch.end(), std::begin(command), std::end(command));
+	}
+	batch.push_back(batchEnd);
 	return batch;
 }
 

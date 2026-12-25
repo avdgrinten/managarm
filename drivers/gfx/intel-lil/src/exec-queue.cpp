@@ -29,7 +29,15 @@ constexpr uint32_t instanceMask(LilEngine engine) {
 }
 // Linux: xe_guc_submit.c, xe_exec_queue_prio_to_guc[]
 constexpr uint32_t gucPriority(QueuePriority priority) {
-	return priority == QueuePriority::low ? 3 : 2;
+	switch (priority) {
+		case QueuePriority::low:
+			return 3;
+		case QueuePriority::normal:
+			return 2;
+		case QueuePriority::driver:
+			return 0;
+	}
+	std::unreachable();
 }
 
 // Linux: abi/guc_klvs_abi.h, GUC_CONTEXT_POLICIES_KLV_ID_*

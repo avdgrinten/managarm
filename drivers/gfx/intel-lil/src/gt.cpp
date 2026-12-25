@@ -287,7 +287,8 @@ async::result<void> GfxDevice::startGt() {
 	               && co_await recordDefaultContext(LIL_ENGINE_COPY0);
 	if (working) {
 		co_await enableGucFeatures();
-		working = co_await startFrequencyControl();
+		working = co_await startFrequencyControl()
+		          && (!gtInfo_.compression || co_await setupMetadataClears());
 	}
 	if (!working)
 		failGt();

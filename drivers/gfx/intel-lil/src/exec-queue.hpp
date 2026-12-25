@@ -12,7 +12,8 @@
 #include "engine-context.hpp"
 #include "guc-channel.hpp"
 
-enum class QueuePriority { low, normal };
+// The highest one is only for the driver itself.
+enum class QueuePriority { low, normal, driver };
 
 // Executes jobs one after the other on an engine, in a context that the GuC schedules.
 class ExecQueue {

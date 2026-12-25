@@ -850,6 +850,11 @@ GfxDevice::BufferObject::memoryRuns(uint64_t offset, uint64_t size) const {
 	return runs;
 }
 
+std::span<std::byte> GfxDevice::BufferObject::bytes() const {
+	auto view = std::get<arch::imported_dma_buffer>(pages_).view();
+	return {static_cast<std::byte *>(view.data()), view.size()};
+}
+
 void GfxDevice::BufferObject::flushForScanout() {
 	if (!_device->_gpu->scanout_needs_flush)
 		return;

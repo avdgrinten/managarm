@@ -8,9 +8,21 @@
 
 #include <lil/intel.h>
 
+// The size of the command that clears metadata, and for how much memory it does so at most.
+inline constexpr size_t metadataClearDwords = 5;
+inline constexpr uint64_t maxMetadataClearPart = 0x40'0000;
+
 // Builds the batch that a context without a default image executes first, to set the registers that
 // all other contexts are supposed to inherit.
 std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registers);
+
+// Builds the batch with which the copy engine clears the metadata of compressed memory, so that the
+// memory is not compressed anymore. There have to be null pages at zeros.
+std::vector<uint32_t> makeMetadataClearBatch(uint64_t address, uint64_t size, uint64_t zeros);
+// For how much memory a batch of that size can do so.
+constexpr uint64_t maxMetadataClearSize(size_t batchSize) {
+	return (batchSize / sizeof(uint32_t) - 1) / metadataClearDwords * maxMetadataClearPart;
+}
 
 const char *engineName(LilEngine engine);
 
@@ -22,8 +34,9 @@ bool checkDefaultImage(
     std::span<const LilContextRegister> registers
 );
 
-// What the render engine needs of a batch: it reads that many bytes beyond its end. Linux:
-// xe_bb.c, bb_prefetch()
+// How many bytes the copy engines may read beyond the end of a batch. The render engine may read
+// up to 4 KiB, but the driver's batches for it are in the GTT, where that does no harm. Linux:
+// xe_bb.c, bb_prefetch(), and Mesa: src/intel/dev/intel_device_info.c
 inline constexpr size_t batchPrefetchSize = 1024;
 
 // The address space in which a context executes its batches.

@@ -319,6 +319,8 @@ public:
 		// Whether the CPU's caches may have contents of the buffer.
 		bool isCached() const { return cached_; }
 		bool canBindTo(const std::shared_ptr<ClientAddressSpace> &addressSpace) const;
+		// What a buffer for the engines contains.
+		std::span<std::byte> bytes() const;
 		// Where the memory of a part of the buffer is for the GPU.
 		std::vector<MemoryRun> memoryRuns(uint64_t offset, uint64_t size) const;
 		// Makes the CPU's writes to the buffer visible to the display engine.
@@ -422,6 +424,20 @@ private:
 	async::result<std::shared_ptr<BufferObject>> createEngineBuffer(
 	    size_t size, bool cached, const std::shared_ptr<ClientAddressSpace> &addressSpace
 	);
+
+	// Prepares clearMetadata(); false if the GT fails.
+	async::result<bool> setupMetadataClears();
+	// Clears the metadata of compression that earlier users of the buffer's memory have left, which
+	// must happen before a client can access it; false if the GT fails.
+	async::result<bool> clearMetadata(std::shared_ptr<BufferObject> bo);
+
+	struct MetadataClears {
+		// Held during a clear, as there is only one batch and one range of addresses.
+		async::mutex mutex;
+		std::unique_ptr<AddressSpace> addressSpace;
+		std::shared_ptr<BufferObject> batch;
+		std::shared_ptr<QueueAllocation> queue;
+	} metadataClears_;
 
 	// The connector that the CRTC drives.
 	Connector *connectorOf(LilCrtc *crtc);

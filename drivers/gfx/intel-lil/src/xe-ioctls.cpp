@@ -528,6 +528,10 @@ private:
 		if (req.size() > self->maxClientMemory_ - self->clientMemory_)
 			co_return std::unexpected{Errors::NO_MEMORY};
 		auto bo = co_await self->createEngineBuffer(req.size(), cached, addressSpace);
+		// Linux: xe_bo.c, xe_bo_needs_ccs_pages()
+		if (self->gtInfo_.compression && !(req.flags() & createNoCompression)
+		    && !co_await self->clearMetadata(bo))
+			co_return std::unexpected{Errors::CANCELED};
 		co_return file.createHandle(std::move(bo));
 	}
 

@@ -6,6 +6,7 @@ lil_dep = dependency('lil', method: 'pkg-config')
 
 src = files(
 	'src/address-space.cpp',
+	'src/compression.cpp',
 	'src/engine-context.cpp',
 	'src/exec-queue.cpp',
 	'src/gfx.cpp',

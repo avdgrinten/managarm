@@ -96,6 +96,21 @@ inline constexpr uint32_t gtt = 1u << 2;
 
 } // namespace flush
 
+// Lets the copy engine copy the metadata of compressed memory; followed by the source and the
+// destination, in two dwords each. Linux: instructions/xe_gpu_commands.h, XY_CTRL_SURF_COPY_BLT
+namespace copy_metadata {
+
+inline constexpr uint32_t command = 0x2u << 29 | 0x48u << 22 | (5 - 2);
+// The source is memory with the new metadata as its contents, instead of memory that has it.
+inline constexpr uint32_t fromContents = 1u << 21;
+// For how many pages of 4 KiB to copy the metadata.
+inline constexpr uint32_t maxPages = 1024;
+constexpr uint32_t pages(uint32_t count) { return (count - 1) << 9; }
+// The MOCS entry for the accesses, in the upper half of both addresses.
+constexpr uint32_t mocs(uint32_t index) { return index << 28; }
+
+} // namespace copy_metadata
+
 // Flushes and invalidates caches of the render engine, and writes a value once that is done;
 // followed by the second group of flags, the address in two dwords and the value in two dwords.
 // Linux: instructions/xe_gpu_commands.h, PIPE_CONTROL_* and PIPE_CONTROL0_*
