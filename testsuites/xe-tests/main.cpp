@@ -1238,6 +1238,35 @@ void testScanout(const std::string &path) {
 		fflush(stdout);
 		sleep(5);
 	}
+	// The display only shows the start of a buffer, on all of the screen. Other requests have to fail.
+	auto part = unusable;
+	part.handles[0] = images[0].handle;
+	part.offsets[0] = pageSize;
+	CHECK(device.tryIoctl(DRM_IOCTL_MODE_ADDFB2, &part) == EINVAL);
+	part.offsets[0] = 0;
+	part.height = height / 2;
+	device.doIoctl("ADDFB2", DRM_IOCTL_MODE_ADDFB2, &part);
+	drm_mode_crtc_page_flip flip{};
+	flip.crtc_id = crtcId;
+	flip.fb_id = part.fb_id;
+	CHECK(device.tryIoctl(DRM_IOCTL_MODE_PAGE_FLIP, &flip) == EINVAL);
+	device.doIoctl("RMFB", DRM_IOCTL_MODE_RMFB, &part.fb_id);
+	if (width > mode.hdisplay) {
+		part.width = width;
+		part.height = height;
+		device.doIoctl("ADDFB2", DRM_IOCTL_MODE_ADDFB2, &part);
+		drm_mode_crtc crtc{};
+		crtc.crtc_id = crtcId;
+		crtc.fb_id = part.fb_id;
+		crtc.x = 1;
+		crtc.set_connectors_ptr = reinterpret_cast<uintptr_t>(&connectorId);
+		crtc.count_connectors = 1;
+		crtc.mode_valid = 1;
+		crtc.mode = mode;
+		CHECK(device.tryIoctl(DRM_IOCTL_MODE_SETCRTC, &crtc) == EINVAL);
+		device.doIoctl("RMFB", DRM_IOCTL_MODE_RMFB, &part.fb_id);
+	}
+
 	for (auto id : framebuffers)
 		device.doIoctl("RMFB", DRM_IOCTL_MODE_RMFB, &id);
 }
