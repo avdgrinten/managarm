@@ -251,6 +251,9 @@ async::result<void> GfxDevice::startGt() {
 		engines_[i].contextSize = buffers.context_size[i];
 		engines_[i].defaultContextOffset = buffers.default_context_offset[i];
 	}
+	submissionVersion_ = {
+	    buffers.submission_major, buffers.submission_minor, buffers.submission_patch
+	};
 	buffers.fault_queues_dma = dmaSpace_.iova_of(gucFaultQueues_.pages.view());
 	// guc_load() also makes the GuC notice new GTT entries, so this one is already mapped as well.
 	frequencyData_ = co_await allocateGttBuffer(sizeof(slpc::SharedData), 0, patCoherent);

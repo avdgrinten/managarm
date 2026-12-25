@@ -5,11 +5,14 @@
 #include <optional>
 #include <print>
 #include <span>
+#include <time.h>
 #include <utility>
 #include <vector>
 
 #include <core/dispatch.hpp>
 #include <core/process-data.hpp>
+#include <frg/mutex.hpp>
+#include <helix/clock.hpp>
 #include <protocols/posix/data.hpp>
 
 // gfx.hpp includes libdrm's drm.h, which must come before Linux's xe_drm.h.
@@ -164,6 +167,26 @@ std::shared_ptr<T> find(const std::map<uint32_t, std::shared_ptr<T>> &objects, u
 	return it == objects.end() ? nullptr : it->second;
 }
 
+// Loads what the client passes to a query, unless it only asks for the size of the result.
+template <typename T>
+Errors loadParameters(T &object, std::span<const std::byte> parameters) {
+	if (parameters.empty())
+		return Errors::SUCCESS;
+	if (parameters.size() != sizeof(T))
+		return Errors::ILLEGAL_ARGUMENT;
+	memcpy(&object, parameters.data(), sizeof(T));
+	return Errors::SUCCESS;
+}
+
+// Linux: xe_gt_types.h, XE_MAX_DSS_FUSE_REGS
+constexpr size_t numDssMasks = 4;
+
+std::array<uint32_t, numDssMasks> dssMask(const uint32_t (&masks)[LIL_NUM_DSS_MASKS]) {
+	std::array<uint32_t, numDssMasks> padded{};
+	std::ranges::copy(masks, padded.begin());
+	return padded;
+}
+
 template <typename T>
 void append(std::vector<std::byte> &data, const T &object) {
 	auto bytes = std::as_bytes(std::span{&object, 1});
@@ -277,7 +300,7 @@ private:
 		std::vector<std::byte> data;
 		if (!self->gtUsable_) {
 			reply.set_error(Errors::CANCELED);
-		} else if (auto result = query(req.query()); !result) {
+		} else if (auto result = co_await query(req.query(), parameters); !result) {
 			reply.set_error(result.error());
 		} else if (req.size() && (!received || req.size() != result->size())) {
 			reply.set_error(Errors::ILLEGAL_ARGUMENT);
@@ -298,7 +321,8 @@ private:
 		co_return {};
 	}
 
-	std::expected<std::vector<std::byte>, Errors> query(uint32_t type) {
+	// The parameters are empty if the client only asks for the size of the result.
+	Result<std::vector<std::byte>> query(uint32_t type, std::span<const std::byte> parameters) {
 		std::vector<std::byte> data;
 		switch (type) {
 			case DRM_XE_DEVICE_QUERY_ENGINES: {
@@ -306,7 +330,7 @@ private:
 				drm_xe_engine engine{};
 				engine.instance.engine_class = DRM_XE_ENGINE_CLASS_RENDER;
 				append(data, engine);
-				return data;
+				co_return data;
 			}
 			case DRM_XE_DEVICE_QUERY_MEM_REGIONS: {
 				append(data, drm_xe_query_mem_regions{.num_mem_regions = 1});
@@ -317,7 +341,7 @@ private:
 				region.total_size = self->maxClientMemory_;
 				region.used = self->clientMemory_;
 				append(data, region);
-				return data;
+				co_return data;
 			}
 			case DRM_XE_DEVICE_QUERY_CONFIG: {
 				std::array<uint64_t, DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY + 1> info{};
@@ -329,11 +353,98 @@ private:
 				info[DRM_XE_QUERY_CONFIG_MAX_EXEC_QUEUE_PRIORITY] = normalPriority;
 				append(data, drm_xe_query_config{.num_params = info.size()});
 				append(data, info);
-				return data;
+				co_return data;
 			}
+			case DRM_XE_DEVICE_QUERY_GT_LIST: {
+				append(data, drm_xe_query_gt_list{.num_gt = 1});
+				drm_xe_gt gt{};
+				gt.type = DRM_XE_QUERY_GT_TYPE_MAIN;
+				gt.reference_clock = self->gtInfo_.timestamp_frequency;
+				gt.near_mem_regions = 1u << systemMemory;
+				gt.ip_ver_major = self->gtInfo_.ip_major;
+				gt.ip_ver_minor = self->gtInfo_.ip_minor;
+				gt.ip_ver_rev = self->gtInfo_.ip_revision;
+				append(data, gt);
+				co_return data;
+			}
+			case DRM_XE_DEVICE_QUERY_HWCONFIG: {
+				auto table = static_cast<const std::byte *>(self->hwconfig_.pages.view().data());
+				data.assign(table, table + self->hwconfigSize_);
+				co_return data;
+			}
+			case DRM_XE_DEVICE_QUERY_GT_TOPOLOGY: {
+				auto appendMask = [&](uint16_t type, const auto &mask) {
+					append(
+					    data, drm_xe_query_topology_mask{.type = type, .num_bytes = sizeof(mask)}
+					);
+					append(data, mask);
+				};
+				const auto &gt = self->gtInfo_;
+				appendMask(DRM_XE_TOPO_DSS_GEOMETRY, dssMask(gt.geometry_dss));
+				appendMask(DRM_XE_TOPO_DSS_COMPUTE, dssMask(gt.compute_dss));
+				appendMask(DRM_XE_TOPO_L3_BANK, gt.l3_banks);
+				// Linux pads this one as well.
+				appendMask(DRM_XE_TOPO_SIMD16_EU_PER_DSS, uint64_t{gt.eus_per_dss});
+				co_return data;
+			}
+			case DRM_XE_DEVICE_QUERY_ENGINE_CYCLES:
+				co_return co_await queryEngineCycles(parameters);
+			case DRM_XE_DEVICE_QUERY_UC_FW_VERSION:
+				co_return queryFirmwareVersion(parameters);
 			default:
-				return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
 		}
+	}
+
+	// Linux: xe_query.c, query_engine_cycles()
+	Result<std::vector<std::byte>> queryEngineCycles(std::span<const std::byte> parameters) {
+		drm_xe_query_engine_cycles cycles{};
+		if (auto e = loadParameters(cycles, parameters); e != Errors::SUCCESS)
+			co_return std::unexpected{e};
+
+		if (!parameters.empty()) {
+			const auto &engine = cycles.eci;
+			// TODO: Support CLOCK_REALTIME, CLOCK_BOOTTIME and CLOCK_TAI.
+			if (engine.engine_class != DRM_XE_ENGINE_CLASS_RENDER || engine.engine_instance
+			    || engine.gt_id
+			    || (cycles.clockid != CLOCK_MONOTONIC && cycles.clockid != CLOCK_MONOTONIC_RAW))
+				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+
+			co_await self->lilMutex_.async_lock();
+			frg::unique_lock lilLock{frg::adopt_lock, self->lilMutex_};
+			LilEngineClocks clocks;
+			cycles.cpu_timestamp = helix::getClock();
+			if (!self->_gpu->engine_clocks(self->_gpu, LIL_ENGINE_RENDER, &clocks))
+				co_return std::unexpected{Errors::IO_ERROR};
+			cycles.cpu_delta = helix::getClock() - cycles.cpu_timestamp;
+			cycles.engine_cycles = clocks.timestamp;
+			cycles.width = 64;
+		}
+		std::vector<std::byte> data;
+		append(data, cycles);
+		co_return data;
+	}
+
+	// Linux: xe_query.c, query_uc_fw_version()
+	std::expected<std::vector<std::byte>, Errors>
+	queryFirmwareVersion(std::span<const std::byte> parameters) {
+		drm_xe_query_uc_fw_version version{};
+		if (auto e = loadParameters(version, parameters); e != Errors::SUCCESS)
+			return std::unexpected{e};
+		if (version.pad || version.pad2 || version.reserved)
+			return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+		if (version.uc_type == XE_QUERY_UC_TYPE_HUC)
+			return std::unexpected{Errors::NO_BACKING_DEVICE};
+		if (version.uc_type != XE_QUERY_UC_TYPE_GUC_SUBMISSION)
+			return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+
+		version.branch_ver = 0;
+		version.major_ver = self->submissionVersion_[0];
+		version.minor_ver = self->submissionVersion_[1];
+		version.patch_ver = self->submissionVersion_[2];
+		std::vector<std::byte> data;
+		append(data, version);
+		return data;
 	}
 
 	// ------------------------------------------------------------

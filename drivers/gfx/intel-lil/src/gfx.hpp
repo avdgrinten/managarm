@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <expected>
 #include <map>
 #include <memory>
 #include <optional>
@@ -205,6 +206,8 @@ private:
 	GttBuffer hwconfig_;
 	size_t hwconfigSize_ = 0;
 	LilGtInfo gtInfo_{};
+	// The version of the GuC's interface for submitting jobs: major, minor and patch.
+	std::array<uint8_t, 3> submissionVersion_{};
 	GttBuffer gucRequests_;
 	GttBuffer gucResponses_;
 	// What the GuC shares about its control of the frequency.
