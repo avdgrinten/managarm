@@ -5,6 +5,7 @@ endif
 lil_dep = dependency('lil', method: 'pkg-config')
 
 src = files(
+	'src/exec-queue.cpp',
 	'src/gfx.cpp',
 	'src/gt.cpp',
 	'src/guc-channel.cpp',
