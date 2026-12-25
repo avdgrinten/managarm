@@ -34,6 +34,8 @@ constexpr uint64_t patBit2 = 1u << 7;
 constexpr uint64_t largePage = 1u << 7;
 constexpr uint64_t largePatBit2 = 1u << 12;
 constexpr uint64_t nullPage = 1u << 9;
+// Without this, atomic operations fault.
+constexpr uint64_t atomicsEnabled = 1u << 10;
 constexpr uint64_t patBit4 = uint64_t{1} << 61;
 constexpr uint64_t patBit3 = uint64_t{1} << 62;
 
@@ -52,14 +54,14 @@ constexpr size_t indexOf(uint64_t address, unsigned int level) {
 	return (address >> shiftOf(level)) % PageTable::numEntries;
 }
 
-// Linux: xe_vm.c, xelp_pte_encode_vma()
+// Linux: xe_vm.c, xelp_pte_encode_vma(), and xe_pt.c, xe_atomic_for_system()
 uint64_t pageEntry(uint64_t address, unsigned int level, PageAttributes attributes) {
 	auto flag = [](bool set, uint64_t bit) { return set ? bit : 0; };
 	auto pat = attributes.patIndex;
 	return address | present | flag(attributes.writable, writable) | flag(pat & 1, patBit0)
 	       | flag(pat & 2, patBit1) | flag(pat & 4, level ? largePatBit2 : patBit2)
 	       | flag(pat & 8, patBit3) | flag(pat & 16, patBit4) | flag(level, largePage)
-	       | flag(attributes.null, nullPage);
+	       | (attributes.null ? nullPage : atomicsEnabled);
 }
 
 // Returns the entry for the first of the pages of the next lower level that a large page consists
