@@ -15,6 +15,7 @@ src = files(
 	'src/page-tables.cpp',
 	'src/render-context.cpp',
 	'src/submission.cpp',
+	'src/work-queue.cpp',
 )
 
 executable('gfx_intel_lil', src,
