@@ -184,8 +184,9 @@ struct Syncobj {
 using Syncs = std::vector<drm_xe_sync>;
 
 struct AddressSpace {
-	explicit AddressSpace(const Device &device) : device{device}, done{device} {
+	explicit AddressSpace(const Device &device, uint32_t flags = 0) : device{device}, done{device} {
 		drm_xe_vm_create create{};
+		create.flags = flags;
 		device.doIoctl("VM_CREATE", DRM_IOCTL_XE_VM_CREATE, &create);
 		id = create.vm_id;
 	}
@@ -394,9 +395,9 @@ struct Batch {
 
 // Something to run batches with.
 struct Fixture {
-	explicit Fixture(const std::string &path)
+	explicit Fixture(const std::string &path, uint32_t spaceFlags = 0)
 	: device{path},
-	  space{device},
+	  space{device, spaceFlags},
 	  queue{space},
 	  batches{device, 0x10000, false, space.id} {
 		space.map(batches, batchAddress);
@@ -1019,6 +1020,40 @@ void testFault(const std::string &path) {
 	}
 }
 
+// With scratch pages, the GPU reads zeros where nothing is mapped, and must not remember that.
+void testScratch(const std::string &path) {
+	Fixture f{path, DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE};
+	Buffer result{f.device, pageSize, true};
+	Buffer buffer{f.device, pageSize, false};
+	constexpr uint64_t resultAddress = 0x3000'0000;
+	f.space.map(result, resultAddress);
+	buffer.store(0, 0x1234);
+
+	auto read = [&](uint64_t address) {
+		result.store(0, 0xFFFF'FFFF);
+		f.queue.run(f.batch().copy(resultAddress, address).end());
+		return result.load(0);
+	};
+	// The entry that changes is one of each level, except for the root: its only one is in use.
+	for (int level = 0; level < 4; level++) {
+		const uint64_t address = resultAddress + (uint64_t{1} << (12 + 9 * level));
+		for (int i = 0; i < 20; i++) {
+			CHECK(read(address) == 0);
+			f.queue.run(f.batch().store(address, 1).end());
+			CHECK(read(address) == 0);
+
+			f.space.map(buffer, address);
+			CHECK(read(address) == 0x1234);
+			f.queue.run(f.batch().store(address + 4, i).end());
+			CHECK(buffer.load(4) == static_cast<uint32_t>(i));
+
+			f.space.bind({AddressSpace::unmapOp(address, pageSize)});
+		}
+	}
+	CHECK(buffer.load(0) == 0x1234);
+	CHECK(!f.queue.banned());
+}
+
 // Destroying a queue aborts its jobs, and so does exiting.
 void testAbort(const std::string &path) {
 	for (bool preemptible : {true, false}) {
@@ -1205,6 +1240,7 @@ constexpr Test tests[] = {
     {"exit", testExit},
     {"properties", testProperties},
     {"abort", testAbort},
+    {"scratch", testScratch},
     {"fault", testFault},
     {"hang", testHang},
 };
