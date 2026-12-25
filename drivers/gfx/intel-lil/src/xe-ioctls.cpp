@@ -844,6 +844,25 @@ private:
 	}
 
 	async::result<std::expected<void, DispatchError>> handle(
+	    managarm::fs::DrmXeExecQueueGetPropertyRequest &req,
+	    helix::BorrowedDescriptor conversation,
+	    File &file
+	) {
+		managarm::fs::DrmXeExecQueueGetPropertyReply reply;
+		if (!self->gtUsable_) {
+			reply.set_error(Errors::CANCELED);
+		} else if (auto queue = find(file.queues, req.exec_queue_id()); !queue) {
+			reply.set_error(Errors::FILE_NOT_FOUND);
+		} else if (req.property() != DRM_XE_EXEC_QUEUE_GET_PROPERTY_BAN) {
+			reply.set_error(Errors::ILLEGAL_ARGUMENT);
+		} else {
+			reply.set_error(Errors::SUCCESS);
+			reply.set_value(queue->allocation && queue->allocation->queue.banned());
+		}
+		co_return co_await sendReply(conversation, reply);
+	}
+
+	async::result<std::expected<void, DispatchError>> handle(
 	    managarm::fs::DrmXeExecRequest &req, helix::BorrowedDescriptor conversation, File &file
 	) {
 		bool acceptable = self->gtUsable_ && req.num_syncs() <= maxSyncs;
@@ -914,6 +933,7 @@ async::result<void> GfxDevice::driverIoctl(
 	    managarm::fs::DrmXeVmBindRequest,
 	    managarm::fs::DrmXeExecQueueCreateRequest,
 	    managarm::fs::DrmXeExecQueueDestroyRequest,
+	    managarm::fs::DrmXeExecQueueGetPropertyRequest,
 	    managarm::fs::DrmXeExecRequest>(
 	    conversation, std::move(msg), visitor, &static_cast<File &>(file)
 	);
