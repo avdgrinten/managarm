@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <expected>
 #include <functional>
+#include <list>
 #include <map>
 #include <span>
 #include <stdint.h>
@@ -24,6 +26,9 @@ struct GucChannel {
 		std::function<void()> notify;
 		// Called once, when the channel breaks.
 		std::function<void()> onBroken;
+		// Handles an event that no sendForEvent() waits for: the action and its data. Returns
+		// whether the event makes sense.
+		std::function<bool(uint32_t action, std::span<const uint32_t> data)> onEvent;
 	};
 
 	// Each buffer has a descriptor at its start and a ring from ringOffset on.
@@ -36,6 +41,15 @@ struct GucChannel {
 
 	// Sends a request, whose first dword is the action, and returns the data of the response.
 	async::result<std::expected<uint32_t, GucError>> request(std::span<const uint32_t> message);
+
+	// Sends a message without a response; false if the channel is broken. It breaks if the GuC
+	// rejects the message.
+	async::result<bool> send(std::span<const uint32_t> message);
+
+	// Like send(), but also waits for the event, i.e. its action and its data, with which the GuC
+	// reports that it is done.
+	async::result<bool>
+	sendForEvent(std::span<const uint32_t> message, std::span<const uint32_t> event);
 
 	// Handles all messages of the GuC. To be called when it raises its interrupt.
 	void receive();
@@ -75,14 +89,32 @@ private:
 		unsigned int busyCount = 0;
 	};
 
+	struct PendingEvent {
+		void complete() {
+			completed = true;
+			done.raise();
+		}
+
+		std::span<const uint32_t> event;
+		async::oneshot_event done;
+		bool completed = false;
+	};
+
 	static Ring makeRing(std::span<std::byte> buffer, size_t ringOffset);
 
-	// Waits until a message with that many dwords fits; false if the GuC does not make room.
-	async::result<bool> reserve(uint32_t size);
+	// Waits until a message with that many dwords fits, and what the GuC answers with at most
+	// answerSize dwords; false if the channel is broken.
+	async::result<bool> reserve(uint32_t size, uint32_t answerSize);
+	// Writes a message, for which there is room, and tells the GuC about it.
+	void write(uint16_t fence, uint32_t type, std::span<const uint32_t> message);
+	void writeUntracked(std::span<const uint32_t> message);
 	// Waits for the response; false if there is none.
 	async::result<bool> awaitResponse(PendingRequest &pending);
+	// Waits for the event; false if there is none.
+	async::result<bool> awaitEvent(PendingEvent &pending);
 
 	void handleMessage(uint32_t fence, std::span<const uint32_t> message);
+	void handleEvent(std::span<const uint32_t> message);
 
 	Ring requests_;
 	Ring responses_;
@@ -92,6 +124,9 @@ private:
 	async::mutex sendMutex_;
 	// The requests without a response, by the number that the GuC repeats in the response.
 	std::map<uint16_t, PendingRequest *> pending_;
+	std::list<PendingEvent *> pendingEvents_;
 	uint16_t nextFence_ = 0;
+	// The actions of the last messages without a response, by their number, to report failures.
+	std::array<uint16_t, 64> sentActions_{};
 	bool broken_ = false;
 };

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cassert>
 #include <print>
+#include <utility>
 
 #include <async/cancellation.hpp>
 #include <frg/mutex.hpp>
@@ -21,6 +22,8 @@ constexpr uint64_t second = 1000 * millisecond;
 // Linux: guc_ct_send_recv() and guc_ct_send_wait_for_retry()
 constexpr uint64_t responseTimeout = 1 * second;
 constexpr uint64_t reserveTimeout = 1 * second;
+// Linux: xe_guc_submit.c, disable_scheduling_deregister()
+constexpr uint64_t eventTimeout = 5 * second;
 constexpr uint64_t reservePollInterval = 1 * millisecond;
 constexpr uint64_t retryDelay = 5 * millisecond;
 constexpr unsigned int maxTries = 50;
@@ -29,8 +32,9 @@ constexpr unsigned int maxTries = 50;
 constexpr uint32_t maxMessageSize = 255;
 constexpr uint32_t sizeMask = 0xFF;
 constexpr unsigned int fenceShift = 16;
-// Linux uses the upper bit for messages without a response.
 constexpr uint16_t fenceMask = 0x7FFF;
+// Marks messages without a response, as in Linux.
+constexpr uint16_t untrackedFence = 0x8000;
 
 // The first dword of a message.
 constexpr uint32_t fromGuc = 1u << 31;
@@ -45,6 +49,8 @@ constexpr uint32_t hintMask = 0xFFF;
 enum class MessageType : uint8_t {
 	request = 0,
 	event = 1,
+	// A request that the GuC only responds to if it fails.
+	fastRequest = 2,
 	busy = 3,
 	retry = 5,
 	failure = 6,
@@ -104,23 +110,14 @@ GucChannel::request(std::span<const uint32_t> message) {
 			co_await sendMutex_.async_lock();
 			frg::unique_lock lock{frg::adopt_lock, sendMutex_};
 
-			if (!broken_ && !co_await reserve(message.size() + 1))
-				markBroken("the GuC does not read its messages");
-			if (broken_)
+			if (!co_await reserve(message.size() + 1, maxMessageSize + 1))
 				co_return std::unexpected{GucError::broken};
 
 			do {
 				fence = nextFence_++ & fenceMask;
 			} while (pending_.contains(fence));
 			pending_.emplace(fence, &pending);
-
-			auto out = requests_.dwords.subspan(requests_.offset);
-			out[0] = uint32_t{fence} << fenceShift | static_cast<uint32_t>(message.size());
-			// The type of a request and the origin of the driver are 0.
-			std::ranges::copy(message, out.begin() + 1);
-			requests_.offset = (requests_.offset + message.size() + 1) % requests_.dwords.size();
-			store(requests_.descriptor->tail, requests_.offset);
-			operations_.notify();
+			write(fence, std::to_underlying(MessageType::request), message);
 		}
 
 		bool answered = co_await awaitResponse(pending);
@@ -153,20 +150,68 @@ GucChannel::request(std::span<const uint32_t> message) {
 	co_return std::unexpected{GucError::rejected};
 }
 
-async::result<bool> GucChannel::reserve(uint32_t size) {
+async::result<bool> GucChannel::send(std::span<const uint32_t> message) {
+	assert(!message.empty() && message.size() <= maxMessageSize);
+
+	co_await sendMutex_.async_lock();
+	frg::unique_lock lock{frg::adopt_lock, sendMutex_};
+
+	if (!co_await reserve(message.size() + 1, 0))
+		co_return false;
+	writeUntracked(message);
+	co_return true;
+}
+
+async::result<bool>
+GucChannel::sendForEvent(std::span<const uint32_t> message, std::span<const uint32_t> event) {
+	assert(!message.empty() && message.size() <= maxMessageSize);
+	assert(!event.empty() && event.size() <= maxMessageSize);
+
+	PendingEvent pending{.event = event};
+	{
+		co_await sendMutex_.async_lock();
+		frg::unique_lock lock{frg::adopt_lock, sendMutex_};
+
+		if (!co_await reserve(message.size() + 1, event.size() + 1))
+			co_return false;
+		pendingEvents_.push_back(&pending);
+		writeUntracked(message);
+	}
+
+	bool reported = co_await awaitEvent(pending);
+	pendingEvents_.remove(&pending);
+	if (!reported && !broken_) {
+		std::println(
+		    "gfx/intel-lil: gt: the GuC does not finish {:#x} with event {:#x}",
+		    message[0] & actionMask,
+		    event[0]
+		);
+		markBroken("the GuC does not finish an action");
+	}
+	co_return !broken_;
+}
+
+async::result<bool> GucChannel::reserve(uint32_t size, uint32_t answerSize) {
 	const uint32_t ringSize = requests_.dwords.size();
-	// Half of the other ring is for responses, any of which may have the maximal size.
-	const size_t maxPending = responses_.dwords.size() / 2 / (maxMessageSize + 1);
+	// Half of the other ring is for what the driver asks for, the rest for other events.
+	const size_t maxAnswers = responses_.dwords.size() / 2;
+	auto pendingAnswers = [&] {
+		size_t dwords = pending_.size() * (maxMessageSize + 1);
+		for (auto pending : pendingEvents_)
+			dwords += pending->event.size() + 1;
+		return dwords;
+	};
 
 	uint64_t waited = 0;
-	while (true) {
+	while (!broken_) {
 		auto head = load(requests_.descriptor->head);
 		if (head >= ringSize)
-			co_return false;
+			break;
 		// One dword stays free, as the ring is empty if both offsets are equal.
 		auto space = (head + ringSize - requests_.offset - 1) % ringSize;
 
-		if (pending_.size() < maxPending && space >= size) {
+		bool answerFits = !answerSize || pendingAnswers() + answerSize <= maxAnswers;
+		if (answerFits && space >= size) {
 			if (requests_.offset + size <= ringSize)
 				co_return true;
 			// Messages do not wrap around; the GuC skips zeros.
@@ -178,12 +223,30 @@ async::result<bool> GucChannel::reserve(uint32_t size) {
 		}
 
 		if (waited >= reserveTimeout)
-			co_return false;
+			break;
 		co_await helix::sleepFor(reservePollInterval);
 		waited += reservePollInterval;
-		if (broken_)
-			co_return false;
 	}
+
+	markBroken("the GuC does not read its messages");
+	co_return false;
+}
+
+void GucChannel::write(uint16_t fence, uint32_t type, std::span<const uint32_t> message) {
+	auto out = requests_.dwords.subspan(requests_.offset);
+	out[0] = uint32_t{fence} << fenceShift | static_cast<uint32_t>(message.size());
+	// The origin of the driver is 0.
+	std::ranges::copy(message, out.begin() + 1);
+	out[1] |= type << typeShift;
+	requests_.offset = (requests_.offset + message.size() + 1) % requests_.dwords.size();
+	store(requests_.descriptor->tail, requests_.offset);
+	operations_.notify();
+}
+
+void GucChannel::writeUntracked(std::span<const uint32_t> message) {
+	auto number = nextFence_++ & fenceMask;
+	sentActions_[number % sentActions_.size()] = message[0] & actionMask;
+	write(number | untrackedFence, std::to_underlying(MessageType::fastRequest), message);
 }
 
 async::result<bool> GucChannel::awaitResponse(PendingRequest &pending) {
@@ -209,6 +272,21 @@ async::result<bool> GucChannel::awaitResponse(PendingRequest &pending) {
 		if (pending.busyCount == busyCount)
 			co_return false;
 	}
+}
+
+async::result<bool> GucChannel::awaitEvent(PendingEvent &pending) {
+	{
+		async::cancellation_event cancelWait;
+		helix::TimeoutCancellation timer{eventTimeout, cancelWait};
+		co_await pending.done.wait(cancelWait);
+		co_await timer.retire();
+	}
+	if (!pending.completed) {
+		receive();
+		if (pending.completed && !broken_)
+			std::println("gfx/intel-lil: gt: the interrupt of the GuC was lost");
+	}
+	co_return pending.completed;
 }
 
 void GucChannel::receive() {
@@ -247,18 +325,7 @@ void GucChannel::handleMessage(uint32_t fence, std::span<const uint32_t> message
 
 	switch (typeOf(message[0])) {
 		case MessageType::event:
-			switch (static_cast<Event>(message[0] & actionMask)) {
-				case Event::flushLog:
-					// The log is only read when the GuC fails.
-					return;
-				case Event::crashDumpPosted:
-				case Event::exception:
-					return markBroken("the GuC has crashed");
-			}
-			std::println(
-			    "gfx/intel-lil: gt: unexpected event {:#x} of the GuC", message[0] & actionMask
-			);
-			return;
+			return handleEvent(message);
 		case MessageType::busy:
 		case MessageType::retry:
 		case MessageType::failure:
@@ -266,6 +333,15 @@ void GucChannel::handleMessage(uint32_t fence, std::span<const uint32_t> message
 			break;
 		default:
 			return markBroken("a message of the GuC has an unknown type");
+	}
+
+	if (fence & untrackedFence) {
+		std::println(
+		    "gfx/intel-lil: gt: the GuC answers {:#x} with {:#x}",
+		    sentActions_[(fence & fenceMask) % sentActions_.size()],
+		    message[0]
+		);
+		return markBroken("the GuC rejects a message");
 	}
 
 	auto it = pending_.find(fence);
@@ -282,6 +358,35 @@ void GucChannel::handleMessage(uint32_t fence, std::span<const uint32_t> message
 	pending->complete();
 }
 
+void GucChannel::handleEvent(std::span<const uint32_t> message) {
+	auto action = message[0] & actionMask;
+	switch (static_cast<Event>(action)) {
+		case Event::flushLog:
+			// The log is only read when the GuC fails.
+			return;
+		case Event::crashDumpPosted:
+		case Event::exception:
+			return markBroken("the GuC has crashed");
+	}
+
+	auto data = message.subspan(1);
+	auto it = std::ranges::find_if(pendingEvents_, [&](auto pending) {
+		return !pending->completed && pending->event[0] == action
+		       && std::ranges::equal(pending->event.subspan(1), data);
+	});
+	if (it != pendingEvents_.end())
+		return (*it)->complete();
+
+	if (!operations_.onEvent(action, data))
+		std::println(
+		    "gfx/intel-lil: gt: unexpected event {:#x} of the GuC with {} dwords, {:#x} {:#x}",
+		    action,
+		    data.size(),
+		    data.size() > 0 ? data[0] : 0,
+		    data.size() > 1 ? data[1] : 0
+		);
+}
+
 void GucChannel::markBroken(const char *reason) {
 	if (std::exchange(broken_, true))
 		return;
@@ -294,6 +399,13 @@ void GucChannel::markBroken(const char *reason) {
 		if (it == pending_.end())
 			break;
 		it->second->complete();
+	}
+	while (true) {
+		auto it =
+		    std::ranges::find_if(pendingEvents_, [](auto pending) { return !pending->completed; });
+		if (it == pendingEvents_.end())
+			break;
+		(*it)->complete();
 	}
 
 	operations_.onBroken();
@@ -313,5 +425,9 @@ void GucChannel::logState() {
 	};
 	log("requests", requests_);
 	log("responses", responses_);
-	std::println("gfx/intel-lil: gt: {} requests are pending", pending_.size());
+	std::println(
+	    "gfx/intel-lil: gt: {} requests and {} events are pending",
+	    pending_.size(),
+	    pendingEvents_.size()
+	);
 }

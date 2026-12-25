@@ -187,6 +187,7 @@ async::result<void> GfxDevice::startGt() {
 	    GucChannel::Operations{
 	        .notify = [this] { regs_.store(regs::gucNotify, 0); },
 	        .onBroken = [this] { failGt(); },
+	        .onEvent = [](uint32_t, std::span<const uint32_t>) { return false; },
 	    }
 	);
 	// From here on, failGt() may clear this at any time.
