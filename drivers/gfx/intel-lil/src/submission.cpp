@@ -35,6 +35,8 @@ enum class Action : uint32_t {
 	engineFailure = 0x1009,
 	enableFeatures = 0x550E,
 	memoryError = 0x6000,
+	pageFault = 0x6002,
+	pageFaultResponse = 0x6003,
 	stateCaptured = 0x8002,
 };
 
@@ -45,6 +47,9 @@ constexpr uint32_t unknownContext = 0xFFFF'FFFF;
 // The GuC does not know what kind of memory error it was. Linux: abi/guc_actions_abi.h,
 // XE_GUC_CAT_ERR_TYPE_INVALID
 constexpr uint32_t unknownMemoryError = 0xDEAD'BEEF;
+
+// How often page faults of an address space are logged.
+constexpr uint64_t faultLogInterval = 1'000'000'000;
 
 // The features have no values. Linux: abi/guc_klvs_abi.h, GUC_KLV_OPT_IN_FEATURE_*_KEY
 constexpr uint32_t featureKey(uint32_t feature) { return feature << 16 | 0; }
@@ -302,6 +307,33 @@ async::result<void> GfxDevice::enableGucFeatures() {
 	co_await freeGttBuffer(std::move(features));
 }
 
+// The engine waits for the response. As the fault is not resolved, it reports a memory error then,
+// which bans the queue.
+async::detached GfxDevice::handlePageFault(PageFault fault) {
+	const auto now = helix::getClock();
+	// Many threads may fault at once. Prefetches may touch any address.
+	if (!fault.isPrefetch()
+	    && (fault.addressSpace() != loggedFaultSpace_
+	        || now - loggedFaultTime_ >= faultLogInterval)) {
+		loggedFaultSpace_ = fault.addressSpace();
+		loggedFaultTime_ = now;
+		std::println(
+		    "gfx/intel-lil: gt: page fault: {} {:#x} in address space {}",
+		    fault.isAtomic()  ? "atomic access to"
+		    : fault.isWrite() ? "write to"
+		                      : "read of",
+		    fault.address(),
+		    fault.addressSpace()
+		);
+	}
+
+	const auto response = fault.rejection();
+	const uint32_t message[] = {
+	    std::to_underlying(Action::pageFaultResponse), response[0], response[1]
+	};
+	co_await gucChannel_->send(message);
+}
+
 // Linux: xe_guc_ct.c, process_g2h_msg(), and the handlers in xe_guc_submit.c
 bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) {
 	// Bans the queue because of which the GuC has sent the event.
@@ -344,6 +376,11 @@ bool GfxDevice::handleGucEvent(uint32_t action, std::span<const uint32_t> data) 
 			        "it has accessed an address that is not mapped (error type {:#x})", data[1]
 			    )
 			);
+		case Action::pageFault:
+			if (data.size() != PageFault::numDwords)
+				return false;
+			handlePageFault(PageFault{data.first<PageFault::numDwords>()});
+			return true;
 		case Action::engineFailure:
 			if (data.size() != 3)
 				return false;

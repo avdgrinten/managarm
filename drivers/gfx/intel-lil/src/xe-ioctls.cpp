@@ -243,6 +243,9 @@ async::detached GfxDevice::destroyAddressSpace(std::unique_ptr<AddressSpace> spa
 		co_return;
 	addressSpaceIds_.free(space->id());
 	numAddressSpaces_--;
+	// The next address space with that ID is another one.
+	if (loggedFaultSpace_ == space->id())
+		loggedFaultSpace_ = 0;
 }
 
 async::detached GfxDevice::retireClientQueue(std::shared_ptr<ClientQueue> queue) {

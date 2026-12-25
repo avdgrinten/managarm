@@ -21,6 +21,7 @@
 #include "address-space.hpp"
 #include "exec-queue.hpp"
 #include "guc-channel.hpp"
+#include "page-fault.hpp"
 #include "page-tables.hpp"
 #include "work-queue.hpp"
 
@@ -103,6 +104,8 @@ private:
 	async::result<void> logFrequency();
 	// Handles an event of the GuC; false if it makes no sense.
 	bool handleGucEvent(uint32_t action, std::span<const uint32_t> data);
+	// Tells the GuC that the driver does not resolve a page fault.
+	async::detached handlePageFault(PageFault fault);
 	// Turns on features of the GuC that improve its scheduling.
 	async::result<void> enableGucFeatures();
 	// Marks the GT as unusable, lets all jobs fail and logs its state.
@@ -249,6 +252,9 @@ private:
 	std::map<uint16_t, std::shared_ptr<QueueAllocation>> queues_;
 	// Raised when a client has submitted a job.
 	async::recurring_event jobSubmitted_;
+	// The address space of the last page fault that was logged, and when that was.
+	uint32_t loggedFaultSpace_ = 0;
+	uint64_t loggedFaultTime_ = 0;
 	// How often in a row the GT did not wake up for runtimeOf().
 	unsigned int numClockFailures_ = 0;
 
