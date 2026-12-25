@@ -74,6 +74,10 @@ private:
 	async::result<void> freeGttBuffer(GttBuffer buffer);
 	// Makes the GuC and the engines use the current entries of the GTT; false if that fails.
 	async::result<bool> invalidateGtt();
+	// Lets the GuC invalidate the TLB: what to invalidate, and the range if that has one.
+	async::result<bool> invalidateTlb(uint32_t what, std::span<const uint32_t> range);
+	// Makes the engines use the current entries for a part of an address space.
+	async::result<bool> invalidateAddressSpace(uint32_t id, uint64_t start, uint64_t end);
 
 	// Starts the GuC, without which the GPU can only be used for the display.
 	async::result<void> startGt();

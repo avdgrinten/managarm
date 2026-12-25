@@ -39,6 +39,7 @@ constexpr uint32_t invalidateDone = 0x7001;
 
 // What to invalidate. The bits from 8 on are 0, so that the GuC waits for the accesses that use the
 // old entries.
+constexpr uint32_t ofRange = 1;
 constexpr uint32_t ofGuc = 3;
 constexpr uint32_t flushCaches = 1u << 31;
 
@@ -146,14 +147,40 @@ GfxDevice::allocateGttBuffer(size_t size, uint32_t flags, uint8_t patIndex) {
 async::result<bool> GfxDevice::invalidateGtt() {
 	// Without a read, the GuC may still see the old entries on Lunar Lake.
 	(void)regs_.load(regs::vfCapabilities);
+	co_return co_await invalidateTlb(tlb::ofGuc, {});
+}
 
+async::result<bool> GfxDevice::invalidateTlb(uint32_t what, std::span<const uint32_t> range) {
 	// 0 is not a valid number.
 	if (!++lastInvalidation_)
 		++lastInvalidation_;
 	const uint32_t number = lastInvalidation_;
-	const uint32_t message[] = {tlb::invalidate, number, tlb::ofGuc | tlb::flushCaches};
+	std::vector<uint32_t> message{tlb::invalidate, number, what | tlb::flushCaches};
+	message.insert(message.end(), range.begin(), range.end());
 	const uint32_t event[] = {tlb::invalidateDone, number};
 	co_return co_await gucChannel_->sendForEvent(message, event);
+}
+
+// Linux: xe_guc_tlb_inval.c, send_tlb_inval_ppgtt() and normalize_invalidation_range()
+async::result<bool>
+GfxDevice::invalidateAddressSpace(uint32_t id, uint64_t start, uint64_t end) {
+	if (!gtUsable_)
+		co_return false;
+
+	// The GuC takes ranges of 2^n pages that are aligned to their size, but none between 2 MiB and
+	// 16 MiB.
+	constexpr unsigned int pageShift = 12;
+	unsigned int shift = pageShift;
+	while ((start >> shift) != ((end - 1) >> shift))
+		shift++;
+	if (shift >= 21)
+		shift = std::max(shift, 24u);
+	start = start >> shift << shift;
+
+	const uint32_t range[] = {
+	    id, static_cast<uint32_t>(start), static_cast<uint32_t>(start >> 32), shift - pageShift
+	};
+	co_return co_await invalidateTlb(tlb::ofRange, range);
 }
 
 async::result<void> GfxDevice::freeGttBuffer(GttBuffer buffer) {
