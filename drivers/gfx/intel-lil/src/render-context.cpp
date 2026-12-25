@@ -1,0 +1,367 @@
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstring>
+#include <print>
+
+#include "gpu-commands.hpp"
+#include "render-context.hpp"
+
+// Linux v7.3: drivers/gpu/drm/xe/xe_lrc.c for the memory of a context, and xe_ring_ops.c for jobs.
+
+namespace {
+
+constexpr size_t pageSize = 0x1000;
+
+// The parts of the memory: the ring, the image and the page of Progress.
+constexpr size_t ringSize = 0x4000;
+constexpr size_t imageOffset = ringSize;
+
+// The largest job with its padding, in dwords.
+constexpr size_t maxJobSize = 32;
+// The ring also has the first command of the context, and never gets full.
+static_assert((RenderContext::maxPendingJobs + 1) * maxJobSize * sizeof(uint32_t) < ringSize);
+
+// The image starts with the context's status page. The part from this offset on is free. Linux:
+// xe_lrc.h, LRC_PPHWSP_FLUSH_INVAL_SCRATCH_ADDR
+constexpr uint32_t statusScratchOffset = 0x34 * 4;
+
+// The registers of the render engine. Linux: regs/xe_engine_regs.h
+constexpr uint32_t engineBase = 0x2000;
+constexpr uint32_t steeringRegister = engineBase + 0xCC;
+constexpr uint32_t steeringEnable = 1u << 30;
+constexpr unsigned int steeringGroupShift = 23;
+constexpr unsigned int steeringInstanceShift = 16;
+// Relative to the engine.
+constexpr uint32_t generalRegister(uint32_t n) { return 0x600 + 8 * n; }
+
+// The registers that a context starts with follow the status page, as commands that load them. The
+// engine expects each at its place. Linux: xe_lrc.c, xe2_rcs_offsets
+struct RegisterBlock {
+	// The place of the command, in dwords.
+	size_t dword;
+	bool posted;
+	std::span<const uint16_t> registers;
+};
+
+constexpr uint16_t ringRegisters[] = {
+    0x244, // CTXT_SR_CTL
+    0x034, // RING_BUFFER_HEAD
+    0x030, // RING_BUFFER_TAIL
+    0x038, // RING_BUFFER_START
+    0x03C, // RING_BUFFER_CONTROL
+    0x168, // BB_ADDR_UDW
+    0x140, // BB_ADDR
+    0x110, // BB_STATE
+    0x1C0, // BB_PER_CTX_PTR
+    0x1C4, // RCS_INDIRECT_CTX
+    0x1C8, // RCS_INDIRECT_CTX_OFFSET
+    0x180, // CCID
+    0x2B4, // SEMAPHORE_TOKEN
+    0x120, // PRT_BB_STATE
+    0x124, // PRT_BB_STATE_UDW
+};
+constexpr uint16_t addressSpaceRegisters[] = {
+    0x3A8, // CTX_TIMESTAMP
+    0x3AC, // CTX_TIMESTAMP_UDW
+    0x108, // INDIRECT_RING_STATE
+    0x284, // unused
+    0x280, // CS_ACC_CTR_THOLD
+    0x27C, // CS_CTX_SYS_PASID
+    0x278, // CS_CTX_ASID
+    0x274, // PTBP_UDW
+    0x270, // PTBP_LDW
+};
+constexpr uint16_t schedulingRegisters[] = {
+    0x5A8, // CONTEXT_SCHEDULING_ATTRIBUTES
+    0x5AC, // PREEMPTION_STATUS
+};
+constexpr uint16_t powerRegisters[] = {
+    0x0C8, // R_PWR_CLK_STATE
+};
+constexpr RegisterBlock registerBlocks[] = {
+    {0x01, true, ringRegisters},
+    {0x21, true, addressSpaceRegisters},
+    {0x36, true, schedulingRegisters},
+    {0x41, false, powerRegisters},
+};
+constexpr size_t registersEnd = 0x44;
+
+// The dwords with the values of registers in these blocks. Linux: regs/xe_lrc_layout.h
+constexpr size_t contextControl = 0x03;
+constexpr size_t ringHead = 0x05;
+constexpr size_t ringTail = 0x07;
+constexpr size_t ringStart = 0x09;
+constexpr size_t ringControl = 0x0B;
+constexpr size_t timestampLow = 0x23;
+constexpr size_t timestampHigh = 0x25;
+
+// Bits of these registers.
+constexpr uint32_t restoreInhibit = 1u << 0;
+// Whether the engine stays with the context while that waits for a semaphore.
+constexpr uint32_t semaphoreSwitchInhibit = 1u << 3;
+constexpr uint32_t ringValid = 1u << 0;
+
+// Bits of the descriptor.
+constexpr uint64_t descriptorValid = 1u << 0;
+constexpr uint64_t descriptorLegacy64Bit = 3u << 3;
+
+constexpr uint32_t enableMasked(uint32_t bits) { return bits << 16 | bits; }
+
+} // namespace
+
+// Linux: xe_gt.c, emit_wa_job()
+std::vector<uint32_t> makeSetupBatch(std::span<const LilContextRegister> registers) {
+	using namespace commands;
+	using enum alu::Operand;
+
+	std::vector<uint32_t> batch;
+	auto emit = [&](auto... dwords) { (batch.push_back(dwords), ...); };
+
+	bool usesMath = false;
+	bool usesSteering = false;
+	for (const auto &r : registers) {
+		if (r.masked) {
+			emit(loadRegisters(1), r.address, r.mask << 16 | r.value);
+			continue;
+		}
+
+		usesMath = true;
+		if (r.replicated) {
+			usesSteering = true;
+			emit(
+			    loadRegisters(1),
+			    steeringRegister,
+			    steeringEnable | uint32_t{r.group} << steeringGroupShift
+			        | uint32_t{r.instance} << steeringInstanceShift
+			);
+		}
+		emit(copyRegister | copyToEngineRegister, r.address, generalRegister(0));
+		emit(
+		    loadRegisters(2) | loadEngineRegisters,
+		    generalRegister(1),
+		    r.mask,
+		    generalRegister(2),
+		    r.value
+		);
+		emit(
+		    math(8),
+		    alu::load(sourceA, reg0),
+		    alu::loadInverted(sourceB, reg1),
+		    alu::bitAnd,
+		    alu::store(reg0, accumulator),
+		    alu::load(sourceA, reg0),
+		    alu::load(sourceB, reg2),
+		    alu::bitOr,
+		    alu::store(reg0, accumulator)
+		);
+		emit(copyRegister | copyFromEngineRegister, generalRegister(0), r.address);
+	}
+
+	// The default image is not supposed to have what the calculations leave behind.
+	if (usesMath)
+		emit(
+		    loadRegisters(3) | loadEngineRegisters,
+		    generalRegister(0),
+		    0u,
+		    generalRegister(1),
+		    0u,
+		    generalRegister(2),
+		    0u
+		);
+	if (usesSteering)
+		emit(loadRegisters(1), steeringRegister, 0u);
+
+	emit(batchEnd);
+	return batch;
+}
+
+bool
+checkDefaultImage(std::span<const std::byte> image, std::span<const LilContextRegister> registers) {
+	std::vector<uint32_t> state(image.size() / sizeof(uint32_t) - pageSize / sizeof(uint32_t));
+	memcpy(state.data(), image.data() + pageSize, state.size() * sizeof(uint32_t));
+
+	// The driver has only written the registers at the start.
+	auto numSaved =
+	    std::ranges::count_if(std::span{state}.subspan(registersEnd + 1), [](uint32_t dword) {
+		    return dword != 0;
+	    });
+	std::println("gfx/intel-lil: gt: the default context has {} dwords of state", numSaved);
+	if (!numSaved) {
+		std::println("gfx/intel-lil: gt: the render engine does not save its state");
+		return false;
+	}
+
+	// The engine saves registers as commands that load them.
+	for (const auto &r : registers) {
+		bool found = false;
+		for (size_t i = 0; i + 1 < state.size(); i++)
+			found |= state[i] == r.address && (state[i + 1] & r.mask) == r.value;
+		if (!found)
+			std::println(
+			    "gfx/intel-lil: gt: the default context does not have {:#x} & {:#x} = {:#x}",
+			    r.address,
+			    r.mask,
+			    r.value
+			);
+	}
+	return true;
+}
+
+size_t RenderContext::memorySize(size_t imageSize) { return imageOffset + imageSize + pageSize; }
+
+// Linux: xe_lrc.c, xe_lrc_ctx_init(). There is no indirect context and no batch for each switch to
+// the context, as none of the workarounds in them applies.
+RenderContext::RenderContext(
+    std::span<std::byte> memory,
+    uint32_t address,
+    size_t imageSize,
+    std::span<const std::byte> defaultImage
+)
+: memory_{memory},
+  address_{address},
+  imageSize_{imageSize} {
+	assert(memory.size() >= memorySize(imageSize));
+	assert(!(address % pageSize));
+
+	if (defaultImage.empty()) {
+		writeInitialRegisters();
+	} else {
+		assert(defaultImage.size() == imageSize);
+		// The status page stays empty.
+		std::ranges::copy(defaultImage.subspan(pageSize), memory.begin() + imageOffset + pageSize);
+	}
+
+	setRegister(ringStart, address);
+	setRegister(ringHead, 0);
+	setRegister(ringTail, 0);
+	setRegister(ringControl, (ringSize - pageSize) | ringValid);
+	setRegister(timestampLow, 0);
+	setRegister(timestampHigh, 0);
+
+	const uint32_t first[] = {commands::enablePreemption};
+	writeRing(first);
+}
+
+// Linux: xe_lrc.c, set_offsets() and set_context_control()
+void RenderContext::writeInitialRegisters() {
+	using namespace commands;
+
+	for (const auto &block : registerBlocks) {
+		setRegister(
+		    block.dword,
+		    loadRegisters(block.registers.size()) | loadEngineRegisters
+		        | (block.posted ? loadPosted : 0)
+		);
+		for (size_t i = 0; i < block.registers.size(); i++)
+			setRegister(block.dword + 1 + 2 * i, engineBase + block.registers[i]);
+	}
+	setRegister(registersEnd, batchEnd | 1u << 0);
+
+	setRegister(contextControl, enableMasked(semaphoreSwitchInhibit | restoreInhibit));
+}
+
+uint64_t RenderContext::descriptor() const {
+	return descriptorValid | descriptorLegacy64Bit | (uint64_t{address_} + imageOffset);
+}
+
+// Linux: xe_ring_ops.c, __emit_job_gen12_render_compute()
+uint32_t RenderContext::emitJob(uint32_t batch) {
+	using namespace commands;
+	const uint32_t job = ++lastJob_;
+
+	job_.clear();
+	auto emit = [&](auto... dwords) { (job_.push_back(dwords), ...); };
+	auto pipeControl = [&](uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value) {
+		emit(pipe_control::command | flags0, flags1, address, 0u, value, 0u);
+	};
+
+	emit(disablePreparser(true));
+	pipeControl(
+	    pipe_control::invalidateL3ReadOnly,
+	    pipe_control::invalidateCommands | pipe_control::invalidateInstructions
+	        | pipe_control::invalidateTextures | pipe_control::invalidateVertices
+	        | pipe_control::invalidateConstants | pipe_control::invalidateState
+	        | pipe_control::writeQword | pipe_control::statusPage | pipe_control::stallCommands,
+	    statusScratchOffset,
+	    0
+	);
+	emit(disablePreparser(false));
+
+	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, job);
+	emit(batchStartGtt, batch, 0u);
+
+	// Nothing may come between the end of the job and the write that reports it.
+	emit(disablePreemption);
+	pipeControl(
+	    pipe_control::flushHdcPipeline | pipe_control::flushUntypedDataport,
+	    pipe_control::flushTiles | pipe_control::flushRenderTargets | pipe_control::flushDepth
+	        | pipe_control::flushData | pipe_control::flush | pipe_control::stallCommands,
+	    0,
+	    0
+	);
+	pipeControl(
+	    0,
+	    pipe_control::gtt | pipe_control::writeQword | pipe_control::flush
+	        | pipe_control::stallCommands,
+	    progressAddress(offsetof(Progress, completed)),
+	    job
+	);
+	emit(userInterrupt, enablePreemption, arbCheck);
+
+	assert(job_.size() <= maxJobSize);
+	writeRing(job_);
+	// The engine only reads this once the GuC tells it about the job.
+	setRegister(ringTail, tail_);
+	return job;
+}
+
+bool RenderContext::isDone(uint32_t job) const {
+	auto completed = std::atomic_ref{progress()->completed}.load(std::memory_order_acquire);
+	return static_cast<int32_t>(completed - job) >= 0;
+}
+
+std::span<const std::byte> RenderContext::image() const {
+	return memory_.subspan(imageOffset, imageSize_);
+}
+
+void RenderContext::logState() const {
+	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
+	auto load = [](uint32_t &dword) { return std::atomic_ref{dword}.load(); };
+	std::println(
+	    "gfx/intel-lil: gt: context {:#x}: job {} is the last one, {} has started, {} is done; the "
+	    "saved ring is at {:#x} from {:#x} to {:#x}",
+	    address_ + imageOffset,
+	    lastJob_,
+	    load(progress()->started),
+	    load(progress()->completed),
+	    load(registers[ringStart]),
+	    load(registers[ringHead]),
+	    load(registers[ringTail])
+	);
+}
+
+void RenderContext::setRegister(size_t dword, uint32_t value) {
+	auto registers = reinterpret_cast<uint32_t *>(memory_.data() + imageOffset + pageSize);
+	std::atomic_ref{registers[dword]}.store(value, std::memory_order_release);
+}
+
+// Linux: xe_lrc.c, xe_lrc_write_ring()
+void RenderContext::writeRing(std::span<const uint32_t> commands) {
+	auto ring = reinterpret_cast<uint32_t *>(memory_.data());
+	auto write = [&](uint32_t dword) {
+		ring[tail_ / sizeof(uint32_t)] = dword;
+		tail_ = (tail_ + sizeof(uint32_t)) % ringSize;
+	};
+	std::ranges::for_each(commands, write);
+	if (commands.size() % 2)
+		write(commands::noop);
+}
+
+RenderContext::Progress *RenderContext::progress() const {
+	return reinterpret_cast<Progress *>(memory_.data() + imageOffset + imageSize_);
+}
+
+uint32_t RenderContext::progressAddress(size_t offset) const {
+	return address_ + imageOffset + imageSize_ + offset;
+}

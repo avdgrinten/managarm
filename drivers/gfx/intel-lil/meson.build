@@ -10,6 +10,7 @@ src = files(
 	'src/guc-channel.cpp',
 	'src/main.cpp',
 	'src/imports.cpp',
+	'src/render-context.cpp',
 )
 
 executable('gfx_intel_lil', src,
