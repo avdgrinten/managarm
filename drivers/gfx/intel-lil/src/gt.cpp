@@ -26,7 +26,8 @@ namespace {
 // Linux polls for the identity of an interrupt for 100 us as well: xe_irq.c, gt_engine_identity()
 constexpr uint64_t identityTimeout = 100'000;
 
-// Linux: xe_hw_engine_types.h, XE_ENGINE_CLASS_OTHER, and xe_irq_regs.h, OTHER_GUC_INSTANCE
+// Linux: xe_hw_engine_types.h, enum xe_engine_class, and xe_irq_regs.h, OTHER_GUC_INSTANCE
+constexpr uint8_t renderClass = 0;
 constexpr uint8_t otherClass = 4;
 constexpr uint8_t gucInstance = 0;
 
@@ -210,6 +211,11 @@ async::result<void> GfxDevice::startGt() {
 	);
 	gucRequests_ = co_await allocate(buffers.requests);
 	gucResponses_ = co_await allocate(buffers.responses);
+	for (size_t i = 0; i < LIL_NUM_ENGINES; i++) {
+		engines_[i].status = co_await allocate(buffers.engine_status[i]);
+		engines_[i].contextSize = buffers.context_size[i];
+		engines_[i].defaultContextOffset = buffers.default_context_offset[i];
+	}
 	buffers.fault_queues_dma = dmaSpace_.iova_of(gucFaultQueues_.pages.view());
 	// guc_load() also makes the GuC notice new GTT entries, so this one is already mapped as well.
 	frequencyData_ = co_await allocateGttBuffer(sizeof(slpc::SharedData), 0, patCoherent);
@@ -233,13 +239,14 @@ async::result<void> GfxDevice::startGt() {
 	    GucChannel::Operations{
 	        .notify = [this] { regs_.store(regs::gucNotify, 0); },
 	        .onBroken = [this] { failGt(); },
-	        .onEvent = [](uint32_t, std::span<const uint32_t>) { return false; },
+	        .onEvent = [this](auto action, auto data) { return handleGucEvent(action, data); },
 	    }
 	);
 	// From here on, failGt() may clear this at any time.
 	gtUsable_ = true;
-	bool working = co_await setupInterrupts() && co_await startFrequencyControl();
-	if (!working && gtUsable_)
+	bool working = co_await setupInterrupts() && co_await recordDefaultContext()
+	               && co_await startFrequencyControl();
+	if (!working)
 		failGt();
 	if (gtUsable_)
 		std::println("gfx/intel-lil: gt: the GuC is running");
@@ -256,7 +263,7 @@ async::result<bool> GfxDevice::setupInterrupts() {
 	auto scalar = [](uint32_t offset) { return arch::scalar_register<uint32_t>{offset}; };
 	constexpr uint32_t all = ~uint32_t{0};
 
-	// Only the GuC may raise interrupts, whatever the firmware has enabled or left pending.
+	// Only the units below may raise interrupts, whatever the firmware has enabled or left pending.
 	regs_.store(regs::topInterrupts, arch::bit_value<uint32_t>{0});
 	regs_.store(regs::topInterrupts, regs_.load(regs::topInterrupts));
 	for (auto offset : regs::gtInterruptEnables)
@@ -278,6 +285,13 @@ async::result<bool> GfxDevice::setupInterrupts() {
 	regs_.store(regs::gucInterruptEnable, regs::upperUnit(regs::gucEventMessage));
 	regs_.store(
 	    regs::gucInterruptMask, arch::bit_value<uint32_t>{~(uint32_t{regs::gucEventMessage} << 16)}
+	);
+
+	// Linux: xe_irq.c, xe_irq_enable_hwe()
+	regs_.store(regs::renderInterruptEnable, regs::upperUnit(regs::engineEventUser));
+	regs_.store(
+	    regs::renderInterruptMask,
+	    arch::bit_value<uint32_t>{~(uint32_t{regs::engineEventUser} << 16)}
 	);
 
 	auto irq = co_await _hwDevice.installMsi(0);
@@ -326,6 +340,7 @@ void GfxDevice::handleGtInterrupts(unsigned int bank) {
 	arch::bit_register<uint32_t> identityRegister{regs::interruptIdentity + 4 * bank};
 
 	bool gucMessage = false;
+	bool jobsDone = false;
 	auto pending = regs_.load(pendingRegister);
 	for (auto left = pending; left; left &= left - 1) {
 		auto unit = std::countr_zero(left);
@@ -342,13 +357,24 @@ void GfxDevice::handleGtInterrupts(unsigned int bank) {
 		}
 		regs_.store(identityRegister, identity);
 
-		if ((identity & regs::interrupt_identity::unitClass) == otherClass
-		    && (identity & regs::interrupt_identity::instance) == gucInstance)
-			gucMessage |= (identity & regs::interrupt_identity::events) & regs::gucEventMessage;
+		auto unitClass = identity & regs::interrupt_identity::unitClass;
+		auto instance = identity & regs::interrupt_identity::instance;
+		auto events = identity & regs::interrupt_identity::events;
+		if (unitClass == otherClass && instance == gucInstance)
+			gucMessage |= events & regs::gucEventMessage;
+		if (unitClass == renderClass)
+			jobsDone |= events & regs::engineEventUser;
 	}
-	// The messages are only read afterwards, so that one that arrives now raises an interrupt.
+	// The messages and the progress of the jobs are only read afterwards, so that whatever happens
+	// now raises an interrupt.
 	regs_.store(pendingRegister, pending);
 
+	if (jobsDone) {
+		// This wakes up others, which may create and destroy queues.
+		auto queues = queues_;
+		for (auto &[id, allocation] : queues)
+			allocation->queue.signalCompleted();
+	}
 	if (gucMessage)
 		gucChannel_->receive();
 }
@@ -419,10 +445,20 @@ async::result<bool> GfxDevice::startFrequencyControl() {
 	co_return true;
 }
 
-async::detached GfxDevice::failGt() {
+void GfxDevice::failGt() {
+	if (!std::exchange(gtUsable_, false))
+		return;
 	std::println("gfx/intel-lil: gt: the GPU can only be used for the display from now on");
-	gtUsable_ = false;
 
+	auto queues = queues_;
+	for (auto &[id, allocation] : queues)
+		allocation->queue.logState();
+	for (auto &[id, allocation] : queues)
+		allocation->queue.fail();
+	abandonGt();
+}
+
+async::detached GfxDevice::abandonGt() {
 	co_await lilMutex_.async_lock();
 	frg::unique_lock lilLock{frg::adopt_lock, lilMutex_};
 	_gpu->guc_abandon(_gpu);

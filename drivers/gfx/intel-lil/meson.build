@@ -12,6 +12,7 @@ src = files(
 	'src/main.cpp',
 	'src/imports.cpp',
 	'src/render-context.cpp',
+	'src/submission.cpp',
 )
 
 executable('gfx_intel_lil', src,

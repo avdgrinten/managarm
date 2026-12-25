@@ -1,16 +1,22 @@
 #pragma once
 
+#include <array>
+#include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include <arch/dma_pool.hpp>
 #include <async/mutex.hpp>
 #include <core/drm/core.hpp>
+#include <core/id-allocator.hpp>
 #include <protocols/hw/client.hpp>
 
 #include <lil/intel.h>
 
+#include "exec-queue.hpp"
 #include "guc-channel.hpp"
 
 // The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
@@ -36,6 +42,8 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 private:
 	static constexpr uint64_t gtVaBase = 0x8000'0000;
 	static constexpr unsigned int gtVaOrder = 30;
+	// Linux: xe/abi/guc_scheduler_abi.h, GUC_ID_MAX, which counts the IDs.
+	static constexpr uint16_t maxQueueId = 65534;
 
 	protocols::hw::Device _hwDevice;
 	// The GPU address space of the GTT. Without an aperture, buffers for scanout get the first 2 GiB.
@@ -69,17 +77,41 @@ private:
 
 	// Starts the GuC, without which the GPU can only be used for the display.
 	async::result<void> startGt();
-	// Routes the interrupts of the GuC to the driver; false if the GPU cannot raise any.
+	// Routes the interrupts of the GuC and of the render engine to the driver; false if the GPU
+	// cannot raise any.
 	async::result<bool> setupInterrupts();
 	async::detached handleInterrupts(helix::UniqueDescriptor irq);
 	// Handles what one of the two gtInterrupts registers reports.
 	void handleGtInterrupts(unsigned int bank);
 	// Lets the GuC control the frequency of the GT; false if it does not.
 	async::result<bool> startFrequencyControl();
-	// Marks the GT as unusable and logs its state.
-	async::detached failGt();
+	// Handles an event of the GuC; false if it makes no sense.
+	bool handleGucEvent(uint32_t action, std::span<const uint32_t> data);
+	// Marks the GT as unusable, lets all jobs fail and logs its state.
+	void failGt();
+	async::detached abandonGt();
 	// Logs what the GuC has logged.
 	void dumpGucLog();
+
+	// A queue and the memory of its context.
+	struct QueueAllocation {
+		QueueAllocation(GttBuffer buffer, GucChannel &channel, uint16_t id, RenderContext context)
+		: buffer{std::move(buffer)}, queue{channel, id, std::move(context)} {}
+
+		GttBuffer buffer;
+		ExecQueue queue;
+	};
+
+	// Creates a queue, whose context is a copy of the default context if there is one already. Null
+	// if the GT fails.
+	async::result<std::shared_ptr<QueueAllocation>> createQueue();
+	async::result<void> destroyQueue(std::shared_ptr<QueueAllocation> allocation);
+	// Executes a batch and waits until it is done; false if it does not get done.
+	async::result<bool> executeBatch(ExecQueue &queue, uint32_t batch);
+	// Lets the render engine save the state that new contexts start with; false if it does not.
+	async::result<bool> recordDefaultContext();
+	// Executes the first batch in a new context, and stores the image of that as the default context.
+	async::result<bool> saveContext(uint32_t setupBatch, uint32_t emptyBatch);
 
 	// Whether the engines can be used.
 	bool gtUsable_ = false;
@@ -102,6 +134,23 @@ private:
 	uint32_t lastInvalidation_ = 0;
 	// Memory that the GuC and the engines may still access, although it is not used anymore.
 	std::vector<GttBuffer> leakedBuffers_;
+
+	struct EngineState {
+		// The status page of the engine itself.
+		GttBuffer status;
+		// The size of the image of a context.
+		size_t contextSize = 0;
+		// Where the GuC expects the default context in gucAds_.
+		size_t defaultContextOffset = 0;
+		// The image of the default context, empty until recordDefaultContext().
+		std::vector<std::byte> defaultContext;
+	};
+	// By LilEngine.
+	std::array<EngineState, LIL_NUM_ENGINES> engines_;
+
+	id_allocator<uint16_t> queueIds_{0, maxQueueId};
+	// By the ID.
+	std::map<uint16_t, std::shared_ptr<QueueAllocation>> queues_;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {
