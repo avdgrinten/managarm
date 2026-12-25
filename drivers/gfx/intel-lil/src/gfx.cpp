@@ -209,6 +209,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 
 		setupMinDimensions(0, 0);
 		setupMaxDimensions(16384, 16384);
+		fb2ModifiersSupport = true;
 
 		// Connectors are registered whether or not a display is connected, as probe() picks up
 		// displays connected later.
