@@ -329,8 +329,8 @@ EngineContext::EngineContext(
   invalidateBeforeJobs_{addressSpace && addressSpace->invalidateBeforeJobs} {
 	assert(memory.size() >= memorySize(imageSize));
 	assert(!(address % pageSize));
-	// Only the driver itself uses the copy engine, and it does not need either.
-	assert(engine == LIL_ENGINE_RENDER || !(invalidateBeforeJobs_ || disableStateCachePerfFix));
+	// The copy engines have no state cache.
+	assert(engine == LIL_ENGINE_RENDER || !disableStateCachePerfFix);
 
 	if (defaultImage.empty()) {
 		writeInitialRegisters();
@@ -419,9 +419,13 @@ uint32_t EngineContext::emitJob(const Job &job) {
 	    progressAddress(offsetof(Progress, runtimeAtStart)),
 	    0u
 	);
-	if (engine_ == LIL_ENGINE_RENDER)
-		emitRenderInvalidation();
-	emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
+	if (engine_ != LIL_ENGINE_RENDER && invalidateBeforeJobs_) {
+		emitCopyInvalidation(number);
+	} else {
+		if (engine_ == LIL_ENGINE_RENDER)
+			emitRenderInvalidation();
+		emit(storeDwordGtt, progressAddress(offsetof(Progress, started)), 0u, number);
+	}
 	emit(
 	    batchStart | (hasAddressSpace_ ? batchInAddressSpace : 0), low(job.batch), high(job.batch)
 	);
@@ -486,12 +490,31 @@ void EngineContext::emitRenderCompletion(const Job &job, uint32_t number) {
 	);
 }
 
-// Linux: xe_ring_ops.c, emit_migration_job_gen12()
+// Linux: xe_ring_ops.c, __emit_job_gen12_simple()
+void EngineContext::emitCopyInvalidation(uint32_t number) {
+	using namespace commands;
+	emit(disablePreparser(true));
+	emit(
+	    flush::command | flush::writeDword | flush::invalidateTlb,
+	    progressAddress(offsetof(Progress, started)) | flush::gtt,
+	    0u,
+	    number
+	);
+	emit(disablePreparser(false));
+}
+
+// Linux: xe_ring_ops.c, __emit_job_gen12_simple(), but with the metadata of compressed memory, as
+// in emit_migration_job_gen12()
 void EngineContext::emitCopyCompletion(const Job &job, uint32_t number) {
 	using namespace commands;
-	assert(!job.finalWrite);
+	if (job.finalWrite) {
+		assert(hasAddressSpace_);
+		auto [address, value] = *job.finalWrite;
+		emit(flush::command, 0u, 0u, 0u);
+		emit(storeQword, low(address), high(address), low(value), high(value));
+	}
 	emit(
-	    flush::command | flush::metadata,
+	    flush::command | flush::writeDword | flush::metadata,
 	    progressAddress(offsetof(Progress, completed)) | flush::gtt,
 	    0u,
 	    number

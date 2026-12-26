@@ -84,13 +84,16 @@ inline constexpr uint32_t bitOr = operation(0x103);
 
 } // namespace alu
 
-// Flushes what the copy engine has written, and writes a dword once that is done; followed by the
-// address in two dwords and the value.
+// Flushes what the copy engine has written; followed by an address in two dwords and a value, which
+// are 0 unless a flag needs them.
 namespace flush {
 
-inline constexpr uint32_t command = mi(0x26, 4) | 1u << 14;
+inline constexpr uint32_t command = mi(0x26, 4);
+// Writes the value, as a dword, once the flush is done.
+inline constexpr uint32_t writeDword = 1u << 14;
 // Also flushes the metadata of compressed memory.
 inline constexpr uint32_t metadata = 1u << 16;
+inline constexpr uint32_t invalidateTlb = 1u << 18;
 // A flag in the lower half of the address, which is one in the GTT then.
 inline constexpr uint32_t gtt = 1u << 2;
 

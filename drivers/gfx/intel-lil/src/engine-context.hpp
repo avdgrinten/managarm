@@ -58,8 +58,7 @@ struct Job {
 	// The address of the batch, in the address space of the context or, if that has none, in the
 	// GTT.
 	uint64_t batch;
-	// A qword that the job writes to the address space of the context once the batch is done. Only
-	// for the render engine.
+	// A qword that the job writes to the address space of the context once the batch is done.
 	std::optional<Write> finalWrite{};
 };
 
@@ -129,6 +128,8 @@ private:
 	void emitPipeControl(uint32_t flags0, uint32_t flags1, uint32_t address, uint32_t value);
 	// Makes the batch of a job see what the CPU has written.
 	void emitRenderInvalidation();
+	// Makes the batch see changes of the address space, and reports that the job has started.
+	void emitCopyInvalidation(uint32_t number);
 	// Makes what the batch has written visible, and reports that the job is done.
 	void emitRenderCompletion(const Job &job, uint32_t number);
 	void emitCopyCompletion(const Job &job, uint32_t number);
