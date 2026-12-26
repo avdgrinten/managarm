@@ -20,11 +20,11 @@ args = parser.parse_args()
 servers = [
 	'freya',
 	'sif', 'swapserver', 'dmalog', 'kernletcc', 'posix-devserver', 'clocktracker', 'mbus',
-	'netserver', 'posix-subsystem', 'tty-virtio-console',
+	'netserver', 'posix-subsystem', 'tty-virtio-console', 'uart',
 	'xhci', 'virtio-block', 'block-ahci', 'block-nvme', 'usb-storage',
 ]
 if args.arch == 'x86_64-managarm':
-	servers += ['ehci', 'uhci', 'block-ata', 'uart']
+	servers += ['ehci', 'uhci', 'block-ata']
 
 # Programs that are not started from a server description.
 programs = ['/usr/bin/posix-init', '/usr/bin/runsvr']
