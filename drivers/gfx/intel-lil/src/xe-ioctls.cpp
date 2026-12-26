@@ -198,6 +198,23 @@ void append(std::vector<std::byte> &data, const T &object) {
 	data.insert(data.end(), bytes.begin(), bytes.end());
 }
 
+// The engines that clients can use. There is one of each class. Linux: xe_hw_engine_types.h, enum
+// xe_hw_engine_id, for the order
+constexpr std::pair<uint16_t, LilEngine> clientEngines[] = {
+    {DRM_XE_ENGINE_CLASS_RENDER, LIL_ENGINE_RENDER},
+    {DRM_XE_ENGINE_CLASS_COPY, LIL_ENGINE_COPY0},
+};
+
+std::optional<LilEngine> findEngine(const drm_xe_engine_class_instance &instance) {
+	if (instance.engine_instance || instance.gt_id)
+		return std::nullopt;
+	for (auto [engineClass, engine] : clientEngines) {
+		if (instance.engine_class == engineClass)
+			return engine;
+	}
+	return std::nullopt;
+}
+
 } // namespace
 
 // ----------------------------------------------------------------
@@ -363,10 +380,12 @@ private:
 		std::vector<std::byte> data;
 		switch (type) {
 			case DRM_XE_DEVICE_QUERY_ENGINES: {
-				append(data, drm_xe_query_engines{.num_engines = 1});
-				drm_xe_engine engine{};
-				engine.instance.engine_class = DRM_XE_ENGINE_CLASS_RENDER;
-				append(data, engine);
+				append(data, drm_xe_query_engines{.num_engines = std::size(clientEngines)});
+				for (auto [engineClass, _] : clientEngines) {
+					drm_xe_engine engine{};
+					engine.instance.engine_class = engineClass;
+					append(data, engine);
+				}
 				co_return data;
 			}
 			case DRM_XE_DEVICE_QUERY_MEM_REGIONS: {
@@ -441,10 +460,9 @@ private:
 			co_return std::unexpected{e};
 
 		if (!parameters.empty()) {
-			const auto &engine = cycles.eci;
+			auto engine = findEngine(cycles.eci);
 			// TODO: Support CLOCK_REALTIME, CLOCK_BOOTTIME and CLOCK_TAI.
-			if (engine.engine_class != DRM_XE_ENGINE_CLASS_RENDER || engine.engine_instance
-			    || engine.gt_id
+			if (!engine
 			    || (cycles.clockid != CLOCK_MONOTONIC && cycles.clockid != CLOCK_MONOTONIC_RAW))
 				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
 
@@ -452,7 +470,7 @@ private:
 			frg::unique_lock lilLock{frg::adopt_lock, self->lilMutex_};
 			LilEngineClocks clocks;
 			cycles.cpu_timestamp = helix::getClock();
-			if (!self->_gpu->engine_clocks(self->_gpu, LIL_ENGINE_RENDER, &clocks))
+			if (!self->_gpu->engine_clocks(self->_gpu, *engine, &clocks))
 				co_return std::unexpected{Errors::IO_ERROR};
 			cycles.cpu_delta = helix::getClock() - cycles.cpu_timestamp;
 			cycles.engine_cycles = clocks.timestamp;
@@ -796,14 +814,17 @@ private:
 	    std::span<const drm_xe_engine_class_instance> instances,
 	    std::span<const drm_xe_ext_set_property> properties
 	) {
-		// There is one engine, so that the client cannot choose between several.
+		// There is one engine of each class, so that the client cannot choose between several.
 		if (req.flags() || instances.size() != 1 || instances[0].engine_instance
 		    || instances[0].gt_id)
 			co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
 		const bool binds = instances[0].engine_class == DRM_XE_ENGINE_CLASS_VM_BIND;
-		if (!binds && instances[0].engine_class != DRM_XE_ENGINE_CLASS_RENDER)
+		auto engine = findEngine(instances[0]);
+		if (!binds && !engine)
 			co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
 		QueueOptions options;
+		if (engine)
+			options.engine = *engine;
 		for (const auto &p : properties) {
 			if (p.base.name != DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY)
 				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
@@ -817,7 +838,7 @@ private:
 					    p.value == normalPriority ? QueuePriority::normal : QueuePriority::low;
 					break;
 				case setDisableStateCachePerfFix:
-					if (binds)
+					if (engine != LIL_ENGINE_RENDER)
 						co_return std::unexpected{Errors::NOT_SUPPORTED};
 					options.disableStateCachePerfFix |= p.value != 0;
 					break;
