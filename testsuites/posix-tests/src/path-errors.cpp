@@ -61,6 +61,44 @@ DEFINE_TEST(rmdir_rename_mount_point, ([] {
 	assert(errno == EBUSY);
 }))
 
+DEFINE_TEST(rmdir_remove_symlink, ([] {
+	auto dir = make_scratch();
+	auto target = dir + "/target";
+	auto live = dir + "/live";
+	auto dangling = dir + "/dangling";
+	frg::scope_exit cleanup{[&] {
+		unlink(live.c_str());
+		unlink(dangling.c_str());
+		rmdir(target.c_str());
+		rmdir(dir.c_str());
+	}};
+
+	assert(mkdir(target.c_str(), 0755) == 0);
+	assert(symlink("target", live.c_str()) == 0);
+	assert(symlink("nowhere", dangling.c_str()) == 0);
+
+	for(auto &path : {live, dangling, live + "/"}) {
+		errno = 0;
+		assert(rmdir(path.c_str()) == -1);
+		assert(errno == ENOTDIR);
+	}
+
+	struct stat st;
+	assert(lstat(live.c_str(), &st) == 0);
+	assert(S_ISLNK(st.st_mode));
+	assert(lstat(dangling.c_str(), &st) == 0);
+	assert(S_ISLNK(st.st_mode));
+	assert(stat(target.c_str(), &st) == 0);
+
+	for(auto &path : {live, dangling}) {
+		assert(remove(path.c_str()) == 0);
+		errno = 0;
+		assert(lstat(path.c_str(), &st) == -1);
+		assert(errno == ENOENT);
+	}
+	assert(stat(target.c_str(), &st) == 0);
+}))
+
 DEFINE_TEST(create_onto_trailing_dot, ([] {
 	auto dir = make_scratch();
 	auto file = dir + "/file";
