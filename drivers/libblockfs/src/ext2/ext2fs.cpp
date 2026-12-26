@@ -851,8 +851,8 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	newNode->diskInode()->setOwnerGid(gid);
 	newNode->setFileSize(target.size());
 
-	if (target.size() <= 60) {
-		// fast symlink: store target in the inode itself.
+	if (target.size() < sizeof(newNode->diskInode()->data.embedded)) {
+		// fast symlink: store target in the inode itself (Linux requires space for a null terminator).
 		memcpy(newNode->diskInode()->data.embedded, target.data(), target.size());
 	} else {
 		// slow symlink: store target in data blocks.
