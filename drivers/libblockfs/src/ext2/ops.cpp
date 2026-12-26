@@ -1,6 +1,7 @@
 #include <core/clock.hpp>
 #include <async/result.hpp>
 #include <fcntl.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <protocols/fs/server.hpp>
 #include <frg/scope_exit.hpp>
@@ -279,6 +280,10 @@ async::result<std::expected<std::string, protocols::fs::Error>> readSymlink(std:
 
 	co_await self->inodeMutex.async_lock_shared();
 	frg::shared_lock inodeLock{frg::adopt_lock, self->inodeMutex};
+
+	// Corrupt inodes can have arbitrary sizes.
+	if(self->fileSize() >= PATH_MAX)
+		co_return std::unexpected{protocols::fs::Error::ioError};
 
 	if(self->isFastSymlink()) {
 		co_return std::string{self->diskInode()->data.embedded,
