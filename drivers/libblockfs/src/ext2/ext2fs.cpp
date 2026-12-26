@@ -816,6 +816,18 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::mkdir(std::s
 	co_return result.value();
 }
 
+bool Inode::isFastSymlink() {
+	if(fileType != kTypeSymlink)
+		return false;
+	// Only corrupt inodes have larger targets but no data blocks.
+	if(fileSize() > sizeof(diskInode()->data.embedded))
+		return false;
+	// Decide by the block count since old versions of libblockfs stored 60 byte targets in the inode.
+	// The block count includes the extended attribute block.
+	auto aclBlocks = diskInode()->fileAcl ? fs.blockSize / 512 : 0;
+	return diskInode()->blocks == aclBlocks;
+}
+
 async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std::string name, std::string target, uid_t uid, gid_t gid) {
 	assert(!name.empty() && name != "." && name != "..");
 
@@ -1219,8 +1231,7 @@ async::result<void> FileSystem::synchronizeFileData(Inode *inode) {
 	// Fast symlinks keep their contents in the inode instead of the page cache.
 	// In particular, a newly-created fast symlink still has a zero-sized
 	// managed memory object even though its logical size is non-zero.
-	if(inode->fileType == kTypeSymlink
-			&& size <= sizeof(inode->diskInode()->data.embedded))
+	if(inode->isFastSymlink())
 		co_return;
 
 	// Collect dirty shared mappings and wait for the managed-memory servicer

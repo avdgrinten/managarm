@@ -280,7 +280,7 @@ async::result<std::expected<std::string, protocols::fs::Error>> readSymlink(std:
 	co_await self->inodeMutex.async_lock_shared();
 	frg::shared_lock inodeLock{frg::adopt_lock, self->inodeMutex};
 
-	if(self->fileSize() <= 60) {
+	if(self->isFastSymlink()) {
 		co_return std::string{self->diskInode()->data.embedded,
 			self->diskInode()->data.embedded + self->fileSize()};
 	} else {
