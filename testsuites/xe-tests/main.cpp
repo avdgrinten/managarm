@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <format>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <print>
 #include <span>
@@ -37,6 +38,10 @@
 namespace {
 
 constexpr uint64_t pageSize = 0x1000;
+// Where each Fixture maps its batches, and the page after them that the engines may use for fences.
+constexpr uint64_t fixtureBatchAddress = 0x7F00'0000'0000;
+constexpr uint64_t fixtureBatchSize = 0x10000;
+constexpr uint64_t fencePageAddress = fixtureBatchAddress + fixtureBatchSize;
 // Longer than it takes to ban a queue.
 constexpr uint64_t waitTimeout = 20'000'000'000;
 
@@ -57,6 +62,20 @@ constexpr uint16_t patCompressedCoherent = 16;
 constexpr uint32_t setDisableStateCachePerfFix = 6;
 // DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION
 constexpr uint32_t createNoCompression = 1u << 3;
+
+// The engines that execute batches.
+struct Engine {
+	uint16_t engineClass;
+	const char *name;
+	// How far the engine may read beyond the end of a batch, which has to be mapped as well. Mesa:
+	// src/intel/dev/intel_device_info.c, intel_device_info_calc_engine_prefetch(). The copy engine
+	// has 512 bytes there, but the driver relies on this for its own batches.
+	uint64_t readAhead;
+};
+constexpr Engine renderEngine = {DRM_XE_ENGINE_CLASS_RENDER, "render", 4096};
+constexpr Engine copyEngine = {DRM_XE_ENGINE_CLASS_COPY, "copy", 1024};
+constexpr uint64_t maxReadAhead = 4096;
+constexpr Engine engines[] = {renderEngine, copyEngine};
 
 #define CHECK(condition)                                                                           \
 	do {                                                                                           \
@@ -369,6 +388,7 @@ struct Batch {
 	}
 	Batch &copy(uint64_t to, uint64_t from) {
 		// From Xe2 on, reads do not wait for earlier writes of the batch without a fence.
+		setFencePage(fencePageAddress);
 		emit(0x09u << 23 | 3);
 		emit(0x2Eu << 23 | (5 - 2), to, to >> 32, from, from >> 32);
 		return *this;
@@ -385,11 +405,46 @@ struct Batch {
 			emit(value);
 		return *this;
 	}
+	// Copies memory, whose size and addresses are multiples of 256 bytes, on the copy engine. Linux:
+	// drivers/gpu/drm/xe/xe_migrate.c, emit_mem_copy()
+	Batch &blit(uint64_t to, uint64_t from, uint64_t size) {
+		constexpr uint32_t mocsUncached = 3;
+		emit(
+		    2u << 29 | 0x5Au << 22 | 1u << 19 | (10 - 2),
+		    size / 256 - 1,
+		    0,
+		    0,
+		    0,
+		    from,
+		    from >> 32,
+		    to,
+		    to >> 32,
+		    mocsUncached << 28 | mocsUncached << 3
+		);
+		return *this;
+	}
+	// Lets other contexts interrupt the batch here.
+	Batch &allowPreemption() {
+		emit(0x05u << 23);
+		return *this;
+	}
+	// Tells the engine which page it may use for fences, which it has to know before the first one.
+	Batch &setFencePage(uint64_t address) {
+		emit(3u << 29 | 1u << 24 | 9u << 16 | (3 - 2), address, address >> 32);
+		return *this;
+	}
+	// Flushes what the copy engine has written, from all caches, and writes a qword once that is
+	// done.
+	Batch &flush(uint64_t address, uint64_t value) {
+		constexpr uint32_t writeQword = 1u << 14;
+		emit(flushCommand | writeQword, address, address >> 32, value, value >> 32);
+		return *this;
+	}
 	// Ends the batch with a loop. Other contexts can interrupt it if it is preemptible.
 	uint64_t endless(bool preemptible) {
 		const auto loop = start + (position - offset);
 		if (preemptible)
-			emit(0x05u << 23);
+			allowPreemption();
 		emit(0x31u << 23 | 1u << 8 | (3 - 2), loop, loop >> 32);
 		return start;
 	}
@@ -398,6 +453,16 @@ struct Batch {
 		emit(0x0Au << 23, 0);
 		return start;
 	}
+	// For batches that write memory which the CPU does not snoop. Jobs of the render engine end with
+	// a flush of all caches, while those of the copy engine leave that to their batches.
+	uint64_t end(const Engine &engine) {
+		if (engine.engineClass == DRM_XE_ENGINE_CLASS_COPY)
+			emit(flushCommand, 0, 0, 0, 0);
+		return end();
+	}
+
+	// With the metadata of compressed memory.
+	static constexpr uint32_t flushCommand = 0x26u << 23 | 1u << 16 | 1u << 9 | (5 - 2);
 
 	Buffer &buffer;
 	const uint64_t start;
@@ -407,18 +472,20 @@ struct Batch {
 
 // Something to run batches with.
 struct Fixture {
-	explicit Fixture(const std::string &path, uint32_t spaceFlags = 0)
+	explicit Fixture(
+	    const std::string &path, const Engine &engine = renderEngine, uint32_t spaceFlags = 0
+	)
 	: device{path},
 	  space{device, spaceFlags},
-	  queue{space},
-	  batches{device, 0x10000, false, space.id} {
+	  queue{space, engine.engineClass},
+	  batches{device, fixtureBatchSize + pageSize, false, space.id} {
 		space.map(batches, batchAddress);
 	}
 
 	// A batch that replaces the previous one.
 	Batch batch() { return {batches, batchAddress}; }
 
-	static constexpr uint64_t batchAddress = 0x7F00'0000'0000;
+	static constexpr uint64_t batchAddress = fixtureBatchAddress;
 
 	Device device;
 	AddressSpace space;
@@ -433,9 +500,13 @@ struct Fixture {
 void testQuery(const std::string &path) {
 	Device device{path};
 	auto engineData = device.query(DRM_XE_DEVICE_QUERY_ENGINES);
-	auto engines = reinterpret_cast<const drm_xe_query_engines *>(engineData.data());
-	CHECK(engines->num_engines >= 1);
-	CHECK(engines->engines[0].instance.engine_class == DRM_XE_ENGINE_CLASS_RENDER);
+	auto offered = reinterpret_cast<const drm_xe_query_engines *>(engineData.data());
+	CHECK(offered->num_engines == std::size(engines));
+	for (size_t i = 0; i < std::size(engines); i++) {
+		const auto &instance = offered->engines[i].instance;
+		CHECK(instance.engine_class == engines[i].engineClass);
+		CHECK(!instance.engine_instance && !instance.gt_id);
+	}
 
 	auto regionData = device.query(DRM_XE_DEVICE_QUERY_MEM_REGIONS);
 	auto regions = reinterpret_cast<const drm_xe_query_mem_regions *>(regionData.data());
@@ -490,9 +561,9 @@ void testQuery(const std::string &path) {
 	}
 	CHECK(numMasks == 4);
 
-	auto readCycles = [&] {
+	auto readCycles = [&](const Engine &engine) {
 		drm_xe_query_engine_cycles cycles{};
-		cycles.eci.engine_class = DRM_XE_ENGINE_CLASS_RENDER;
+		cycles.eci.engine_class = engine.engineClass;
 		cycles.clockid = CLOCK_MONOTONIC;
 		drm_xe_device_query q{};
 		q.query = DRM_XE_DEVICE_QUERY_ENGINE_CYCLES;
@@ -501,15 +572,20 @@ void testQuery(const std::string &path) {
 		device.doIoctl("DEVICE_QUERY", DRM_IOCTL_XE_DEVICE_QUERY, &q);
 		return cycles;
 	};
-	auto before = readCycles();
-	usleep(200'000);
-	auto after = readCycles();
-	const double seconds = (after.cpu_timestamp - before.cpu_timestamp) / 1e9;
-	const double frequency = (after.engine_cycles - before.engine_cycles) / seconds;
-	std::println(
-	    "    the engine's clock runs at {:.0f} Hz, read in {} ns", frequency, after.cpu_delta
-	);
-	CHECK(frequency > gt.reference_clock * 0.98 && frequency < gt.reference_clock * 1.02);
+	for (const auto &engine : engines) {
+		auto before = readCycles(engine);
+		usleep(200'000);
+		auto after = readCycles(engine);
+		const double seconds = (after.cpu_timestamp - before.cpu_timestamp) / 1e9;
+		const double frequency = (after.engine_cycles - before.engine_cycles) / seconds;
+		std::println(
+		    "    the clock of the {} engine runs at {:.0f} Hz, read in {} ns",
+		    engine.name,
+		    frequency,
+		    after.cpu_delta
+		);
+		CHECK(frequency > gt.reference_clock * 0.98 && frequency < gt.reference_clock * 1.02);
+	}
 
 	drm_xe_query_uc_fw_version firmware{};
 	firmware.uc_type = XE_QUERY_UC_TYPE_GUC_SUBMISSION;
@@ -535,8 +611,8 @@ void testQuery(const std::string &path) {
 	CHECK(device.tryIoctl(DRM_IOCTL_XE_DEVICE_QUERY, &wrong) == EINVAL);
 }
 
-void testStore(const std::string &path) {
-	Fixture f{path};
+void runStore(const std::string &path, const Engine &engine) {
+	Fixture f{path, engine};
 	constexpr std::pair<bool, uint16_t> modes[] = {
 	    {true, patGpuCacheCoherent},
 	    {true, patCoherent},
@@ -545,7 +621,9 @@ void testStore(const std::string &path) {
 	    {false, patScanout},
 	};
 	for (auto [cached, pat] : modes) {
-		std::println("    {}, PAT {}", cached ? "cached" : "write-combining", pat);
+		std::println(
+		    "    {} engine: {}, PAT {}", engine.name, cached ? "cached" : "write-combining", pat
+		);
 		fflush(stdout);
 		Buffer buffer{f.device, 2 * pageSize, cached};
 		buffer.pat = pat;
@@ -553,16 +631,67 @@ void testStore(const std::string &path) {
 		constexpr uint64_t address = 0x1234'5000;
 		f.space.map(buffer, address);
 		for (uint32_t i = 1; i <= 100; i++) {
-			f.queue.run(f.batch().store(address, i).store(address + pageSize + 4, ~i).end());
+			f.queue.run(f.batch().store(address, i).store(address + pageSize + 4, ~i).end(engine));
 			CHECK(buffer.load(0) == i);
 			CHECK(buffer.load(pageSize + 4) == ~i);
 		}
 		// The GPU also sees what the CPU writes.
 		for (uint32_t i = 1; i <= 100; i++) {
 			buffer.store(64, i * 3);
-			f.queue.run(f.batch().copy(address + 128, address + 64).end());
+			f.queue.run(f.batch().copy(address + 128, address + 64).end(engine));
 			CHECK(buffer.load(128) == i * 3);
 		}
+	}
+}
+
+void testStore(const std::string &path) {
+	for (const auto &engine : engines)
+		runStore(path, engine);
+}
+
+// Mesa extends bit 47 of addresses in batches, and iris also that of the batch itself.
+void testHighAddresses(const std::string &path) {
+	constexpr uint64_t address = 0xFFFF'F000'0000;
+	constexpr uint64_t batchAddress = 0xFFFF'E000'0000;
+	constexpr uint64_t extension = 0xFFFF'0000'0000'0000;
+	for (const auto &engine : engines) {
+		Fixture f{path, engine};
+		Buffer buffer{f.device, pageSize, true};
+		Buffer batches{f.device, pageSize + maxReadAhead, false};
+		f.space.map(buffer, address);
+		f.space.map(batches, batchAddress);
+		for (uint64_t bits : {uint64_t{0}, extension}) {
+			Batch batch{batches, batchAddress | bits};
+			batch.store(address | extension, bits >> 32 | 1);
+			batch.copy((address + 4) | extension, address | extension);
+			f.queue.run(batch.end());
+			CHECK(buffer.load(0) == (bits >> 32 | 1) && buffer.load(4) == (bits >> 32 | 1));
+		}
+		CHECK(!f.queue.banned());
+	}
+}
+
+// Batches that end as close to the end of the mapped memory as the engines allow.
+void testReadAhead(const std::string &path) {
+	constexpr uint64_t address = 0x3000'0000;
+	constexpr uint64_t batchAddress = 0x4000'0000;
+	constexpr uint64_t size = 4 * pageSize;
+	// Of the store and the end.
+	constexpr uint64_t batchSize = 24;
+	for (const auto &engine : engines) {
+		Fixture f{path, engine};
+		Buffer buffer{f.device, pageSize, true};
+		Buffer batches{f.device, size, false};
+		f.space.map(buffer, address);
+		f.space.map(batches, batchAddress);
+		const uint64_t last = size - engine.readAhead - batchSize;
+		for (uint32_t i = 1; i <= 100; i++) {
+			f.queue.run(Batch{batches, batchAddress, last}.store(address, i).end());
+			CHECK(buffer.load(0) == i);
+		}
+		// Faults are reported later.
+		usleep(50'000);
+		CHECK(!f.queue.banned());
 	}
 }
 
@@ -700,8 +829,8 @@ void testLargePages(const std::string &path) {
 	}
 }
 
-void testManyBatches(const std::string &path) {
-	Fixture f{path};
+void runManyBatches(const std::string &path, const Engine &engine) {
+	Fixture f{path, engine};
 	constexpr uint32_t numJobs = 5000;
 	Buffer results{f.device, 0x10000, true};
 	Buffer batches{f.device, 0x100000, false};
@@ -722,15 +851,25 @@ void testManyBatches(const std::string &path) {
 	CHECK(results.load(0) == numJobs);
 	for (uint32_t i = 1; i <= numJobs; i++)
 		CHECK(results.load(4 * i) == i);
-	std::println("    {:.1f} us per batch", time.count() / numJobs);
+	std::println("    {} engine: {:.1f} us per batch", engine.name, time.count() / numJobs);
 }
 
-void testSyncs(const std::string &path) {
-	Fixture f{path};
-	Queue second{f.space};
+void testManyBatches(const std::string &path) {
+	for (const auto &engine : engines)
+		runManyBatches(path, engine);
+}
+
+void runSyncs(
+    const std::string &path, const Engine &engine, const Engine &secondEngine, bool cached
+) {
+	Fixture f{path, engine};
+	Queue second{f.space, secondEngine.engineClass};
 	Queue binds{f.space, DRM_XE_ENGINE_CLASS_VM_BIND};
-	Buffer buffer{f.device, pageSize, true};
-	Buffer batches{f.device, 0x10000, false};
+	Buffer buffer{f.device, pageSize, cached};
+	constexpr uint32_t numSteps = 500;
+	constexpr uint64_t slotSize = 128;
+	constexpr uint64_t batchesSize = (numSteps * slotSize / pageSize + 1) * pageSize;
+	Buffer batches{f.device, batchesSize + maxReadAhead, false};
 	constexpr uint64_t address = 0x9000'0000;
 	constexpr uint64_t batchAddress = 0xA000'0000;
 	f.space.map(batches, batchAddress);
@@ -741,14 +880,16 @@ void testSyncs(const std::string &path) {
 	CHECK(!f.space.tryBind(
 	    {AddressSpace::mapOp(buffer, address, 0, pageSize)}, {bound.signal()}, binds.id
 	));
-	constexpr uint32_t numSteps = 500;
 	for (uint32_t i = 0; i < numSteps; i++) {
-		Batch batch{batches, batchAddress, i * 64};
+		Batch batch{batches, batchAddress, i * slotSize};
 		auto &queue = i % 2 ? second : f.queue;
 		if (!i)
 			batch.store(address, 1);
 		batch.copy(address + 4 * (i + 1), address + 4 * i);
-		queue.exec(batch.end(), {i ? timeline.wait(i) : bound.wait(), timeline.signal(i + 1)});
+		queue.exec(
+		    batch.end(i % 2 ? secondEngine : engine),
+		    {i ? timeline.wait(i) : bound.wait(), timeline.signal(i + 1)}
+		);
 	}
 	timeline.await(numSteps);
 	CHECK(buffer.load(4 * numSteps) == 1);
@@ -766,10 +907,70 @@ void testSyncs(const std::string &path) {
 	userFence.flags = DRM_XE_SYNC_FLAG_SIGNAL;
 	userFence.addr = address + 0xFF8;
 	userFence.timeline_value = 0x1234'5678'9ABC'DEF0;
-	f.queue.exec(f.batch().store(address, 77).end(), {userFence, timeline.signal(numSteps + 1)});
+	f.queue.exec(f.batch().store(address, 77).end(engine), {userFence, timeline.signal(numSteps + 1)});
 	timeline.await(numSteps + 1);
 	CHECK(buffer.load(0) == 77);
 	CHECK(buffer.load(0xFF8) == 0x9ABC'DEF0 && buffer.load(0xFFC) == 0x1234'5678);
+}
+
+void testSyncs(const std::string &path) {
+	for (const auto &engine : engines)
+		runSyncs(path, engine, engine, true);
+}
+
+// Each batch waits for one of the other engine and reads what that has written.
+void testEngines(const std::string &path) {
+	for (bool cached : {true, false}) {
+		std::println("    {}", cached ? "cached" : "write-combining");
+		fflush(stdout);
+		runSyncs(path, renderEngine, copyEngine, cached);
+		runSyncs(path, copyEngine, renderEngine, cached);
+	}
+}
+
+// What only the copy engine can do.
+void testBlit(const std::string &path) {
+	Fixture f{path, copyEngine};
+	constexpr uint64_t fromAddress = 0x20'0000'0000;
+	constexpr uint64_t toAddress = 0x30'0000'0000;
+	constexpr uint64_t resultAddress = 0x1000'0000;
+	constexpr uint64_t size = 20 * pageSize;
+	Buffer result{f.device, 2 * pageSize, true};
+	f.space.map(result, resultAddress);
+
+	// This is all that iris does with the engine if there is only one GPU.
+	constexpr uint64_t value = 0x1234'5678'9ABC'DEF0;
+	f.queue.run(f.batch().setFencePage(resultAddress + pageSize).flush(resultAddress, value).end());
+	CHECK(result.load(0) == static_cast<uint32_t>(value) && result.load(4) == value >> 32);
+	CHECK(!f.queue.banned());
+
+	uint32_t seed = 0;
+	for (bool fromCached : {false, true}) {
+		for (bool toCached : {false, true}) {
+			Buffer from{f.device, size, fromCached};
+			Buffer to{f.device, size, toCached};
+			f.space.map(from, fromAddress);
+			f.space.map(to, toAddress);
+			seed += 0x1000'0000;
+			for (uint64_t offset = 0; offset < size; offset += 4)
+				from.store(offset, seed + offset);
+
+			// One page further, to notice if too much is copied or to the wrong address.
+			constexpr uint64_t length = size - 2 * pageSize;
+			f.queue.run(
+			    f.batch()
+			        .blit(toAddress + pageSize, fromAddress, length)
+			        .flush(resultAddress, seed)
+			        .end()
+			);
+			CHECK(result.load(0) == seed);
+			for (uint64_t offset = 0; offset < size; offset += 4) {
+				const bool copied = offset >= pageSize && offset < pageSize + length;
+				CHECK(to.load(offset) == (copied ? seed + offset - pageSize : 0));
+			}
+		}
+	}
+	CHECK(!f.queue.banned());
 }
 
 void testErrors(const std::string &path) {
@@ -1059,6 +1260,20 @@ void testProperties(const std::string &path) {
 	CHECK(create({{priority, 2}}) == EPERM);
 	CHECK(create({{priority, 3}}) == EINVAL);
 	CHECK(create({{1000, 0}}) == EINVAL);
+
+	for (uint64_t value : {0, 1}) {
+		Queue copies{f.space, DRM_XE_ENGINE_CLASS_COPY, {{priority, value}}};
+		copies.run(f.batch().store(address, value + 100).end());
+		CHECK(buffer.load(0) == value + 100);
+	}
+	// Only the render engine has a state cache.
+	uint32_t id;
+	for (uint16_t engineClass : {DRM_XE_ENGINE_CLASS_COPY, DRM_XE_ENGINE_CLASS_VM_BIND})
+		CHECK(
+		    Queue::tryCreate(f.space, engineClass, {{setDisableStateCachePerfFix, 1}}, id)
+		    == EOPNOTSUPP
+		);
+	CHECK(Queue::tryCreate(f.space, DRM_XE_ENGINE_CLASS_COMPUTE, {}, id) == EINVAL);
 }
 
 // Checks that a queue is banned, but nothing else is affected.
@@ -1069,8 +1284,9 @@ void checkBan(Fixture &f, Queue &banned) {
 	Buffer buffer{f.device, pageSize, true};
 	constexpr uint64_t address = 0x7000'0000;
 	f.space.map(buffer, address);
-	Queue fresh{f.space};
-	for (auto queue : {&f.queue, &fresh}) {
+	Queue render{f.space, DRM_XE_ENGINE_CLASS_RENDER};
+	Queue copy{f.space, DRM_XE_ENGINE_CLASS_COPY};
+	for (auto queue : {&f.queue, &render, &copy}) {
 		buffer.store(0, 0);
 		queue->run(f.batch().store(address, 0x600D).end());
 		CHECK(buffer.load(0) == 0x600D);
@@ -1084,7 +1300,7 @@ void testHang(const std::string &path) {
 	for (bool preemptible : {true, false}) {
 		Fixture f{path};
 		Buffer buffer{f.device, pageSize, true};
-		Buffer batches{f.device, 2 * pageSize, false};
+		Buffer batches{f.device, 2 * pageSize + maxReadAhead, false};
 		f.space.map(buffer, address);
 		f.space.map(batches, endlessAddress);
 
@@ -1118,14 +1334,181 @@ void testHang(const std::string &path) {
 	}
 }
 
-void testFault(const std::string &path) {
+// Creates buffers for a while, for each of which a copy engine has to clear metadata.
+struct BufferTimes {
+	using Milliseconds = std::chrono::duration<double, std::milli>;
+	// More than it takes otherwise, but less than until the GuC resets an engine.
+	static constexpr Milliseconds slow{100};
+
+	BufferTimes(const Device &device, Milliseconds duration) {
+		using Clock = std::chrono::steady_clock;
+		const auto start = Clock::now();
+		int count = 0;
+		while (!count || Clock::now() - start < duration) {
+			const auto before = Clock::now();
+			Buffer{device, 16 * pageSize, true};
+			const Milliseconds time = Clock::now() - before;
+			longest = std::max(longest, time);
+			numSlow += time > slow;
+			count++;
+		}
+		mean = Milliseconds{Clock::now() - start} / count;
+	}
+
+	void print(const char *when) const {
+		std::println(
+		    "    {}: buffers created in {:.2f} ms, at most {:.1f} ms, {} of them slowly",
+		    when,
+		    mean.count(),
+		    longest.count(),
+		    numSlow
+		);
+	}
+
+	Milliseconds mean{};
+	Milliseconds longest{};
+	int numSlow = 0;
+};
+
+// The driver clears the metadata of new buffers with a copy engine that clients cannot use. So it
+// does not matter to the clears what clients do with theirs.
+void testCopyHang(const std::string &path) {
+	using Milliseconds = BufferTimes::Milliseconds;
+	constexpr uint64_t address = 0x3000'0000;
+	constexpr uint64_t endlessAddress = 0x7100'0000'0000;
+	for (bool preemptible : {true, false}) {
+		Fixture f{path, copyEngine};
+		Buffer buffer{f.device, pageSize, true};
+		Buffer batches{f.device, pageSize + maxReadAhead, false};
+		f.space.map(buffer, address);
+		f.space.map(batches, endlessAddress);
+		BufferTimes{f.device, Milliseconds{200}}.print("idle");
+
+		// Each batch that cannot be preempted takes a reset of the engine, once another queue waits.
+		const size_t numVictims = preemptible ? 1 : 3;
+		auto endless = Batch{batches, endlessAddress}.store(address, 1).endless(preemptible);
+		std::vector<std::unique_ptr<Queue>> victims;
+		for (size_t i = 0; i < numVictims; i++) {
+			victims.push_back(std::make_unique<Queue>(f.space, DRM_XE_ENGINE_CLASS_COPY));
+			victims[i]->exec(endless, {victims[i]->done.signal(1)});
+		}
+		const auto start = std::chrono::steady_clock::now();
+		usleep(20'000);
+		BufferTimes busy{f.device, Milliseconds{1000}};
+		busy.print(preemptible ? "preemptible" : "not preemptible");
+		CHECK(!busy.numSlow);
+		// Other queues of clients get their turn as well.
+		for (uint32_t i = 1; i <= 20; i++) {
+			f.queue.run(f.batch().store(address + 8, i).end());
+			CHECK(buffer.load(8) == i);
+		}
+		for (auto &victim : victims)
+			victim->done.await(1);
+		const Milliseconds time = std::chrono::steady_clock::now() - start;
+		std::println("    all queues banned after {:.0f} ms", time.count());
+		// Without resets, each queue would only be banned once its job has run for too long.
+		if (!preemptible)
+			CHECK(time < Milliseconds{4000});
+		for (auto &victim : victims)
+			checkBan(f, *victim);
+	}
+
+	// Queues that are destroyed while they hang, at any time during a clear.
+	auto pid = fork();
+	CHECK(pid >= 0);
+	if (!pid) {
+		int status = 0;
+		try {
+			Device device{path};
+			BufferTimes times{device, Milliseconds{1000}};
+			times.print("while queues are destroyed");
+			status = times.numSlow != 0;
+		} catch (const std::exception &e) {
+			std::println("    {}", e.what());
+			status = 1;
+		}
+		fflush(stdout);
+		_exit(status);
+	}
+	int numQueues = 0;
+	int status;
+	Fixture f{path, copyEngine};
+	while (!waitpid(pid, &status, WNOHANG)) {
+		Queue victim{f.space, DRM_XE_ENGINE_CLASS_COPY};
+		victim.exec(f.batch().endless(numQueues % 2), {victim.done.signal(1)});
+		usleep(numQueues++ * 37 % 500);
+	}
+	std::println("    {} queues destroyed", numQueues);
+	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
+	f.queue.run(f.batch().end());
+	CHECK(!f.queue.banned());
+}
+
+// A batch may take long, although others create buffers meanwhile. This also holds for batches that
+// cannot be preempted: the copy engine does not switch to other contexts between two blits, unless
+// the batch allows it. Other clients must not use that engine meanwhile, as programs with OpenGL do
+// when they start, since they would have to wait too long for such a batch.
+void testLongBlit(const std::string &path) {
+	using Milliseconds = BufferTimes::Milliseconds;
+	Fixture f{path, copyEngine};
+	constexpr uint64_t size = 4 << 20;
+	constexpr uint64_t fromAddress = 0x20'0000'0000;
+	constexpr uint64_t toAddress = 0x30'0000'0000;
+	constexpr uint64_t batchAddress = 0x7100'0000'0000;
+	constexpr uint32_t maxBlits = 200'000;
+	Buffer from{f.device, size, true};
+	Buffer to{f.device, size, true};
+	constexpr uint64_t batchesSize = (maxBlits * 44 / pageSize + 1) * pageSize;
+	Buffer batches{f.device, batchesSize + maxReadAhead, true};
+	f.space.map(from, fromAddress);
+	f.space.map(to, toAddress);
+	f.space.map(batches, batchAddress);
+
+	auto makeBatch = [&](uint32_t numBlits, bool preemptible) {
+		Batch batch{batches, batchAddress};
+		for (uint32_t i = 0; i < numBlits; i++) {
+			batch.blit(toAddress, fromAddress, size);
+			if (preemptible)
+				batch.allowPreemption();
+		}
+		return batch.end();
+	};
+	const auto start = std::chrono::steady_clock::now();
+	constexpr uint32_t numSamples = 20;
+	f.queue.run(makeBatch(numSamples, true));
+	const Milliseconds sample = std::chrono::steady_clock::now() - start;
+	const auto numBlits = static_cast<uint32_t>(
+	    std::clamp(1500 / (sample.count() / numSamples), 1.0, double{maxBlits})
+	);
+
+	for (bool preemptible : {true, false}) {
+		Queue queue{f.space, DRM_XE_ENGINE_CLASS_COPY};
+		from.store(size - 4, 0x1234 + preemptible);
+		const auto longStart = std::chrono::steady_clock::now();
+		queue.exec(makeBatch(numBlits, preemptible), {queue.done.signal(1)});
+		BufferTimes{f.device, Milliseconds{1000}}.print(
+		    preemptible ? "preemptible" : "not preemptible"
+		);
+		queue.done.await(1);
+		const Milliseconds time = std::chrono::steady_clock::now() - longStart;
+		std::println(
+		    "    {} blits of {} MiB in {:.0f} ms", numBlits, size >> 20, time.count()
+		);
+		CHECK(!queue.banned());
+		// Otherwise, the batch was not longer than the preemption timeout.
+		CHECK(time > Milliseconds{800});
+		CHECK(to.load(size - 4) == 0x1234u + preemptible);
+	}
+}
+
+void runFault(const std::string &path, const Engine &engine) {
 	constexpr uint64_t address = 0x3000'0000;
 	constexpr uint64_t unmapped = 0xDEAD'0000'0000 >> 1;
 	for (bool write : {false, true}) {
-		Fixture f{path};
+		Fixture f{path, engine};
 		Buffer buffer{f.device, pageSize, true};
 		f.space.map(buffer, address);
-		Queue victim{f.space};
+		Queue victim{f.space, engine.engineClass};
 		auto batch = f.batch();
 		if (write)
 			batch.store(unmapped, 1);
@@ -1137,16 +1520,26 @@ void testFault(const std::string &path) {
 		for (int i = 0; i < 5000 && !victim.banned(); i++)
 			usleep(1000);
 		std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
-		std::println("    {}: banned after {:.1f} ms", write ? "write" : "read", time.count());
+		std::println(
+		    "    {} of the {} engine: banned after {:.1f} ms",
+		    write ? "write" : "read",
+		    engine.name,
+		    time.count()
+		);
 		// This is faster than the timeout for jobs.
 		CHECK(time.count() < 3000);
 		checkBan(f, victim);
 	}
 }
 
+void testFault(const std::string &path) {
+	for (const auto &engine : engines)
+		runFault(path, engine);
+}
+
 // With scratch pages, the GPU reads zeros where nothing is mapped, and must not remember that.
-void testScratch(const std::string &path) {
-	Fixture f{path, DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE};
+void runScratch(const std::string &path, const Engine &engine) {
+	Fixture f{path, engine, DRM_XE_VM_CREATE_FLAG_SCRATCH_PAGE};
 	Buffer result{f.device, pageSize, true};
 	Buffer buffer{f.device, pageSize, false};
 	constexpr uint64_t resultAddress = 0x3000'0000;
@@ -1168,7 +1561,7 @@ void testScratch(const std::string &path) {
 
 			f.space.map(buffer, address);
 			CHECK(read(address) == 0x1234);
-			f.queue.run(f.batch().store(address + 4, i).end());
+			f.queue.run(f.batch().store(address + 4, i).end(engine));
 			CHECK(buffer.load(4) == static_cast<uint32_t>(i));
 
 			f.space.bind({AddressSpace::unmapOp(address, pageSize)});
@@ -1178,21 +1571,26 @@ void testScratch(const std::string &path) {
 	CHECK(!f.queue.banned());
 }
 
+void testScratch(const std::string &path) {
+	for (const auto &engine : engines)
+		runScratch(path, engine);
+}
+
 // Destroying a queue aborts its jobs, and so does exiting.
-void testAbort(const std::string &path) {
+void runAbort(const std::string &path, const Engine &engine) {
 	for (bool preemptible : {true, false}) {
-		Fixture f{path};
+		Fixture f{path, engine};
 		Syncobj aborted{f.device};
 		auto start = std::chrono::steady_clock::now();
 		{
-			Queue victim{f.space};
+			Queue victim{f.space, engine.engineClass};
 			auto batch = f.batch().endless(preemptible);
 			for (uint32_t i = 1; i <= 100; i++)
 				victim.exec(batch, {aborted.signal(i)});
 		}
 		aborted.await(100);
 		std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
-		std::println("    aborted after {:.1f} ms", time.count());
+		std::println("    {} engine: aborted after {:.1f} ms", engine.name, time.count());
 		// This is faster than the timeout for jobs.
 		CHECK(time.count() < 3000);
 		f.queue.run(f.batch().end());
@@ -1202,7 +1600,7 @@ void testAbort(const std::string &path) {
 	CHECK(pid >= 0);
 	if (!pid) {
 		try {
-			Fixture f{path};
+			Fixture f{path, engine};
 			f.queue.exec(f.batch().endless(false), {});
 			_exit(0);
 		} catch (const std::exception &e) {
@@ -1215,6 +1613,11 @@ void testAbort(const std::string &path) {
 	CHECK(waitpid(pid, &status, 0) == pid);
 	CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
 	testStore(path);
+}
+
+void testAbort(const std::string &path) {
+	for (const auto &engine : engines)
+		runAbort(path, engine);
 }
 
 // Shows what the GPU draws on the first display that is connected, which takes a few seconds.
@@ -1262,7 +1665,8 @@ void testScanout(const std::string &path) {
 	const uint32_t height = mode.vdisplay;
 	const uint64_t size = (uint64_t{width} * height * 4 + pageSize - 1) / pageSize * pageSize;
 	const uint64_t numChunks = uint64_t{width} / chunk * height;
-	const uint64_t batchSize = (numChunks * (chunk + 3) * 4 + 2 * pageSize) / pageSize * pageSize;
+	const uint64_t batchSize =
+	    (numChunks * (chunk + 3) * 4 + 2 * pageSize) / pageSize * pageSize + maxReadAhead;
 	constexpr uint64_t imageAddress = 0x20'0000'0000;
 	constexpr uint64_t drawAddress = 0x30'0000'0000;
 
@@ -1382,12 +1786,16 @@ struct Test {
 constexpr Test tests[] = {
     {"query", testQuery},
     {"store", testStore},
+    {"high-addresses", testHighAddresses},
+    {"read-ahead", testReadAhead},
     {"atomics", testAtomics},
     {"rebind", testRebind},
     {"partial-unbind", testPartialUnbind},
     {"large-pages", testLargePages},
     {"many-batches", testManyBatches},
     {"syncs", testSyncs},
+    {"engines", testEngines},
+    {"blit", testBlit},
     {"errors", testErrors},
     {"compression", testCompression},
     {"memory", testMemory},
@@ -1398,6 +1806,8 @@ constexpr Test tests[] = {
     {"scratch", testScratch},
     {"fault", testFault},
     {"hang", testHang},
+    {"copy-hang", testCopyHang},
+    {"long-blit", testLongBlit},
 };
 
 constexpr Test scanoutTest = {"scanout", testScanout};
