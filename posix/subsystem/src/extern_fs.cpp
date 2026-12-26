@@ -647,29 +647,48 @@ private:
 				co_return *_cachedTarget;
 		}
 
-		managarm::fs::CntRequest req;
-		req.set_req_type(managarm::fs::CntReqType::NODE_READ_SYMLINK);
+		managarm::fs::ReadSymlinkRequest req;
 
-		auto [offer, send_req, recv_resp, recv_target] = co_await helix_ng::exchangeMsgs(
+		auto [offer, send_req, recv_resp] = co_await helix_ng::exchangeMsgs(
 			getLane(),
 			helix_ng::offer(
+				helix_ng::want_lane,
 				helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
-				helix_ng::recvInline(),
 				helix_ng::recvInline()
 			)
 		);
 		HEL_CHECK(offer.error());
+		auto conversation = offer.descriptor();
 		HEL_CHECK(send_req.error());
 		HEL_CHECK(recv_resp.error());
-		HEL_CHECK(recv_target.error());
 
-		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		auto preamble = bragi::read_preamble(recv_resp);
+		if(preamble.error()) {
+			recv_resp.reset();
+			std::cout << "posix: error decoding preamble" << std::endl;
+			auto [dismiss] = co_await helix_ng::exchangeMsgs(
+				conversation, helix_ng::dismiss());
+			HEL_CHECK(dismiss.error());
+			co_return Error::ioError;
+		}
+
+		std::vector<uint8_t> tail(preamble.tail_size());
+		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::recvBuffer(tail.data(), tail.size())
+		);
+		HEL_CHECK(recv_tail.error());
+
+		auto resp = bragi::parse_head_tail<managarm::fs::ReadSymlinkResponse>(recv_resp, tail);
 		recv_resp.reset();
-		if(resp.error() != managarm::fs::Errors::SUCCESS)
-			co_return resp.error() | toPosixError;
+		if(!resp) {
+			std::cout << "posix: error decoding ReadSymlinkResponse" << std::endl;
+			co_return Error::ioError;
+		}
+		if(resp->error() != managarm::fs::Errors::SUCCESS)
+			co_return resp->error() | toPosixError;
 
-		std::string target{static_cast<char *>(recv_target.data()), recv_target.length()};
+		std::string target = std::move(resp->target());
 		// On client-exclusive mounts, symlink contents cannot change:
 		// there is no way to rewrite a symlink in place, and replacing it creates a new inode.
 		if(_sb->nameCacheEnabled()) {
