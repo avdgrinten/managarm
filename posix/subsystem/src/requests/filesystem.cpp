@@ -829,7 +829,7 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 	resolver.setup(self->fsContext()->getRoot(), self->fsContext()->getWorkingDirectory(),
 			req.path(), self.get());
 
-	auto resolveResult = co_await resolver.resolve();
+	auto resolveResult = co_await resolver.resolve(resolveDontFollow);
 	if(!resolveResult) {
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};
