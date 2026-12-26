@@ -857,11 +857,6 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	} else {
 		// slow symlink: store target in data blocks.
 		auto numBlocks = (target.size() + fs.blockSize - 1) / fs.blockSize;
-		{
-			co_await newNode->blockMapMutex.async_lock();
-			frg::unique_lock newNodeBlockMapLock{frg::adopt_lock, newNode->blockMapMutex};
-			co_await fs.assignDataBlocks(newNode.get(), 0, numBlocks);
-		}
 
 		auto newSize = (target.size() + pageMask) & ~pageMask;
 		auto resizeResult = co_await helix_ng::resizeMemory(
@@ -886,6 +881,13 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 		);
 		co_await submit.async_wait();
 		HEL_CHECK(lockMemory.error());
+
+		// Assign the blocks only after the pages were initialized. Otherwise, stale data would be read from disk.
+		{
+			co_await newNode->blockMapMutex.async_lock();
+			frg::unique_lock newNodeBlockMapLock{frg::adopt_lock, newNode->blockMapMutex};
+			co_await fs.assignDataBlocks(newNode.get(), 0, numBlocks);
+		}
 
 		memcpy(newNode->fileMapping.get(), target.data(), target.size());
 
