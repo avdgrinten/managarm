@@ -6,18 +6,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
-use arch::{BitValue, PioSpace};
+use arch::{BitValue, IoMemSpace, PioSpace};
 use async_trait::async_trait;
 use event_listener::Event;
-use hel::{Handle, Mapping};
+use hel::{Handle, Mapping, MappingFlags};
 use managarm::fs::bindings as fs;
 use managarm::fs::server::{Credentials, Error as FsError, File, serve_passthrough};
 use managarm::hw;
 use managarm::mbus::{self, EventType, Item};
 
 use regs::{
-    BaudHigh, BaudLow, DATA_BITS_8, Data, FifoControl, IrqEnable, IrqIdent, LineControl,
-    LineStatus, PARITY_NONE, Regs, TRIGGER_LEVEL_14, irq_id,
+    BaudHigh, BaudLow, Data, DataBits, FifoControl, IoWidth, IrqEnable, IrqId, IrqIdent,
+    LineControl, LineStatus, Parity, Regs, StopBits, TriggerLevel,
 };
 
 // Size of the device's TX FIFO in bytes.
@@ -30,6 +30,7 @@ static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 
 enum Bus {
     Acpi,
+    Dt,
 }
 
 #[derive(Default)]
@@ -71,7 +72,7 @@ impl Uart {
             FifoControl,
             BitValue::zero()
                 .with(FifoControl::ENABLE, true)
-                .with(FifoControl::TRIGGER_LEVEL, TRIGGER_LEVEL_14),
+                .with(FifoControl::TRIGGER_LEVEL, TriggerLevel::Fourteen),
         );
 
         // Wait for the FIFO to become empty.
@@ -98,9 +99,9 @@ impl Uart {
         self.regs.store(
             LineControl,
             BitValue::zero()
-                .with(LineControl::DATA_BITS, DATA_BITS_8)
-                .with(LineControl::TWO_STOP_BITS, false)
-                .with(LineControl::PARITY, PARITY_NONE)
+                .with(LineControl::DATA_BITS, DataBits::Eight)
+                .with(LineControl::STOP_BITS, StopBits::One)
+                .with(LineControl::PARITY, Parity::None)
                 .with(LineControl::DLAB, false),
         );
     }
@@ -127,15 +128,15 @@ impl Uart {
             }
 
             match ident.get(IrqIdent::ID) {
-                irq_id::LINE_STATUS => println!("uart: Overrun, Parity, Framing or Break Error!"),
-                irq_id::DATA_AVAILABLE | irq_id::CHAR_TIMEOUT => {
+                IrqId::LineStatus => println!("uart: Overrun, Parity, Framing or Break Error!"),
+                IrqId::DataAvailable | IrqId::CharTimeout => {
                     let mut state = self.state.borrow_mut();
                     while self.regs.load(LineStatus).get(LineStatus::DATA_READY) {
                         state.rx.push_back(self.regs.load(Data));
                     }
                     self.rx_event.notify(usize::MAX);
                 }
-                irq_id::TX_EMPTY => {
+                IrqId::TxEmpty => {
                     let mut state = self.state.borrow_mut();
                     if state.tx_in_flight {
                         state.tx_in_flight = false;
@@ -144,8 +145,8 @@ impl Uart {
                         }
                     }
                 }
-                irq_id::MODEM => println!("uart: Modem detected!"),
-                _ => {}
+                IrqId::Modem => println!("uart: Modem detected!"),
+                IrqId::Unknown(_) => {}
             }
         }
     }
@@ -309,14 +310,69 @@ async fn bind_acpi(device: &hw::Device) -> Result<(Uart, Handle)> {
     hel::enable_io(&io)?;
     let irq = device.access_irq(0).await?;
 
-    let regs = unsafe { Regs::new(PioSpace::new(base)) };
+    let regs = unsafe { Regs::pio(PioSpace::new(base)) };
     Ok((Uart::new(regs, Some(io), None, DEFAULT_CLOCK_HZ), irq))
+}
+
+async fn get_u32_prop(device: &hw::Device, name: &str) -> Result<Option<u32>> {
+    let Some(data) = device.get_dt_property(name).await? else {
+        return Ok(None);
+    };
+
+    // Decode the first cell as big endian
+    let cell = data
+        .first_chunk()
+        .with_context(|| format!("malformed {name} property"))?;
+
+    Ok(Some(u32::from_be_bytes(*cell)))
+}
+
+async fn bind_dt(device: &hw::Device) -> Result<(Uart, Handle)> {
+    let info = device.get_dt_info().await?;
+    let reg = *info.regs.first().context("node has no registers")?;
+    let length = reg.length as usize;
+
+    // Map whole pages because the registers may not be page aligned.
+    let page_offset = reg.address as usize & (hel::PAGE_SIZE - 1);
+    let span = (page_offset + length).next_multiple_of(hel::PAGE_SIZE);
+
+    // If there's no shift field, assume that the devices uses packed u8 regs.
+    let reg_shift = get_u32_prop(device, "reg-shift").await?.unwrap_or(0);
+    let io_width = match get_u32_prop(device, "reg-io-width").await?.unwrap_or(1) {
+        1 => IoWidth::Byte,
+        4 => IoWidth::Dword,
+        width => bail!("unsupported reg-io-width {width}"),
+    };
+
+    let clock_hz = get_u32_prop(device, "clock-frequency")
+        .await?
+        .unwrap_or(DEFAULT_CLOCK_HZ);
+
+    let memory = device.access_dt_register(0).await?;
+    let mapping = unsafe {
+        Mapping::<u8>::new(
+            &memory,
+            None,
+            0,
+            span,
+            MappingFlags::READ | MappingFlags::WRITE,
+        )
+    }?;
+    let base = unsafe { mapping.as_ptr() }.context("registers are not mapped")?;
+    let space = unsafe { IoMemSpace::new(base.as_ptr().add(page_offset), length) };
+
+    let irq = device.install_dt_irq(0).await?;
+    device.enable_bus_irq().await?;
+
+    let regs = unsafe { Regs::mmio(space, reg_shift, io_width) };
+    Ok((Uart::new(regs, None, Some(mapping), clock_hz), irq))
 }
 
 async fn bind_device(entity: mbus::Entity, entity_id: i64, bus: Bus) -> Result<()> {
     let device = hw::Device::new(entity.get_remote_lane().await?);
     let (uart, irq) = match bus {
         Bus::Acpi => bind_acpi(&device).await?,
+        Bus::Dt => bind_dt(&device).await?,
     };
     let uart = Arc::new(uart);
 
@@ -347,7 +403,7 @@ async fn run() -> Result<()> {
             let bus = if event.properties().contains_key("acpi.hid") {
                 Bus::Acpi
             } else {
-                todo!("mmio")
+                Bus::Dt
             };
             let entity_id = event.entity_id();
             let entity = event.entity();
