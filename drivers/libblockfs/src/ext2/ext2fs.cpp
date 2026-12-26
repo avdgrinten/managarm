@@ -840,6 +840,10 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	if(existing.value())
 		co_return std::unexpected{protocols::fs::Error::alreadyExists};
 
+	// Linux only reads a single block and requires space for a null terminator.
+	if(target.size() >= fs.blockSize)
+		co_return std::unexpected{protocols::fs::Error::nameTooLong};
+
 	auto newNode = co_await fs.createSymlink();
 	co_await newNode->readyEvent.wait();
 
@@ -855,9 +859,7 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 		// fast symlink: store target in the inode itself (Linux requires space for a null terminator).
 		memcpy(newNode->diskInode()->data.embedded, target.data(), target.size());
 	} else {
-		// slow symlink: store target in data blocks.
-		auto numBlocks = (target.size() + fs.blockSize - 1) / fs.blockSize;
-
+		// slow symlink: store target in a data block.
 		auto newSize = (target.size() + pageMask) & ~pageMask;
 		auto resizeResult = co_await helix_ng::resizeMemory(
 		    helix::BorrowedDescriptor{newNode->backingMemory}, newSize
@@ -882,11 +884,12 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 		co_await submit.async_wait();
 		HEL_CHECK(lockMemory.error());
 
-		// Assign the blocks only after the pages were initialized. Otherwise, stale data would be read from disk.
+		// Assign the block only after the page was initialized. Otherwise, stale data would be read from disk.
+		// This cannot be left to writeback since isFastSymlink() depends on the block count.
 		{
 			co_await newNode->blockMapMutex.async_lock();
 			frg::unique_lock newNodeBlockMapLock{frg::adopt_lock, newNode->blockMapMutex};
-			co_await fs.assignDataBlocks(newNode.get(), 0, numBlocks);
+			co_await fs.assignDataBlocks(newNode.get(), 0, 1);
 		}
 
 		memcpy(newNode->fileMapping.get(), target.data(), target.size());
