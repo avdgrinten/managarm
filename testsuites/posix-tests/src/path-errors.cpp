@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <limits.h>
 #include <string>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
@@ -97,6 +98,29 @@ DEFINE_TEST(rmdir_remove_symlink, ([] {
 		assert(errno == ENOENT);
 	}
 	assert(stat(target.c_str(), &st) == 0);
+}))
+
+DEFINE_TEST(symlink_long_target, ([] {
+	auto dir = make_scratch();
+	auto path = dir + "/link";
+	frg::scope_exit cleanup{[&] {
+		unlink(path.c_str());
+		rmdir(dir.c_str());
+	}};
+
+	for(size_t length : {128, 129, PATH_MAX - 1}) {
+		std::string target(length, 'x');
+		assert(symlink(target.c_str(), path.c_str()) == 0);
+
+		char buffer[PATH_MAX];
+		assert(readlink(path.c_str(), buffer, sizeof(buffer)) == static_cast<ssize_t>(length));
+		assert(!memcmp(buffer, target.data(), length));
+		assert(unlink(path.c_str()) == 0);
+	}
+
+	errno = 0;
+	assert(symlink(std::string(PATH_MAX, 'x').c_str(), path.c_str()) == -1);
+	assert(errno == ENAMETOOLONG);
 }))
 
 DEFINE_TEST(create_onto_trailing_dot, ([] {
