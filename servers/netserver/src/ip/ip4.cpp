@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <algorithm>
 #include <cstring>
+#include <frg/bitops.hpp>
 #include <iostream>
 #include <iomanip>
 #include <print>
@@ -298,13 +299,20 @@ async::result<frg::expected<protocols::fs::Error, size_t>> Ip4Socket::sendmsg(vo
 		co_return protocols::fs::Error::accessDenied;
 	}
 
+	if (len + sizeof(Ip4Packet::Header) > UINT16_MAX)
+		co_return protocols::fs::Error::messageSize;
+
 	auto ti = co_await ip4().targetByRemote(address);
 	if (!ti) {
 		co_return protocols::fs::Error::netUnreachable;
 	}
 
-	auto error = co_await ip4().sendFrame(std::move(*ti),
-		data, len, self->proto);
+	auto packet = ip4().allocatePacket(*ti, len);
+	auto body = packet.allocate(len);
+	assert(body.size() == len);
+	std::memcpy(body.data(), data, len);
+
+	auto error = co_await ip4().sendPacket(std::move(*ti), std::move(packet), static_cast<IpProto>(self->proto));
 	if (error != protocols::fs::Error::none) {
 		co_return error;
 	}
@@ -385,24 +393,25 @@ auto Ip4::classifyAddress(uint32_t addr) -> AddressType {
 	return AddressType::foreign;
 }
 
-async::result<protocols::fs::Error> Ip4::sendFrame(Ip4TargetInfo ti,
-		void *data, size_t len, uint16_t proto) {
+nic::PacketBuffer Ip4::allocatePacket(const Ip4TargetInfo &ti, size_t size) {
+	// For packets that need to be fragmented first
+	if (sizeof(Ip4Packet::Header) + size > ti.link->mtu)
+		return nic::PacketBuffer{arch::dma_buffer{nullptr, size}, 0, 0};
+
+	return ti.link->allocatePacket(sizeof(Ip4Packet::Header) + size);
+}
+
+async::result<protocols::fs::Error> Ip4::sendPacket(Ip4TargetInfo ti, nic::PacketBuffer packet, IpProto proto) {
 	using arch::convert_endian;
 	using arch::endian;
 
-	// calculate header size
-	size_t header_size = sizeof(Ip4Packet::Header);
-	size_t fragmentMtu = len + header_size;
-
-	// TODO(arsen): options
-	if (ti.route.mtu != 0 && ti.route.mtu < fragmentMtu) {
-		fragmentMtu = ti.route.mtu;
-	}
-
 	auto &target = ti.link;
-	if (target->mtu < fragmentMtu) {
-		fragmentMtu = target->mtu;
-	}
+	size_t mtu = target->mtu;
+	if(ti.route.mtu != 0 && ti.route.mtu < mtu)
+		mtu = ti.route.mtu;
+
+	auto body = packet.view();
+	bool fragmented = sizeof(Ip4Packet::Header) + body.size() > mtu;
 
 	std::optional<nic::MacAddress> mac;
 	if(!target->rawIp()) {
@@ -417,7 +426,7 @@ async::result<protocols::fs::Error> Ip4::sendFrame(Ip4TargetInfo ti,
 		}
 	}
 
-	if(fragmentMtu < header_size + 8) {
+	if(fragmented && mtu < sizeof(Ip4Packet::Header) + 8) {
 		std::cout << "netserver: fragment MTU is less than IP header size + 8"
 			<< std::endl;
 		co_return protocols::fs::Error::messageSize;
@@ -431,44 +440,21 @@ async::result<protocols::fs::Error> Ip4::sendFrame(Ip4TargetInfo ti,
 	originalHdr.ident = 0;
 	originalHdr.flags_offset = 0;
 	originalHdr.ttl = 64;
-	originalHdr.protocol = proto;
+	originalHdr.protocol = static_cast<uint8_t>(proto);
 	// filled out later, 0 for purposes of computation
 	originalHdr.checksum = 0;
 	originalHdr.source = ti.source;
 	originalHdr.destination = ti.remote;
 
-	size_t fragment8Bytes = (fragmentMtu - header_size) / 8;
-
-	// If the data fits to one packet increment fragment8Bytes to make sure that the data
-	// is fully sent in one packet even if the length is not evenly divisible by 8.
-	if(len <= fragmentMtu - header_size) {
-		fragment8Bytes++;
-	} else {
-		// The data is fragmented and needs an identifier.
-
-		FragmentRouteIdentification identification{
-			.sourceIp = ti.source,
-			.destIp = ti.remote,
-			.protocol = static_cast<uint8_t>(proto)
-		};
-
-		auto fragmentRoute = getOrCreateFragmentRoute_(identification);
-		originalHdr.ident = fragmentRoute->sendIdent++;
-	}
-
-	size_t progress = 0;
-	do {
-		size_t fragmentLength = std::min(len - progress, fragment8Bytes * 8);
-		bool last = fragmentLength == len - progress;
-
+	auto sendFragment = [&](nic::PacketBuffer fragment, size_t offset, bool last) -> async::result<void> {
 		Ip4Packet::Header hdr = originalHdr;
 
-		hdr.length = fragmentLength + header_size;
+		hdr.length = fragment.view().size() + sizeof(hdr);
 		if (!last) {
 			hdr.flags_offset |= ip4FlagMoreFragments << 13;
 		}
 
-		hdr.flags_offset |= (progress / 8);
+		hdr.flags_offset |= (offset / 8);
 
 		hdr.ensureEndian();
 
@@ -477,21 +463,44 @@ async::result<protocols::fs::Error> Ip4::sendFrame(Ip4TargetInfo ti,
 		chk.update(reinterpret_cast<void *>(&hdr), sizeof(hdr));
 		hdr.checksum = convert_endian<endian::big>(chk.finalize());
 
-		auto packet = target->allocatePacket(fragmentLength + header_size);
-		auto body = packet.allocate(fragmentLength + header_size);
-
-		auto dataPtr = reinterpret_cast<const char *>(data) + progress;
-		std::memcpy(body.data(), &hdr, sizeof(hdr));
-		std::memcpy(body.data() + header_size, dataPtr, fragmentLength);
+		auto header = fragment.allocate(sizeof(hdr));
+		assert(header.size() == sizeof(hdr));
+		std::memcpy(header.data(), &hdr, sizeof(hdr));
 
 		if(mac) {
-			co_await target->sendTo(std::move(packet), *mac, nic::ETHER_TYPE_IP4);
+			co_await target->sendTo(std::move(fragment), *mac, nic::ETHER_TYPE_IP4);
 		} else {
-			co_await target->send(std::move(packet));
+			co_await target->send(std::move(fragment));
 		}
+	};
 
-		progress += fragmentLength;
-	} while (progress < len);
+	if(!fragmented) {
+		co_await sendFragment(std::move(packet), 0, true);
+		co_return protocols::fs::Error::none;
+	}
+
+	// The data is fragmented and needs an identifier.
+
+	FragmentRouteIdentification identification{
+		.sourceIp = ti.source,
+		.destIp = ti.remote,
+		.protocol = static_cast<uint8_t>(proto)
+	};
+
+	auto fragmentRoute = getOrCreateFragmentRoute_(identification);
+	originalHdr.ident = fragmentRoute->sendIdent++;
+
+	size_t fragmentSize = frg::align_down(mtu - sizeof(Ip4Packet::Header), 8);
+	for(size_t progress = 0; progress < body.size(); progress += fragmentSize) {
+		size_t fragmentLength = std::min(body.size() - progress, fragmentSize);
+
+		auto fragment = allocatePacket(ti, fragmentLength);
+		auto fragmentBody = fragment.allocate(fragmentLength);
+		assert(fragmentBody.size() == fragmentLength);
+		std::memcpy(fragmentBody.data(), body.subview(progress, fragmentLength).data(), fragmentLength);
+
+		co_await sendFragment(std::move(fragment), progress, progress + fragmentLength == body.size());
+	}
 
 	co_return protocols::fs::Error::none;
 }
