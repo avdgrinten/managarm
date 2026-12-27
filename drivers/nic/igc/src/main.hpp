@@ -44,7 +44,7 @@ struct Buffer {
 struct IgcNic : nic::Link {
 	IgcNic(protocols::hw::Device device, helix::UniqueDescriptor dmaSpace, bool iommuActive);
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	async::result<void> init();
 

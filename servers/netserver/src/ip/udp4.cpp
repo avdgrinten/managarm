@@ -452,8 +452,9 @@ struct Udp4Socket {
 			co_return protocols::fs::Error::accessDenied;
 		}
 
-		std::vector<char> buf;
-		buf.resize(sizeof(Udp::Header) + len);
+		if (len + sizeof(Udp::Header) + sizeof(Ip4Packet::Header) > UINT16_MAX)
+			co_return protocols::fs::Error::messageSize;
+
 		Udp::Header header {
 			.src = source.port,
 			.dst = target.port,
@@ -500,11 +501,13 @@ struct Udp4Socket {
 			header.chk = ~header.chk;
 		}
 
-		std::memcpy(buf.data(), &header, sizeof(header));
-		std::memcpy(buf.data() + sizeof(header), data, len);
+		auto packet = ip4().allocatePacket(*ti, sizeof(header) + len);
+		auto body = packet.allocate(sizeof(header) + len);
+		assert(body.size() == sizeof(header) + len);
+		std::memcpy(body.data(), &header, sizeof(header));
+		std::memcpy(body.data() + sizeof(header), data, len);
 
-		auto error = co_await ip4().sendFrame(std::move(*ti),
-			buf.data(), buf.size(), std::to_underlying(IpProto::udp));
+		auto error = co_await ip4().sendPacket(std::move(*ti), std::move(packet), IpProto::udp);
 		if (error != protocols::fs::Error::none) {
 			co_return error;
 		}

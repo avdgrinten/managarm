@@ -148,6 +148,9 @@ struct IcmpSocket {
 		if(len < sizeof(IcmpPacket::Header))
 			co_return Error::illegalArguments;
 
+		if(len + sizeof(Ip4Packet::Header) > UINT16_MAX)
+			co_return Error::messageSize;
+
 		IcmpPacket::Header header{};
 		memcpy(&header, data, sizeof(header));
 
@@ -165,7 +168,9 @@ struct IcmpSocket {
 			co_return protocols::fs::Error::netUnreachable;
 
 		// Linux fills in the checksum for ping sockets, so callers may leave it zero.
-		std::vector<char> message(len);
+		auto packet = ip4().allocatePacket(*ti, len);
+		auto message = packet.allocate(len);
+		assert(message.size() == len);
 		memcpy(message.data(), data, len);
 		auto messageHeader = reinterpret_cast<IcmpPacket::Header *>(message.data());
 		messageHeader->checksum = 0;
@@ -174,9 +179,7 @@ struct IcmpSocket {
 		csum.update(message.data(), message.size());
 		messageHeader->checksum = htons(csum.finalize());
 
-		auto error = co_await ip4().sendFrame(std::move(*ti),
-			message.data(), message.size(),
-			static_cast<uint16_t>(IpProto::icmp));
+		auto error = co_await ip4().sendPacket(std::move(*ti), std::move(packet), IpProto::icmp);
 
 		if (error != protocols::fs::Error::none)
 			co_return error;
@@ -322,20 +325,6 @@ async::result<void> Icmp::dispatchIcmp_() {
 		memcpy(&header, packet->packet->payload().data(), sizeof(IcmpPacket::Header));
 
 		if (header.type == ICMP_ECHO && header.code == 0) {
-			size_t replySize = packet->packet->payload().size();
-			arch::dma_buffer replyBuffer(link->dmaPool(), replySize);
-			memcpy(replyBuffer.data(), packet->packet->payload().data(), replySize);
-
-			auto replyHeader = new (replyBuffer.data()) IcmpPacket::Header;
-			replyHeader->type = ICMP_ECHOREPLY;
-			replyHeader->checksum = 0;
-
-			Checksum checksum;
-			checksum.update(replyBuffer);
-			replyHeader->checksum = htons(checksum.finalize());
-
-			if (debugIcmp)
-				std::println("netserver: Sending ICMP echo reply");
 			auto remoteIp = packet->packet->header.source;
 			auto targetInfo = co_await ip4().targetByRemote(remoteIp);
 			if (!targetInfo) {
@@ -343,11 +332,26 @@ async::result<void> Icmp::dispatchIcmp_() {
 				continue;
 			}
 
-			auto error = co_await ip4().sendFrame(
+			size_t replySize = packet->packet->payload().size();
+			auto reply = ip4().allocatePacket(*targetInfo, replySize);
+			auto replyBuffer = reply.allocate(replySize);
+			assert(replyBuffer.size() == replySize);
+			memcpy(replyBuffer.data(), packet->packet->payload().data(), replySize);
+
+			auto replyHeader = new (replyBuffer.data()) IcmpPacket::Header;
+			replyHeader->type = ICMP_ECHOREPLY;
+			replyHeader->checksum = 0;
+
+			Checksum checksum;
+			checksum.update(replyBuffer.data(), replyBuffer.size());
+			replyHeader->checksum = htons(checksum.finalize());
+
+			if (debugIcmp)
+				std::println("netserver: Sending ICMP echo reply");
+			auto error = co_await ip4().sendPacket(
 				std::move(*targetInfo),
-				replyBuffer.data(),
-				replyBuffer.size(),
-				static_cast<uint16_t>(IpProto::icmp)
+				std::move(reply),
+				IpProto::icmp
 			);
 			if (error != protocols::fs::Error::none) {
 				std::println("netserver: Failed to send ICMP echo reply");

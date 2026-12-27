@@ -736,7 +736,7 @@ struct Tcp4Socket {
 
 private:
 	// Decides on the next segment to send and claims its sequence space.
-	std::optional<std::vector<char>> buildSegment_();
+	std::optional<nic::PacketBuffer> buildSegment_(const Ip4TargetInfo &targetInfo);
 
 	// Transmits the next segment, if any. Returns false if there was nothing to send.
 	async::result<std::expected<bool, protocols::fs::Error>> emitSegment_();
@@ -836,7 +836,7 @@ private:
 	std::optional<uint64_t> sendTimeoutNs_;
 };
 
-std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
+std::optional<nic::PacketBuffer> Tcp4Socket::buildSegment_(const Ip4TargetInfo &targetInfo) {
 	if(connectState_ == ConnectState::none)
 		return std::nullopt;
 
@@ -845,10 +845,11 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 			return std::nullopt;
 
 		// Construct the initial SYN packet.
-		std::vector<char> buf;
-		buf.resize(sizeof(TcpHeader));
+		auto packet = ip4().allocatePacket(targetInfo, sizeof(TcpHeader));
+		auto buf = packet.allocate(sizeof(TcpHeader));
+		assert(buf.size() == sizeof(TcpHeader));
 
-		auto header = new (buf.data()) TcpHeader {
+		TcpHeader header {
 			.srcPort = localEp_.port,
 			.destPort = remoteEp_.port,
 			.seqNumber = localFlushedSn_,
@@ -858,7 +859,7 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 			.checksum = 0,
 			.urgentPointer = 0,
 		};
-		header->flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
+		header.flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
 				| TcpHeader::synFlag(true));
 
 		// Fill in the checksum.
@@ -869,23 +870,25 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 		};
 		Checksum csum;
 		csum.update(&pseudo, sizeof(PseudoHeader));
-		csum.update(buf.data(), buf.size());
-		header->checksum = csum.finalize();
+		csum.update(&header, sizeof(TcpHeader));
+		header.checksum = csum.finalize();
+		std::memcpy(buf.data(), &header, sizeof(TcpHeader));
 
 		++localFlushedSn_;
 
 		if(debugTcp)
 			std::cout << "netserver: Sending TCP SYN" << std::endl;
-		return buf;
+		return packet;
 	}else if(connectState_ == ConnectState::sendSynAck) {
 		if(localSettledSn_ != localFlushedSn_)
 			return std::nullopt;
 
 		// Construct the initial SYN-ACK packet.
-		std::vector<char> buf;
-		buf.resize(sizeof(TcpHeader));
+		auto packet = ip4().allocatePacket(targetInfo, sizeof(TcpHeader));
+		auto buf = packet.allocate(sizeof(TcpHeader));
+		assert(buf.size() == sizeof(TcpHeader));
 
-		auto header = new (buf.data()) TcpHeader {
+		TcpHeader header {
 			.srcPort = localEp_.port,
 			.destPort = remoteEp_.port,
 			.seqNumber = localFlushedSn_,
@@ -895,7 +898,7 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 			.checksum = 0,
 			.urgentPointer = 0,
 		};
-		header->flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
+		header.flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
 				| TcpHeader::synFlag(true)
 				| TcpHeader::ackFlag(true));
 
@@ -907,14 +910,15 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 		};
 		Checksum csum;
 		csum.update(&pseudo, sizeof(PseudoHeader));
-		csum.update(buf.data(), buf.size());
-		header->checksum = csum.finalize();
+		csum.update(&header, sizeof(TcpHeader));
+		header.checksum = csum.finalize();
+		std::memcpy(buf.data(), &header, sizeof(TcpHeader));
 
 		++localFlushedSn_;
 
 		if(debugTcp)
 			std::cout << "netserver: Sending TCP SYN-ACK" << std::endl;
-		return buf;
+		return packet;
 	}else{
 		assert(connectState_ == ConnectState::connected
 			|| connectState_ == ConnectState::sendFin
@@ -953,10 +957,11 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 			return std::nullopt;
 
 		// Construct the TCP packet.
-		std::vector<char> buf;
-		buf.resize(sizeof(TcpHeader) + chunk);
+		auto packet = ip4().allocatePacket(targetInfo, sizeof(TcpHeader) + chunk);
+		auto buf = packet.allocate(sizeof(TcpHeader) + chunk);
+		assert(buf.size() == sizeof(TcpHeader) + chunk);
 
-		auto header = new (buf.data()) TcpHeader {
+		TcpHeader header {
 			.srcPort = localEp_.port,
 			.destPort = remoteEp_.port,
 			.seqNumber = localFlushedSn_,
@@ -966,7 +971,7 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 			.checksum = 0,
 			.urgentPointer = 0,
 		};
-		header->flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
+		header.flags.store(TcpHeader::headerWords(sizeof(TcpHeader) / 4)
 				| TcpHeader::ackFlag(true)
 				| TcpHeader::finFlag(sendFin));
 
@@ -981,8 +986,10 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 		};
 		Checksum csum;
 		csum.update(&pseudo, sizeof(PseudoHeader));
-		csum.update(buf.data(), buf.size());
-		header->checksum = csum.finalize();
+		csum.update(&header, sizeof(TcpHeader));
+		csum.update(buf.data() + sizeof(TcpHeader), chunk);
+		header.checksum = csum.finalize();
+		std::memcpy(buf.data(), &header, sizeof(TcpHeader));
 
 		localFlushedSn_ += chunk;
 		if (sendFin)
@@ -993,7 +1000,7 @@ std::optional<std::vector<char>> Tcp4Socket::buildSegment_() {
 
 		if(debugTcp)
 			std::cout << "netserver: Sending TCP data (" << chunk << " bytes)" << std::endl;
-		return buf;
+		return packet;
 	}
 }
 
@@ -1001,12 +1008,9 @@ async::result<std::expected<bool, protocols::fs::Error>> Tcp4Socket::emitSegment
 	co_await emitMutex_.async_lock();
 	frg::unique_lock emitLock{frg::adopt_lock, emitMutex_};
 
-	auto buf = buildSegment_();
-	if(!buf)
+	if(connectState_ == ConnectState::none)
 		co_return false;
 
-	// A segment that fails to send is treated like one lost on the wire.
-	// TODO: Retransmission needs to resend its sequence space.
 	auto targetInfo = co_await ip4().targetByRemote(remoteEp_.ipAddress, boundInterface_);
 	if (!targetInfo) {
 		std::cout << "netserver: Destination unreachable" << std::endl;
@@ -1014,8 +1018,13 @@ async::result<std::expected<bool, protocols::fs::Error>> Tcp4Socket::emitSegment
 	}
 	pinSource_(*targetInfo);
 
-	auto error = co_await ip4().sendFrame(std::move(*targetInfo),
-		buf->data(), buf->size(), static_cast<uint16_t>(IpProto::tcp));
+	auto packet = buildSegment_(*targetInfo);
+	if(!packet)
+		co_return false;
+
+	// A segment that fails to send is treated like one lost on the wire.
+	// TODO: Retransmission needs to resend its sequence space.
+	auto error = co_await ip4().sendPacket(std::move(*targetInfo), std::move(*packet), IpProto::tcp);
 	if (error != protocols::fs::Error::none) {
 		std::cout << "netserver: Could not send TCP packet" << std::endl;
 		co_return std::unexpected{error};

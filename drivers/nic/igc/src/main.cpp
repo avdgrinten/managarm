@@ -398,7 +398,8 @@ async::detached IgcNic::processRx() {
 	}
 }
 
-async::result<void> IgcNic::send(const arch::dma_buffer_view frame) {
+async::result<void> IgcNic::send(nic::PacketBuffer packet) {
+	auto frame = packet.view();
 	if (frame.size() == 0 || frame.size() > maxFrameLen)
 		co_return;
 

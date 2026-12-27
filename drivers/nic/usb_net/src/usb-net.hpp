@@ -6,7 +6,8 @@
 struct UsbNic : nic::Link {
 	UsbNic(protocols::usb::Device hw_device, nic::MacAddress mac,
 		protocols::usb::Interface ctrl_intf, protocols::usb::Endpoint ctrl_ep,
-		protocols::usb::Interface intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out);
+		protocols::usb::Interface intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
+		size_t txHeadroom = nic::ethernetHeaderSize);
 
 	virtual async::result<void> initialize() = 0;
 

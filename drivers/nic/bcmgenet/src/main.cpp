@@ -507,7 +507,8 @@ async::detached BcmGenetNic::processRx_() {
 	}
 }
 
-async::result<void> BcmGenetNic::send(const arch::dma_buffer_view buf) {
+async::result<void> BcmGenetNic::send(nic::PacketBuffer packet) {
+	auto buf = packet.view();
 	auto txRing = reg::txDma::subspace(space_, defaultRing);
 
 	while (txInFlight_() == descriptorCount) {

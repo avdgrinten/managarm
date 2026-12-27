@@ -51,7 +51,7 @@ struct BcmGenetNic : nic::Link {
 	, phyMode_{phyMode}
 	, mii_{std::make_shared<BcmGenetMii>(this)} { mac_ = macAddr; }
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	async::result<void> initialize();
 

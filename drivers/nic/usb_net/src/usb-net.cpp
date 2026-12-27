@@ -7,8 +7,9 @@
 
 UsbNic::UsbNic(protocols::usb::Device hw_device, nic::MacAddress mac,
 		protocols::usb::Interface ctrl_intf, protocols::usb::Endpoint ctrl_ep,
-		protocols::usb::Interface data_intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out)
-	: nic::Link{1500, &dmaPool_}, device_{hw_device}, ctrl_intf_{ctrl_intf}, ctrl_ep_{ctrl_ep},
+		protocols::usb::Interface data_intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
+		size_t txHeadroom)
+	: nic::Link{1500, &dmaPool_, txHeadroom}, device_{hw_device}, ctrl_intf_{ctrl_intf}, ctrl_ep_{ctrl_ep},
 	data_intf_{data_intf}, data_in_{in}, data_out_{out} {
 	mac_ = mac;
 }

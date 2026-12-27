@@ -203,9 +203,8 @@ struct Ip4 {
 	async::result<std::optional<Ip4TargetInfo>> targetByRemote(uint32_t, std::shared_ptr<nic::Link> link = {});
 	// Raised when an address or route is added, i.e., when targetByRemote() may start to succeed.
 	async::sequenced_event configChanged;
-	async::result<protocols::fs::Error> sendFrame(Ip4TargetInfo,
-		void*, size_t,
-		uint16_t);
+	nic::PacketBuffer allocatePacket(const Ip4TargetInfo &ti, size_t size);
+	async::result<protocols::fs::Error> sendPacket(Ip4TargetInfo ti, nic::PacketBuffer packet, IpProto proto);
 private:
 	struct FragmentedPacket {
 		struct Fragment {

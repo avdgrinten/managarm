@@ -29,6 +29,8 @@ struct [[gnu::packed]] NcmDatagramPointer {
 	} wDatagram[2];
 };
 
+constexpr size_t ntbHeaderSize = sizeof(NcmTransferHeader) + sizeof(NcmDatagramPointer);
+
 struct NtbParameter {
 	uint16_t wLength;
 	uint16_t bmNtbFormatsSupported;
@@ -53,7 +55,7 @@ struct UsbNcmNic : UsbNic {
 	async::result<void> initialize() override;
 	async::detached listenForNotifications() override;
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 private:
 	async::detached receiveFrames();
 

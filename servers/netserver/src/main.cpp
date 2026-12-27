@@ -456,9 +456,14 @@ async::detached runNetconsole(uint32_t target, uint16_t port) {
 		while(true) {
 			auto seq = ip4().configChanged.next_sequence() - 1;
 			auto ti = co_await ip4().targetByRemote(target);
-			if(ti && co_await ip4().sendFrame(std::move(*ti), buffer.data(), headerSize + size,
-					static_cast<uint16_t>(IpProto::udp)) == protocols::fs::Error::none)
-				break;
+			if(ti) {
+				auto packet = ip4().allocatePacket(*ti, headerSize + size);
+				auto body = packet.allocate(headerSize + size);
+				memcpy(body.data(), buffer.data(), headerSize + size);
+
+				if(co_await ip4().sendPacket(std::move(*ti), std::move(packet), IpProto::udp) == protocols::fs::Error::none)
+					break;
+			}
 			co_await async::race_and_cancel(
 				async::lambda([&](async::cancellation_token ct) -> async::result<void> {
 					co_await helix::sleepFor(delay, ct);

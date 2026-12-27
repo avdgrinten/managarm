@@ -194,7 +194,7 @@ UsbMbimNic::UsbMbimNic(mbus_ng::EntityId entity, protocols::usb::Device hw_devic
 		protocols::usb::Interface ctrl_intf, protocols::usb::Endpoint ctrl_ep,
 		protocols::usb::Interface data_intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
 		size_t config_index)
-	: UsbNic{hw_device, mac, ctrl_intf, ctrl_ep, data_intf, in, out}, entity_{entity},
+	: UsbNic{hw_device, mac, ctrl_intf, ctrl_ep, data_intf, in, out, usb_ncm::ntbHeaderSize}, entity_{entity},
 		config_index_{config_index} {
 	raw_ip_ = true;
 	configureName("wwan");
@@ -385,27 +385,29 @@ async::detached UsbMbimNic::receiveFrames() {
 	}
 }
 
-async::result<void> UsbMbimNic::send(const arch::dma_buffer_view payload) {
-	arch::dma_buffer buf{&dmaPool_, sizeof(usb_ncm::NcmTransferHeader) + sizeof(usb_ncm::NcmDatagramPointer) + payload.size()};
-	auto ncmHeader = reinterpret_cast<usb_ncm::NcmTransferHeader *>(buf.data());
+async::result<void> UsbMbimNic::send(nic::PacketBuffer packet) {
+	size_t payloadSize = packet.view().size();
+	auto header = packet.allocateHead(usb_ncm::ntbHeaderSize);
+	assert(header.size() == usb_ncm::ntbHeaderSize);
+	auto ntb = packet.view();
+
+	auto ncmHeader = reinterpret_cast<usb_ncm::NcmTransferHeader *>(header.data());
 	ncmHeader->dwSignature = usb_ncm::NCM_NTH16_SIGNATURE;
 	ncmHeader->wHeaderLength = sizeof(*ncmHeader);
 	ncmHeader->wSequence = seq_++;
-	ncmHeader->wBlockLength = uint16_t(buf.size());
+	ncmHeader->wBlockLength = uint16_t(ntb.size());
 	ncmHeader->wNdpIndex = sizeof(*ncmHeader);
 
-	auto ndp = reinterpret_cast<usb_ncm::NcmDatagramPointer *>(buf.subview(ncmHeader->wNdpIndex).data());
+	auto ndp = reinterpret_cast<usb_ncm::NcmDatagramPointer *>(header.data() + ncmHeader->wNdpIndex);
 	ndp->dwSignature = usb_mbim::NCM_NDP16_IPS_SIGNATURE;
 	ndp->wLength = sizeof(*ndp);
 	ndp->wNextNdpIndex = 0;
 	ndp->wDatagram[0].Index = ncmHeader->wHeaderLength + ndp->wLength;
-	ndp->wDatagram[0].Length = uint16_t(payload.size());
+	ndp->wDatagram[0].Length = uint16_t(payloadSize);
 	ndp->wDatagram[1].Index = 0;
 	ndp->wDatagram[1].Length = 0;
 
-	memcpy(buf.subview(ndp->wDatagram[0].Index).data(), payload.data(), payload.size());
-
-	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, buf});
+	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
 	assert(res);
 	co_return;
 }

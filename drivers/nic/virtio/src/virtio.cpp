@@ -50,7 +50,7 @@ struct VirtioNic : nic::Link {
 	VirtioNic(mbus_ng::EntityId entity, std::unique_ptr<virtio_core::Transport> transport);
 	async::result<void> initialize();
 
-	async::result<void> send(const arch::dma_buffer_view) override;
+	async::result<void> send(nic::PacketBuffer packet) override;
 
 	~VirtioNic() override = default;
 private:
@@ -197,7 +197,8 @@ async::detached VirtioNic::processRx_() {
 	}
 }
 
-async::result<void> VirtioNic::send(const arch::dma_buffer_view payload) {
+async::result<void> VirtioNic::send(nic::PacketBuffer packet) {
+	auto payload = packet.view();
 	if (payload.size() > 1514) {
 		throw std::runtime_error("data exceeds mtu");
 	}

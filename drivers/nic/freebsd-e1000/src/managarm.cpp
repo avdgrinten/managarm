@@ -350,7 +350,8 @@ void E1000Nic::setupFlowControl() {
 	}
 }
 
-async::result<void> E1000Nic::send(const arch::dma_buffer_view buf) {
+async::result<void> E1000Nic::send(nic::PacketBuffer packet) {
+	auto buf = packet.view();
 	// One descriptor stays free since TDT == TDH means that the ring is empty.
 	while(true) {
 		// The NIC stops transmitting without link, so frames would only pile up.

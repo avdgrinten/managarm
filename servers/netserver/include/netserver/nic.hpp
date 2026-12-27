@@ -12,6 +12,7 @@
 #include <ostream>
 #include <print>
 #include <protocols/mbus/client.hpp>
+#include <span>
 #include <unordered_map>
 
 namespace nic {
@@ -58,25 +59,69 @@ inline bool isGroupMac(const MacAddress &mac) {
 	return mac[0] & 0x01;
 }
 
+struct PacketBuffer {
+	PacketBuffer() = default;
+
+	PacketBuffer(arch::dma_buffer frame, size_t headroom, size_t tailroom)
+	: frame_{std::move(frame)}, usableSize_{frame_.size() - headroom - tailroom}, headroom_{headroom}, tailroom_{tailroom} {}
+
+	[[nodiscard]] std::span<uint8_t> allocate(size_t size) {
+		if(size > usableSize_ - allocated_)
+			return {};
+
+		allocated_ += size;
+		auto view = frame_.subview(headroom_ + usableSize_ - allocated_ - allocatedHeadroom_, size);
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	[[nodiscard]] std::span<uint8_t> allocateHead(size_t size) {
+		if(size > headroom_ - allocatedHeadroom_)
+			return {};
+
+		allocatedHeadroom_ += size;
+		auto view = frame_.subview(headroom_ + usableSize_ - allocated_ - allocatedHeadroom_, size);
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	[[nodiscard]] std::span<uint8_t> allocateTail(size_t size) {
+		if(size > tailroom_ - allocatedTailroom_)
+			return {};
+
+		auto view = frame_.subview(headroom_ + usableSize_ + allocatedTailroom_, size);
+		allocatedTailroom_ += size;
+		return {static_cast<uint8_t *>(view.data()), view.size()};
+	}
+
+	arch::dma_buffer_view view() {
+		auto start = headroom_ + usableSize_ - allocated_ - allocatedHeadroom_;
+		auto size = allocatedHeadroom_ + allocated_ + allocatedTailroom_;
+		return frame_.subview(start, size);
+	}
+
+private:
+	arch::dma_buffer frame_;
+	size_t usableSize_ = 0;
+	size_t allocated_ = 0;
+	size_t headroom_ = 0;
+	size_t allocatedHeadroom_ = 0;
+	size_t tailroom_ = 0;
+	size_t allocatedTailroom_ = 0;
+};
+
 // TODO(arsen): Expose interface for csum offloading, constructing frames, and
 // other features of NICs
 struct Link : std::enable_shared_from_this<Link> {
-	struct AllocatedBuffer {
-		arch::dma_buffer frame;
-		arch::dma_buffer_view payload;
-	};
-
-	Link(unsigned int mtu, arch::dma_pool *dmaPool);
+	Link(unsigned int mtu, arch::dma_pool *dmaPool,
+		size_t txHeadroom = ethernetHeaderSize, size_t txTailroom = 0);
 	virtual ~Link() = default;
 	//! Sends an entire ethernet frame
-	virtual async::result<void> send(const arch::dma_buffer_view) = 0;
+	virtual async::result<void> send(PacketBuffer packet) = 0;
+	async::result<void> sendTo(PacketBuffer packet, MacAddress to, EtherType type);
 	//! Called by the driver for each received frame, in order.
 	//! The frame is borrowed for the duration of the call; the driver reposts it afterwards.
 	void feedPacket(arch::dma_buffer_view frame);
 	arch::dma_pool *dmaPool();
-	AllocatedBuffer allocateFrame(size_t payloadSize);
-	AllocatedBuffer allocateFrame(MacAddress to, EtherType type,
-		size_t payloadSize);
+	PacketBuffer allocatePacket(size_t size);
 
 	MacAddress deviceMac();
 	int index();
@@ -104,6 +149,8 @@ struct Link : std::enable_shared_from_this<Link> {
 	static std::unordered_map<int64_t, std::shared_ptr<nic::Link>> &getLinks();
 protected:
 	arch::dma_pool *dmaPool_;
+	const size_t txHeadroom_;
+	const size_t txTailroom_;
 	MacAddress mac_;
 	int index_;
 	std::string namePrefix_;

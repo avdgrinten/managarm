@@ -42,8 +42,9 @@ bool operator!=(const MacAddress &l, const MacAddress &r) {
 	return !operator==(l, r);
 }
 
-Link::Link(unsigned int mtu, arch::dma_pool *dmaPool)
-: mtu(mtu), min_mtu(mtu), max_mtu(mtu), dmaPool_(dmaPool), index_{_allocator.allocate()} {
+Link::Link(unsigned int mtu, arch::dma_pool *dmaPool, size_t txHeadroom, size_t txTailroom)
+: mtu(mtu), min_mtu(mtu), max_mtu(mtu), dmaPool_(dmaPool), txHeadroom_{txHeadroom},
+	txTailroom_{txTailroom}, index_{_allocator.allocate()} {
 
 }
 
@@ -104,31 +105,22 @@ std::string Link::name() {
 	return std::format("enx{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", mac_[0], mac_[1], mac_[2], mac_[3], mac_[4], mac_[5]);
 }
 
-Link::AllocatedBuffer Link::allocateFrame(size_t size) {
-	using namespace arch;
-	Link::AllocatedBuffer buf {
-		dma_buffer { dmaPool(), size }, {}
-	};
-
-	buf.payload = buf.frame;
-	return buf;
+PacketBuffer Link::allocatePacket(size_t size) {
+	return PacketBuffer{arch::dma_buffer{dmaPool(), txHeadroom_ + size + txTailroom_}, txHeadroom_, txTailroom_};
 }
 
-Link::AllocatedBuffer Link::allocateFrame(MacAddress to, EtherType type,
-		size_t payloadSize) {
-	// default implementation assume an Ethernet II frame
+async::result<void> Link::sendTo(PacketBuffer packet, MacAddress to, EtherType type) {
 	using namespace arch;
-	auto buf = allocateFrame(ethernetHeaderSize + payloadSize);
+	auto header = packet.allocateHead(ethernetHeaderSize);
+	assert(header.size() == ethernetHeaderSize);
 
 	uint16_t et = static_cast<uint16_t>(type);
 	et = convert_endian<endian::big>(et);
-	std::memcpy(buf.frame.data(), to.data(), sizeof(MacAddress));
-	std::memcpy(buf.frame.subview(6).data(), deviceMac().data(),
-		sizeof(MacAddress));
-	std::memcpy(buf.frame.subview(12).data(), &et, sizeof(et));
+	std::memcpy(header.data(), to.data(), sizeof(MacAddress));
+	std::memcpy(header.data() + 6, deviceMac().data(), sizeof(MacAddress));
+	std::memcpy(header.data() + 12, &et, sizeof(et));
 
-	buf.payload = buf.frame.subview(ethernetHeaderSize);
-	return buf;
+	return send(std::move(packet));
 }
 
 unsigned int Link::iff_flags() {
@@ -199,28 +191,26 @@ public:
 		extra_iff_flags_ = IFF_LOOPBACK;
 	}
 
-	async::result<void> send(const arch::dma_buffer_view view) override {
-		arch::dma_buffer buf{nullptr, view.size()};
-		memcpy(buf.data(), view.data(), view.size());
+	async::result<void> send(PacketBuffer packet) override {
 		if (debugLoopback)
-			std::println("loopback: Sending packet (size {})", view.size());
-		queue_.put(std::move(buf));
+			std::println("loopback: Sending packet (size {})", packet.view().size());
+		queue_.put(std::move(packet));
 		co_return;
 	}
 
 	// put() only posts this coroutine to its run queue, so send() never re-enters feedPacket().
 	async::detached feedFrames() {
 		while (true) {
-			auto buf = co_await queue_.async_get();
-			assert(buf); // Since async_get() is never cancelled.
+			auto packet = co_await queue_.async_get();
+			assert(packet); // Since async_get() is never cancelled.
 			if (debugLoopback)
-				std::println("loopback: Received packet (size {})", buf->size());
-			feedPacket(*buf);
+				std::println("loopback: Received packet (size {})", packet->view().size());
+			feedPacket(packet->view());
 		}
 	}
 
 private:
-	async::queue<arch::dma_buffer, frg::stl_allocator> queue_;
+	async::queue<PacketBuffer, frg::stl_allocator> queue_;
 };
 
 } // namespace
