@@ -716,23 +716,6 @@ async fn handle_node_cnt_request(
             };
             send_response(&conversation, &resp).await
         }
-        bindings::CntReqType::NodeReadSymlink => {
-            let (resp, target) = match node.read_symlink().await {
-                Ok(target) => (bindings::SvrResponse::new(Error::Success), target),
-                Err(e) => (bindings::SvrResponse::new(e), String::new()),
-            };
-            let head = bragi::head_to_bytes(&resp)?;
-            let (send_resp, send_target) = hel::submit_async(
-                &conversation,
-                (
-                    hel::SendBuffer::new(&head),
-                    hel::SendBuffer::new(target.as_bytes()),
-                ),
-            )
-            .await?;
-            send_resp.and(send_target)?;
-            Ok(())
-        }
         bindings::CntReqType::NodeChmod => {
             let resp = match node.chmod(req.mode().unwrap_or(0)).await {
                 Ok(()) => bindings::SvrResponse::new(Error::Success),
@@ -900,6 +883,18 @@ async fn handle_traverse_links(
         )?;
     }
     Ok(())
+}
+
+async fn handle_read_symlink(
+    conversation: hel::Handle,
+    node: Arc<dyn Node>,
+    _req: bindings::ReadSymlinkRequest,
+) -> Result<(), ServeError> {
+    let resp = match node.read_symlink().await {
+        Ok(target) => bindings::ReadSymlinkResponse::new(Error::Success, target),
+        Err(e) => bindings::ReadSymlinkResponse::new(e, String::new()),
+    };
+    send_response_with_tail(&conversation, &resp).await
 }
 
 async fn handle_node_open(
@@ -1174,6 +1169,12 @@ async fn dispatch_node_request(lane: &hel::Handle, node: &Arc<dyn Node>) -> Resu
                     handle_traverse_links(conversation, node, head, tail_size)
                 },
             );
+        }
+        bindings::ReadSymlinkRequest::MESSAGE_ID => {
+            let node = node.clone();
+            parse_and_spawn(&head, conversation, move |conversation, req| {
+                handle_read_symlink(conversation, node, req)
+            })?;
         }
         bindings::NodeOpenRequest::MESSAGE_ID => {
             let node = node.clone();

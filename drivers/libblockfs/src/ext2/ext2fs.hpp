@@ -447,6 +447,10 @@ struct Inode final : BaseInode, std::enable_shared_from_this<Inode> {
 	// Callers must hold inodeMutex (exclusive).
 	void setFileSize(uint64_t size);
 
+	// Returns whether this is a symlink that stores its target in the inode instead of data blocks.
+	// Callers must hold inodeMutex (shared).
+	bool isFastSymlink();
+
 	// Callers must hold inodeMutex (shared).
 	async::result<frg::expected<protocols::fs::Error, std::optional<DirEntry>>>
 	findEntry(std::string name);

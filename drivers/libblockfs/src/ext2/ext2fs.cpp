@@ -816,6 +816,18 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::mkdir(std::s
 	co_return result.value();
 }
 
+bool Inode::isFastSymlink() {
+	if(fileType != kTypeSymlink)
+		return false;
+	// Only corrupt inodes have larger targets but no data blocks.
+	if(fileSize() > sizeof(diskInode()->data.embedded))
+		return false;
+	// Decide by the block count since old versions of libblockfs stored 60 byte targets in the inode.
+	// The block count includes the extended attribute block.
+	auto aclBlocks = diskInode()->fileAcl ? fs.blockSize / 512 : 0;
+	return diskInode()->blocks == aclBlocks;
+}
+
 async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std::string name, std::string target, uid_t uid, gid_t gid) {
 	assert(!name.empty() && name != "." && name != "..");
 
@@ -828,6 +840,10 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	if(existing.value())
 		co_return std::unexpected{protocols::fs::Error::alreadyExists};
 
+	// Linux only reads a single block and requires space for a null terminator.
+	if(target.size() >= fs.blockSize)
+		co_return std::unexpected{protocols::fs::Error::nameTooLong};
+
 	auto newNode = co_await fs.createSymlink();
 	co_await newNode->readyEvent.wait();
 
@@ -839,18 +855,11 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 	newNode->diskInode()->setOwnerGid(gid);
 	newNode->setFileSize(target.size());
 
-	if (target.size() <= 60) {
-		// fast symlink: store target in the inode itself.
+	if (target.size() < sizeof(newNode->diskInode()->data.embedded)) {
+		// fast symlink: store target in the inode itself (Linux requires space for a null terminator).
 		memcpy(newNode->diskInode()->data.embedded, target.data(), target.size());
 	} else {
-		// slow symlink: store target in data blocks.
-		auto numBlocks = (target.size() + fs.blockSize - 1) / fs.blockSize;
-		{
-			co_await newNode->blockMapMutex.async_lock();
-			frg::unique_lock newNodeBlockMapLock{frg::adopt_lock, newNode->blockMapMutex};
-			co_await fs.assignDataBlocks(newNode.get(), 0, numBlocks);
-		}
-
+		// slow symlink: store target in a data block.
 		auto newSize = (target.size() + pageMask) & ~pageMask;
 		auto resizeResult = co_await helix_ng::resizeMemory(
 		    helix::BorrowedDescriptor{newNode->backingMemory}, newSize
@@ -874,6 +883,14 @@ async::result<std::expected<DirEntry, protocols::fs::Error>> Inode::symlink(std:
 		);
 		co_await submit.async_wait();
 		HEL_CHECK(lockMemory.error());
+
+		// Assign the block only after the page was initialized. Otherwise, stale data would be read from disk.
+		// This cannot be left to writeback since isFastSymlink() depends on the block count.
+		{
+			co_await newNode->blockMapMutex.async_lock();
+			frg::unique_lock newNodeBlockMapLock{frg::adopt_lock, newNode->blockMapMutex};
+			co_await fs.assignDataBlocks(newNode.get(), 0, 1);
+		}
 
 		memcpy(newNode->fileMapping.get(), target.data(), target.size());
 
@@ -1219,8 +1236,7 @@ async::result<void> FileSystem::synchronizeFileData(Inode *inode) {
 	// Fast symlinks keep their contents in the inode instead of the page cache.
 	// In particular, a newly-created fast symlink still has a zero-sized
 	// managed memory object even though its logical size is non-zero.
-	if(inode->fileType == kTypeSymlink
-			&& size <= sizeof(inode->diskInode()->data.embedded))
+	if(inode->isFastSymlink())
 		co_return;
 
 	// Collect dirty shared mappings and wait for the managed-memory servicer

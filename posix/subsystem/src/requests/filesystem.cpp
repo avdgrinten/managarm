@@ -476,6 +476,11 @@ HandleRequest::operator()(managarm::posix::SymlinkAtRequest &&req,
 	ViewPath relativeTo;
 	smarter::shared_ptr<File, FileHandle> file;
 
+	if(req.target_path().size() >= PATH_MAX) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::NAME_TOO_LONG));
+		co_return {};
+	}
+
 	if (!req.path().size()) {
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SymlinkAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
@@ -824,7 +829,7 @@ HandleRequest::operator()(managarm::posix::RmdirRequest &&req,
 	resolver.setup(self->fsContext()->getRoot(), self->fsContext()->getWorkingDirectory(),
 			req.path(), self.get());
 
-	auto resolveResult = co_await resolver.resolve();
+	auto resolveResult = co_await resolver.resolve(resolveDontFollow);
 	if(!resolveResult) {
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RmdirResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};

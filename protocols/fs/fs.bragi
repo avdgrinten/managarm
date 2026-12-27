@@ -101,7 +101,6 @@ enum CntReqType {
 	// File node API.
 	NODE_GET_STATS = 5,
 	NODE_SYMLINK = 39,
-	NODE_READ_SYMLINK = 15,
 
 	// Primary file API.
 	FILE_POLL_STATUS = 46,
@@ -1717,6 +1716,17 @@ message UnobstructLinkRequest 179 {
 head(128):
 tail:
 	string link_name;
+}
+
+message ReadSymlinkRequest 220 {
+head(128):
+}
+
+message ReadSymlinkResponse 221 {
+head(128):
+	Errors error;
+tail:
+	string target;
 }
 
 message UnmountRequest 198 {

@@ -1715,27 +1715,6 @@ struct HandleNodeRequest {
 				FRG_CO_TRY(checkClientIpc(sendResp.error()));
 				logBragiSerializedReply(ser);
 			}
-		} else if(req.req_type() == managarm::fs::CntReqType::NODE_READ_SYMLINK) {
-			auto result = co_await node_ops->readSymlink(node);
-
-			managarm::fs::SvrResponse resp;
-			std::string link;
-			if(result) {
-				resp.set_error(managarm::fs::Errors::SUCCESS);
-				link = std::move(*result);
-			}else{
-				resp.set_error(result.error() | toFsError);
-			}
-
-			auto ser = resp.SerializeAsString();
-			auto [send_resp, send_link] = co_await helix_ng::exchangeMsgs(
-				conversation,
-				helix_ng::sendBuffer(ser.data(), ser.size()),
-				helix_ng::sendBuffer(link.data(), link.size())
-			);
-			FRG_CO_TRY(checkClientIpc(send_resp.error()));
-			FRG_CO_TRY(checkClientIpc(send_link.error()));
-			logBragiSerializedReply(ser);
 		} else if(req.req_type() == managarm::fs::CntReqType::NODE_CHMOD) {
 			auto result = co_await node_ops->chmod(node, req.mode());
 
@@ -2126,6 +2105,33 @@ struct HandleNodeRequest {
 	}
 
 	async::result<std::expected<void, DispatchError>>
+	operator()(managarm::fs::ReadSymlinkRequest &&req, helix::BorrowedDescriptor conversation,
+			bragi::preamble preamble, std::shared_ptr<void> node,
+			const NodeOperations *node_ops) {
+		id = preamble.id();
+		logBragiRequest(req);
+
+		auto result = co_await node_ops->readSymlink(node);
+
+		managarm::fs::ReadSymlinkResponse resp;
+		if(result) {
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+			resp.set_target(std::move(*result));
+		}else{
+			resp.set_error(result.error() | toFsError);
+		}
+
+		auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
+		);
+		FRG_CO_TRY(checkClientIpc(send_resp.error()));
+		FRG_CO_TRY(checkClientIpc(send_tail.error()));
+		logBragiReply(resp);
+		co_return {};
+	}
+
+	async::result<std::expected<void, DispatchError>>
 	operator()(managarm::fs::NodeOpenRequest &&req, helix::BorrowedDescriptor conversation,
 			bragi::preamble preamble, std::shared_ptr<void> node,
 			const NodeOperations *node_ops) {
@@ -2432,6 +2438,7 @@ async::detached serveNode(helix::UniqueLane lane, std::shared_ptr<void> node,
 			managarm::fs::LinkRequest,
 			managarm::fs::UnlinkRequest,
 			managarm::fs::RmdirRequest,
+			managarm::fs::ReadSymlinkRequest,
 			managarm::fs::NodeOpenRequest,
 			managarm::fs::ChownRequest,
 			managarm::fs::ObstructLinkRequest,
