@@ -11,6 +11,7 @@ constexpr arch::scalar_register<uint8_t> baudLow(0);
 constexpr arch::scalar_register<uint8_t> interruptEnable(1);
 constexpr arch::scalar_register<uint8_t> baudHigh(1);
 constexpr arch::bit_register<uint8_t> fifoControl(2);
+constexpr arch::bit_register<uint8_t> interruptIdentification(2);
 constexpr arch::bit_register<uint8_t> lineControl(3);
 constexpr arch::bit_register<uint8_t> modemControl(4);
 constexpr arch::bit_register<uint8_t> lineStatus(5);
@@ -25,6 +26,8 @@ constexpr arch::field<uint8_t, bool> dlab(7, 1);
 constexpr arch::field<uint8_t, bool> enableFifos(0, 1);
 constexpr arch::field<uint8_t, bool> clearRxFifo(1, 1);
 constexpr arch::field<uint8_t, bool> clearTxFifo(2, 1);
+
+constexpr arch::field<uint8_t, int> fifoState(6, 2);
 
 constexpr arch::field<uint8_t, bool> dtr(0, 1);
 constexpr arch::field<uint8_t, bool> rts(1, 1);
@@ -46,6 +49,9 @@ Ns16550<Space>::Ns16550(Space regs) : regs_{regs} {
 
 	// Clear and enable FIFOs.
 	regs_.store(fifoControl, enableFifos(true) | clearRxFifo(true) | clearTxFifo(true));
+	// UARTs without (working) FIFOs do not report them as enabled; working FIFOs have 16 or more entries.
+	if ((regs_.load(interruptIdentification) & fifoState) == 3)
+		txFifoSize_ = 16;
 
 	// Clear DTR + RTS.
 	regs_.store(modemControl, dtr(false) | rts(false));
@@ -53,10 +59,21 @@ Ns16550<Space>::Ns16550(Space regs) : regs_{regs} {
 
 template <typename Space>
 void Ns16550<Space>::write(char c) {
-	while (!(regs_.load(lineStatus) & txReady)) {
+	while (!tryWrite(&c, 1)) {
 		// Do nothing until the UART is ready to transmit.
 	}
-	regs_.store(data, c);
+}
+
+template <typename Space>
+size_t Ns16550<Space>::tryWrite(const char *s, size_t n) {
+	// If FIFOs are enabled, this indicates that the TX FIFO is empty.
+	if (!(regs_.load(lineStatus) & txReady))
+		return 0;
+
+	auto count = n < txFifoSize_ ? n : txFifoSize_;
+	for (size_t i = 0; i < count; ++i)
+		regs_.store(data, s[i]);
+	return count;
 }
 
 template struct Ns16550<arch::io_space>;
