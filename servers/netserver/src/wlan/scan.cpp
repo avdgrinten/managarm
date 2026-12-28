@@ -35,7 +35,7 @@ namespace nic::wlan {
 		while(channel <= channelCount2Ghz) {
 			regulatoryRules = regulatoryDatabase_.getRules(channel);
 			if(capabilities_.supportsChannel(channel) && !(regulatoryRules.flags & regulatoryDisabled)) {
-				if(co_await setChannel(channel))
+				if(co_await setChannel(channel, regulatoryRules.maxDbm))
 					break;
 			}
 
@@ -50,23 +50,28 @@ namespace nic::wlan {
 		scanState->channel.store(channel);
 		scanState->accepting.store(true);
 
-		if(!(regulatoryRules.flags & regulatoryPassive)) {
-			// TODO: send probe request
-		}
+		if(!(regulatoryRules.flags & regulatoryPassive))
+			(void)co_await sendWlanPacket(makeProbeRequest_(channel));
 
 		async::detach(scanNextChannel_(self, channel + 1, 120'000'000));
 	}
 
-	std::expected<void, Error> Link::scan() {
+	async::result<std::expected<void, Error>> Link::scan() {
 		State expectedState = State::down;
 		if(!state_.compare_exchange_strong(expectedState, State::scanning))
-			return std::unexpected{Error::busy};
+			co_return std::unexpected{Error::busy};
+
+		auto setRateResult = co_await setRate(capabilities_.rates._Find_first());
+		if(!setRateResult) {
+			state_.store(State::down);
+			co_return setRateResult;
+		}
 
 		bssCache_.clear();
 		scanState_.store(std::make_shared<ScanState>());
 
 		async::detach(scanNextChannel_(self_(), 1, 0));
-		return {};
+		co_return {};
 	}
 
 } // namespace nic::wlan

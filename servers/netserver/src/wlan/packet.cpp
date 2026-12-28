@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <netserver/wlan.hpp>
 #include <utility>
+#include <vector>
 
 namespace {
 	bool addressedTo(nic::wlan::Header &header, nic::MacAddress &mac) {
@@ -62,6 +64,54 @@ void Link::processWlanPacket(std::span<uint8_t> packet) {
 			processDataPacket_(header);
 			break;
 	}
+}
+
+PacketBuffer Link::makeProbeRequest_(int channel) {
+	std::vector<uint8_t> rates;
+	for(size_t rate = 0; rate < capabilities_.rates.size(); ++rate) {
+		if(capabilities_.rates.test(rate))
+			rates.push_back(rate);
+	}
+
+	constexpr size_t supportedRatesLength = 8;
+	auto supportedRates = std::span{rates}.first(std::min(rates.size(), supportedRatesLength));
+	auto extendedRates = std::span{rates}.subspan(supportedRates.size());
+
+	std::vector<uint8_t> elements;
+	auto appendElement = [&elements](ElementId id, std::span<const uint8_t> body) {
+		elements.push_back(static_cast<uint8_t>(id));
+		elements.push_back(body.size());
+		elements.insert(elements.end(), body.begin(), body.end());
+	};
+
+	appendElement(ElementId::ssid, {});
+	appendElement(ElementId::supportedRates, supportedRates);
+	if(!extendedRates.empty())
+		appendElement(ElementId::extendedSupportedRates, extendedRates);
+	uint8_t channelBody[] = {static_cast<uint8_t>(channel)};
+	appendElement(ElementId::channel, channelBody);
+
+	MacAddress broadcast{{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
+
+	Header header;
+	header.frameControl = Header::fcType(Header::Type::management)
+		| Header::fcManagementSubtype(Header::Subtype::Management::probeRequest);
+	header.addresses[0] = broadcast;
+	header.addresses[1] = mac_;
+	header.addresses[2] = broadcast;
+	// TODO handle sequences
+
+	auto headerSize = header.size().value();
+	auto packet = allocatePacket(headerSize + elements.size());
+
+	auto body = packet.allocate(elements.size());
+	assert(body.size() == elements.size());
+	memcpy(body.data(), elements.data(), elements.size());
+
+	auto serializeResult = header.serialize(packet.allocate(headerSize));
+	assert(serializeResult);
+
+	return packet;
 }
 
 std::expected<void, Error> BssCapabilities::fromPacket(Header &packet) {

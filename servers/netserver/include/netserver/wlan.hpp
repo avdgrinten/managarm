@@ -169,6 +169,7 @@ struct LinkCapabilities {
 	}
 
 	std::bitset<channelCount2Ghz> channels;
+	std::bitset<128> rates;
 };
 
 class Link : public nic::Link {
@@ -178,10 +179,12 @@ public:
 		configureName("wlan");
 	}
 
-	std::expected<void, Error> scan();
+	async::result<std::expected<void, Error>> scan();
 
 protected:
-	virtual async::result<std::expected<void, Error>> setChannel(int channel) = 0;
+	virtual async::result<std::expected<void, Error>> setChannel(int channel, int maxDbm) = 0;
+	virtual async::result<std::expected<void, Error>> setRate(int rate) = 0;
+	virtual async::result<std::expected<void, Error>> sendWlanPacket(PacketBuffer packet) = 0;
 	void processWlanPacket(std::span<uint8_t> packet);
 
 private:
@@ -204,6 +207,8 @@ private:
 
 	void processDataPacket_(Header &header);
 	void processManagementPacket_(Header &header);
+
+	PacketBuffer makeProbeRequest_(int channel);
 
 	LinkCapabilities capabilities_;
 	std::atomic<State> state_;
