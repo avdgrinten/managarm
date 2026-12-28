@@ -15,6 +15,8 @@ src = [
 	'src/netlink/netlink.cpp',
 	'src/netlink/packets.cpp',
 	'src/netlink/queries.cpp',
+	'src/wlan/authentication.cpp',
+	'src/wlan/link.cpp',
 	'src/wlan/packet.cpp',
 	'src/wlan/scan.cpp',
 ]

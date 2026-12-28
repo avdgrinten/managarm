@@ -32,7 +32,7 @@ void Link::processDataPacket_(Header &) {
 	return;
 }
 
-void Link::processManagementPacket_(Header &header) {
+void Link::processManagementPacket_(Header &header, std::span<uint8_t> packet) {
 	switch(header.frameControl & Header::fcManagementSubtype) {
 		case Header::Subtype::Management::probeResponse:
 		case Header::Subtype::Management::beacon: {
@@ -41,6 +41,14 @@ void Link::processManagementPacket_(Header &header) {
 				return;
 
 			processScanResult_(header, bssCapabilities);
+			break;
+		}
+		case Header::Subtype::Management::authentication: {
+			AuthenticationData authData;
+			if(!authData.fromPacket(header))
+				return;
+
+			processAuthResult_(header, packet, authData);
 			break;
 		}
 		default:
@@ -58,7 +66,7 @@ void Link::processWlanPacket(std::span<uint8_t> packet) {
 
 	switch(header.frameControl & Header::fcType) {
 		case Header::Type::management:
-			processManagementPacket_(header);
+			processManagementPacket_(header, packet);
 			break;
 		case Header::Type::data:
 			processDataPacket_(header);
@@ -114,6 +122,33 @@ PacketBuffer Link::makeProbeRequest_(int channel) {
 	return packet;
 }
 
+PacketBuffer Link::makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData &authData) {
+	auto bodySize = 6 + authData.extraIEs.size();
+
+	Header header;
+	header.frameControl = Header::fcType(Header::Type::management)
+		| Header::fcManagementSubtype(Header::Subtype::Management::authentication);
+	header.addresses[0] = bss->address;
+	header.addresses[1] = mac_;
+	header.addresses[2] = bss->address;
+	// TODO handle sequences
+
+	auto headerSize = header.size().value();
+	auto packet = allocatePacket(headerSize + bodySize);
+
+	auto body = packet.allocate(bodySize);
+	assert(body.size() == bodySize);
+	putLe16(body, 0, arch::bit_value<uint16_t>{static_cast<uint16_t>(authData.algorithm)});
+	putLe16(body, 2, arch::bit_value<uint16_t>{static_cast<uint16_t>(authData.transaction)});
+	putLe16(body, 4, arch::bit_value<uint16_t>{static_cast<uint16_t>(authData.status)});
+	std::ranges::copy(authData.extraIEs, body.subspan(6).begin());
+
+	auto serializeResult = header.serialize(packet.allocate(headerSize));
+	assert(serializeResult);
+
+	return packet;
+}
+
 std::expected<void, Error> BssCapabilities::fromPacket(Header &packet) {
 	constexpr size_t ssidLength = 32;
 
@@ -156,6 +191,19 @@ std::expected<void, Error> BssCapabilities::fromPacket(Header &packet) {
 				break;
 		}
 	}
+
+	return {};
+}
+
+std::expected<void, Error> AuthenticationData::fromPacket(Header &packet) {
+	auto data = packet.data;
+	if(data.size() < 6)
+		return std::unexpected{Error::malformed};
+
+	algorithm = static_cast<AuthAlgorithm>(static_cast<uint16_t>(getLe16(data, 0)));
+	transaction = static_cast<uint16_t>(getLe16(data, 2));
+	status = static_cast<uint16_t>(getLe16(data, 4));
+	extraIEs = data.subspan(6);
 
 	return {};
 }

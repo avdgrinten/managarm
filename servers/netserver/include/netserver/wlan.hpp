@@ -172,6 +172,19 @@ struct LinkCapabilities {
 	std::bitset<128> rates;
 };
 
+enum class AuthAlgorithm {
+	open = 0
+};
+
+struct AuthenticationData {
+	[[nodiscard]] std::expected<void, Error> fromPacket(Header &packet);
+
+	AuthAlgorithm algorithm;
+	int transaction;
+	int status;
+	std::span<uint8_t> extraIEs;
+};
+
 class Link : public nic::Link {
 public:
 	Link(unsigned int mtu, arch::dma_pool *dmaPool, LinkCapabilities capabilities)
@@ -180,6 +193,7 @@ public:
 	}
 
 	async::result<std::expected<void, Error>> scan();
+	async::result<std::expected<void, Error>> authenticate(std::shared_ptr<Bss> bss, AuthenticationData &authData);
 
 protected:
 	virtual async::result<std::expected<void, Error>> setChannel(int channel, int maxDbm) = 0;
@@ -190,7 +204,8 @@ protected:
 private:
 	enum class State {
 		down,
-		scanning
+		scanning,
+		authenticating
 	};
 
 	struct ScanState {
@@ -198,23 +213,34 @@ private:
 		std::atomic<bool> accepting = false;
 	};
 
+	struct AuthState {
+		std::shared_ptr<Bss> bss;
+		AuthAlgorithm authAlgorithm = AuthAlgorithm::open;
+		int authTransaction = 0;
+	};
+
 	std::shared_ptr<Link> self_() {
 		return std::static_pointer_cast<Link>(shared_from_this());
 	}
 
+	async::result<std::expected<void, Error>> tuneTo_(std::shared_ptr<Bss> bss);
+
 	async::result<void> scanNextChannel_(std::shared_ptr<Link> self, int channel, uint64_t nsWait);
 	void processScanResult_(Header &header, BssCapabilities &bssCapabilities);
+	void processAuthResult_(Header &header, std::span<uint8_t> packet, AuthenticationData &authData);
 
 	void processDataPacket_(Header &header);
-	void processManagementPacket_(Header &header);
+	void processManagementPacket_(Header &header, std::span<uint8_t> packet);
 
 	PacketBuffer makeProbeRequest_(int channel);
+	PacketBuffer makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData &authData);
 
 	LinkCapabilities capabilities_;
 	std::atomic<State> state_;
 	RegulatoryDatabase regulatoryDatabase_;
 	BssCache bssCache_{1000};
 	std::atomic<std::shared_ptr<ScanState>> scanState_;
+	std::atomic<std::shared_ptr<AuthState>> authState_;
 };
 
 } // namespace nic::wlan
