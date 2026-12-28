@@ -53,7 +53,9 @@ namespace {
 	// Detects whether the context that holds the active ticket is stuck.
 	struct StallDetector {
 		// This must be long enough for a single access.
-		// Longer delays are possible (e.g., if the hypervisor preempts the CPU) but rare.
+		// Longer delays are possible (e.g., if the drain fiber or the entire CPU is preempted).
+		// However, waiting for them is not always an option: an IRQ handler that interrupted the
+		// drain fiber may spin on a lock that we hold.
 		static constexpr uint64_t maxNanos = 10'000'000;
 		// Used if there is no clock (yet).
 		static constexpr uint64_t maxSpins = UINT64_C(1) << 20;
@@ -80,7 +82,6 @@ namespace {
 		uint64_t since_{0};
 	};
 
-	// Assumption: !intsAreEnabled().
 	// Returns false if there are no records or if the ticket was revoked.
 	bool emitLogFromRing(LogTicket &ticket) {
 		if (!ticket.isActive())
@@ -97,6 +98,7 @@ namespace {
 
 		if (actualSize < sizeof(LogMetadata))
 			panic();
+		// Scheduling may be enabled here but this is fine since LogHandlers are never destroyed.
 		auto dispatch = [&] (frg::string_view record) {
 			for (const auto &it : globalLogList) {
 				if (ticket.isUrgent())
@@ -126,7 +128,6 @@ namespace {
 		return true;
 	}
 
-	// Assumption: !intsAreEnabled().
 	// Returns false if the ticket was revoked, i.e., if the LogHandlers must be flushed again.
 	bool flushLogHandlers(LogTicket &ticket) {
 		if (!ticket.isActive())
@@ -189,7 +190,6 @@ namespace {
 					mustWake = false;
 				}
 
-				StatelessIrqLock irqLock;
 				LogTicket ticket;
 
 				if (emitLogFromRing(ticket)) {

@@ -14,14 +14,16 @@ namespace thor {
 // * Pending: the context waits until all prior tickets are expired or revoked.
 // * Active: the context may access the hardware. At most one ticket is active at any time.
 // * Revoked: a later ticket became active before the context was done.
-//   This only happens if the context cannot make progress since it was interrupted by the context
-//   of the later ticket, or if it did not make progress for some time.
+//   This only happens if the context cannot make progress since it was interrupted (or preempted)
+//   by the context of the later ticket, or if it did not make progress for some time.
 // * Expired: the context is done.
 //
 // Contexts that hold tickets on the same CPU must be strictly nested.
 struct LogTicket {
 	// Obtains a ticket and waits until it is active (or revoked).
-	// Precondition: !intsAreEnabled().
+	// Precondition: !intsAreEnabled(), except in the log drain fiber.
+	//               The fiber is pinned to its CPU. If it is preempted while it holds a ticket, all other
+	//               contexts expire their tickets before it can run again, i.e., tickets are still nested.
 	LogTicket();
 
 	LogTicket(const LogTicket &) = delete;
