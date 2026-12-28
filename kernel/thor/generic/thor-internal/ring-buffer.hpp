@@ -60,6 +60,7 @@ struct LogRingBuffer {
 			// Invalidate the ring *before* writing to it.
 			assert(!(invalPtr & (recordAlign - 1)));
 			tailPtr_.store(invalPtr, std::memory_order_release);
+			std::atomic_thread_fence(std::memory_order_release);
 
 			// Copy to the ring.
 			auto recordOffset = enqPtr & (ringSize_ - 1);
@@ -101,7 +102,8 @@ struct LogRingBuffer {
 
 	tryAgain:
 		// Find a valid position to dequeue from.
-		auto beforePtr = tailPtr_.load(std::memory_order_relaxed);
+		// Synchronize with the producer since the head that we load below must not be before the tail.
+		auto beforePtr = tailPtr_.load(std::memory_order_acquire);
 		if(deqPtr < beforePtr)
 			deqPtr = beforePtr;
 
@@ -126,7 +128,8 @@ struct LogRingBuffer {
 		memcpy(p + preWrapSize, buffer_, chunkSize - preWrapSize);
 
 		// Validate the data *after* copying.
-		auto afterPtr = tailPtr_.load(std::memory_order_acquire);
+		std::atomic_thread_fence(std::memory_order_acquire);
+		auto afterPtr = tailPtr_.load(std::memory_order_relaxed);
 		if(deqPtr < afterPtr)
 			goto tryAgain;
 
@@ -287,8 +290,10 @@ struct ReentrantRecordRing {
 
 			// Invalidate the ring *before* writing to it.
 			assert(!(invalPtr & (recordAlign - 1)));
+			std::atomic_thread_fence(std::memory_order_release);
 			if (!iseqStore64(&tailPtr_, invalPtr))
 				return false;
+			std::atomic_thread_fence(std::memory_order_release);
 
 			// Copy to the ring.
 			auto recordOffset = enqPtr & (ringSize - 1);
@@ -305,6 +310,7 @@ struct ReentrantRecordRing {
 
 			// Commit the operation *after* writing to the ring.
 			auto commitPtr = enqPtr + effectiveSize(recordSize);
+			std::atomic_thread_fence(std::memory_order_release);
 			if (!iseqStore64(&headPtr_, commitPtr))
 				return false;
 
@@ -328,7 +334,8 @@ struct ReentrantRecordRing {
 
 	tryAgain:
 		// Find a valid position to dequeue from.
-		auto beforePtr = tailRef.load(std::memory_order_relaxed);
+		// Synchronize with the producer since the head that we load below must not be before the tail.
+		auto beforePtr = tailRef.load(std::memory_order_acquire);
 		if(deqPtr < beforePtr)
 			deqPtr = beforePtr;
 
@@ -353,7 +360,8 @@ struct ReentrantRecordRing {
 		memcpy(p + preWrapSize, buffer_, chunkSize - preWrapSize);
 
 		// Validate the data *after* copying.
-		auto afterPtr = tailRef.load(std::memory_order_acquire);
+		std::atomic_thread_fence(std::memory_order_acquire);
+		auto afterPtr = tailRef.load(std::memory_order_relaxed);
 		if(deqPtr < afterPtr)
 			goto tryAgain;
 
