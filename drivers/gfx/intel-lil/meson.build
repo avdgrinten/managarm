@@ -8,6 +8,7 @@ src = files(
 	'src/gfx.cpp',
 	'src/main.cpp',
 	'src/imports.cpp',
+	'src/lil-wq.cpp',
 )
 
 executable('gfx_intel_lil', src,

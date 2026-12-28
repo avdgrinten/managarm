@@ -117,6 +117,9 @@ void lil_log(enum LilLogType type, const char *fmt, ...) {
 		case WARNING:
 			printf("\e[33mlil: ");
 			break;
+		case NOTICE:
+			printf("lil: ");
+			break;
 		case INFO:
 			if(logLilVerbose) {
 				printf("lil: ");
