@@ -2,6 +2,7 @@
 #include <arch/io_space.hpp>
 #include <arch/register.hpp>
 #include <thor-internal/arch/debug.hpp>
+#include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 
 namespace thor {
@@ -71,9 +72,9 @@ static initgraph::Task registerBootSerialTask{&globalInitEngine, "x86.register-b
 	}
 };
 
-void PIOLogHandler::emit(frg::string_view record) {
+void PIOLogHandler::emit(LogTicket &ticket, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	Writer writer{this};
+	Writer writer{this, &ticket};
 	auto csiSent = writer.setPriority(md.severity);
 	writer.printString(msg);
 	if (csiSent)
@@ -82,9 +83,9 @@ void PIOLogHandler::emit(frg::string_view record) {
 	writer.flushSerial();
 }
 
-void PIOLogHandler::emitUrgent(frg::string_view record) {
+void PIOLogHandler::emitUrgent(LogTicket &ticket, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	Writer writer{this};
+	Writer writer{this, &ticket};
 	auto csiSent = writer.setPriority(md.severity);
 	writer.printString("URGENT: ");
 	writer.printString(msg);
@@ -100,15 +101,18 @@ void PIOLogHandler::Writer::flushSerial() {
 
 	auto count = serialBufferIndex;
 	serialBufferIndex = 0;
-	// Output is lost while the UART is suspended.
-	if (handler->isSuspended())
-		return;
 
 	auto base = arch::global_io.subspace(0x3F8);
-	while(!(base.load(lineStatus) & txReady)) {
+	ticket->pollAccess([&] {
+		// Output is lost while the UART is suspended.
+		if (handler->isSuspended())
+			return true;
 		// do nothing until the UART is ready to transmit.
-	}
-	base.store_iterative(data, serialBuffer.data(), count);
+		if(!(base.load(lineStatus) & txReady))
+			return false;
+		base.store_iterative(data, serialBuffer.data(), count);
+		return true;
+	});
 }
 
 void PIOLogHandler::Writer::printString(frg::string_view str) {
@@ -131,7 +135,7 @@ void PIOLogHandler::Writer::printChar(char c) {
 
 	if(debugToBochs) {
 		auto base = arch::global_io.subspace(0xE9);
-		base.store(data, c);
+		ticket->access([&] { base.store(data, c); });
 	}
 }
 

@@ -56,8 +56,8 @@ struct PIOLogHandler final : LogHandler, KernelDevice {
 	constexpr PIOLogHandler()
 	: KernelDevice{"boot-serial"} { }
 
-	void emit(frg::string_view record) override;
-	void emitUrgent(frg::string_view record) override;
+	void emit(LogTicket &ticket, frg::string_view record) override;
+	void emitUrgent(LogTicket &ticket, frg::string_view record) override;
 
 private:
 	// Outputs a single record. This lives on the stack since emitUrgent() can interrupt emit().
@@ -69,6 +69,7 @@ private:
 		void flushSerial();
 
 		PIOLogHandler *handler;
+		LogTicket *ticket;
 		size_t serialBufferIndex{0};
 		std::array<uint8_t, 16> serialBuffer{};
 	};

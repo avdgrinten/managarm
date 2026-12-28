@@ -3,6 +3,7 @@
 #include <eir/interface.hpp>
 #include <thor-internal/arch/debug.hpp>
 #include <thor-internal/elf-notes.hpp>
+#include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 #include <uart/uart.hpp>
 
@@ -43,38 +44,44 @@ static initgraph::Task registerBootUartTask{&globalInitEngine, "arm.register-boo
 	}
 };
 
-void UartLogHandler::emit(frg::string_view record) {
+void UartLogHandler::emit(LogTicket &ticket, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	print(msg);
+	print(ticket, msg);
 }
 
-void UartLogHandler::emitUrgent(frg::string_view record) {
+void UartLogHandler::emitUrgent(LogTicket &ticket, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	print("URGENT: ", false);
-	print(msg);
+	print(ticket, "URGENT: ", false);
+	print(ticket, msg);
 }
 
-void UartLogHandler::print(frg::string_view line, bool printNL) {
-	// Output is lost while the UART is suspended.
-	if (isSuspended())
-		return;
+void UartLogHandler::print(LogTicket &ticket, frg::string_view line, bool printNL) {
 	std::visit(
 	    frg::overloaded{
 	        [](std::monostate) { __builtin_trap(); },
 	        [&](auto &inner) {
-		        for (size_t i = 0; i < line.size(); ++i) {
-			        auto c = line[i];
-			        if (c == '\n') {
-				        inner.write('\r');
-				        inner.write('\n');
-			        } else {
-				        inner.write(c);
-			        }
+		        auto write = [&](frg::string_view s) {
+			        size_t written = 0;
+			        ticket.pollAccess([&] {
+				        // Output is lost while the UART is suspended.
+				        if (isSuspended())
+					        return true;
+				        written += inner.tryWrite(s.data() + written, s.size() - written);
+				        return written == s.size();
+			        });
+		        };
+
+		        while (true) {
+			        auto i = line.find_first('\n');
+			        if (i == size_t(-1))
+				        break;
+			        write(line.sub_string(0, i));
+			        write("\r\n");
+			        line = line.sub_string(i + 1, line.size() - i - 1);
 		        }
-		        if (printNL) {
-			        inner.write('\r');
-			        inner.write('\n');
-		        }
+		        write(line);
+		        if (printNL)
+			        write("\r\n");
 	        }
 	    },
 	    *uart_

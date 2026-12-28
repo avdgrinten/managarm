@@ -62,28 +62,28 @@ namespace {
 		return true;
 	}
 
-	bool emitLogFromRing() {
-		return dispatchLogFromRing([] (frg::string_view record) {
+	bool emitLogFromRing(LogTicket &ticket) {
+		return dispatchLogFromRing([&] (frg::string_view record) {
 			for (const auto &it : globalLogList)
-				it->emit(record);
+				it->emit(ticket, record);
 		});
 	}
 
-	bool emitUrgentLogFromRing() {
-		return dispatchLogFromRing([] (frg::string_view record) {
+	bool emitUrgentLogFromRing(LogTicket &ticket) {
+		return dispatchLogFromRing([&] (frg::string_view record) {
 			for (const auto &it : globalLogList)
-				it->emitUrgent(record);
+				it->emitUrgent(ticket, record);
 		});
 	}
 
-	void flushLogHandlers() {
+	void flushLogHandlers(LogTicket &ticket) {
 		for (const auto &it : globalLogList)
-			it->flush();
+			it->flush(ticket);
 	}
 
-	void flushUrgentLogHandlers() {
+	void flushUrgentLogHandlers(LogTicket &ticket) {
 		for (const auto &it : globalLogList)
-			it->flushUrgent();
+			it->flushUrgent(ticket);
 	}
 
 	// ----------------------------------------------------------------------------------
@@ -120,14 +120,15 @@ namespace {
 
 				StatelessIrqLock irqLock;
 				auto emitLock = frg::guard(&emitMutex);
+				LogTicket ticket;
 
-				if (emitLogFromRing()) {
+				if (emitLogFromRing(ticket)) {
 					// Flush every few records.
 					// Without this, the screen may not be updated for extended periods of time
 					// while the system is emitting a lot of logs.
 					++sinceFlush;
 					if (sinceFlush >= recordsBeforeFlush) {
-						flushLogHandlers();
+						flushLogHandlers(ticket);
 						sinceFlush = 0;
 						mustWake = true;
 					}
@@ -135,7 +136,7 @@ namespace {
 				} else {
 					// Flush before we sleep again in the even above.
 					if (sinceFlush) {
-						flushLogHandlers();
+						flushLogHandlers(ticket);
 						sinceFlush = 0;
 					}
 					mustWake = true;
@@ -195,36 +196,39 @@ void postLogRecord(frg::string_view record, bool expedited) {
 	if (!useThreaded || expedited || syncLog.load(std::memory_order_relaxed)) {
 		// We are emitting all remaining events here anyway (without releasing the lock),
 		// so flushing in between records offers little advantages. Simply flush at the end.
+		LogTicket ticket;
 		bool reentrant{emitMutex.owner() == getCpuData()};
 		if (!reentrant) {
 			auto emitLock = frg::guard(&emitMutex);
 
 			while (true) {
-				if (!emitLogFromRing())
+				if (!emitLogFromRing(ticket))
 					break;
 			}
-			flushLogHandlers();
+			flushLogHandlers(ticket);
 		} else {
 			while (true) {
-				if (!emitUrgentLogFromRing())
+				if (!emitUrgentLogFromRing(ticket))
 					break;
 			}
-			flushUrgentLogHandlers();
+			flushUrgentLogHandlers(ticket);
 		}
 	}
 }
 
 void emitLogOnPanic() {
-	while(emitUrgentLogFromRing())
+	LogTicket ticket;
+	while(emitUrgentLogFromRing(ticket))
 		;
-	flushUrgentLogHandlers();
+	flushUrgentLogHandlers(ticket);
 }
 
 void flushLogHandler(LogHandler *handler) {
 	StatelessIrqLock irqLock;
 	auto emitLock = frg::guard(&emitMutex);
 
-	handler->flush();
+	LogTicket ticket;
+	handler->flush(ticket);
 }
 
 coroutine<void> waitForLog(uint64_t deqPtr) {

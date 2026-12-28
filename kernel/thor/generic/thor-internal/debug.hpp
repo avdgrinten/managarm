@@ -53,6 +53,8 @@ inline frg::tuple<LogMetadata, frg::string_view> destructureLogRecord(frg::strin
 	return {md, msg};
 }
 
+struct LogTicket;
+
 // Synchronous logging sink.
 //
 // Thread safety
@@ -62,6 +64,7 @@ inline frg::tuple<LogMetadata, frg::string_view> destructureLogRecord(frg::strin
 // on kernel infrastructure that takes locks.
 // Logging sinks that make use of extensive kernel infrastructure should perform their work
 // on a kernel thread instead.
+// All hardware accesses must go through LogTicket::access().
 //
 // Log messages
 // ---
@@ -72,13 +75,13 @@ struct LogHandler {
 	//
 	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
-	virtual void emit(frg::string_view record) = 0;
+	virtual void emit(LogTicket &ticket, frg::string_view record) = 0;
 
 	// Called after a batch of emit() calls to allow the handler to flush/redraw.
 	//
 	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
-	virtual void flush() {}
+	virtual void flush(LogTicket &) {}
 
 	// Like emit() for logs urgent messages.
 	// There is no default implementation since calling emit() here would break its serialization.
@@ -86,7 +89,7 @@ struct LogHandler {
 	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
 	// emitUrgent() may be called in an exception or NMI while an outer frame is currently
 	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
-	virtual void emitUrgent(frg::string_view record) = 0;
+	virtual void emitUrgent(LogTicket &ticket, frg::string_view record) = 0;
 
 	// Like flush() but for the urgent path.
 	// Handlers that override flush() also need to override this function.
@@ -94,7 +97,7 @@ struct LogHandler {
 	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
 	// flushUrgent() may be called in an exception or NMI while an outer frame is currently
 	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
-	virtual void flushUrgent() {}
+	virtual void flushUrgent(LogTicket &) {}
 
 	frg::intrusive_rcu_list_hook<LogHandler> hook;
 
