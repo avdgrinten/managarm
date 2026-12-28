@@ -36,6 +36,9 @@ namespace {
 	// can race with this.
 	constinit std::atomic<uint64_t> emitSeq{0};
 
+	// Set while a record is emitted, i.e., while LogHandlers may be in the middle of a line.
+	constinit std::atomic<bool> midRecord{false};
+
 	// The variables below determine the states of all LogTickets.
 	// A ticket is pending if its number is above servingTicket and active if its number is equal to
 	// servingTicket. Otherwise, it is revoked or expired.
@@ -80,6 +83,9 @@ namespace {
 	// Assumption: !intsAreEnabled().
 	// Returns false if there are no records or if the ticket was revoked.
 	bool emitLogFromRing(LogTicket &ticket) {
+		if (!ticket.isActive())
+			return false;
+
 		// If the ticket is revoked, we can observe the emitSeq of a later ticket. Pairs with the CAS below
 		// such that we also observe a head of the log ring that is not before emitSeq.
 		auto seq = emitSeq.load(std::memory_order_acquire);
@@ -91,17 +97,26 @@ namespace {
 
 		if (actualSize < sizeof(LogMetadata))
 			panic();
-		frg::string_view record{buffer, actualSize};
-		for (const auto &it : globalLogList) {
-			if (ticket.isUrgent())
-				it->emitUrgent(ticket, record);
-			else
-				it->emit(ticket, record);
+		auto dispatch = [&] (frg::string_view record) {
+			for (const auto &it : globalLogList) {
+				if (ticket.isUrgent())
+					it->emitUrgent(ticket, record);
+				else
+					it->emit(ticket, record);
+			}
+		};
+
+		// Terminate the line of a context whose ticket was revoked by emitting an empty record.
+		if (midRecord.exchange(true, std::memory_order_relaxed)) {
+			LogMetadata md{.severity = Severity::info};
+			dispatch({reinterpret_cast<const char *>(&md), sizeof(LogMetadata)});
 		}
+		dispatch({buffer, actualSize});
 
 		// The LogHandlers may have dropped (parts of) the record, so it must be emitted again.
 		if (!ticket.isActive())
 			return false;
+		midRecord.store(false, std::memory_order_relaxed);
 
 		// Do a CAS since the ticket may be revoked at this point,
 		// i.e., another context may have emitted more logs in the meantime.
