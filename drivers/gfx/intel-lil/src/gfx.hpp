@@ -11,6 +11,15 @@
 
 #include <lil/intel.h>
 
+#include "lil-wq.hpp"
+
+// The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
+// caches, so scanout is uncached.
+inline constexpr uint8_t patCoherent = 2;
+inline constexpr uint8_t patUncached = 3;
+
+const char *lilErrorName(LilError err);
+
 struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevice> {
 	std::unique_ptr<drm_core::Configuration> createConfiguration() override;
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> createDumb(uint32_t width,
@@ -26,6 +35,8 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 
 private:
 	protocols::hw::Device _hwDevice;
+	// The GPU address space of the GTT. Without an aperture, buffers for scanout get the first 2 GiB,
+	// as lil uses what follows.
 	range_allocator _vramAllocator;
 	LilGpu *_gpu;
 	uint16_t _pchDevId;
@@ -36,6 +47,41 @@ private:
 	arch::dma_buffer gttScratch_;
 	// The address that unused GTT entries point to.
 	uintptr_t gttScratchPhys_ = 0;
+
+	// Memory that lil uses for the GT or for page tables.
+	struct GtMemory {
+		helix::UniqueDescriptor memory;
+		arch::imported_dma_buffer pages;
+		std::vector<LilDmaRun> runs;
+
+		LilMemory forLil() const;
+	};
+
+	// The flags are those of helAllocateMemory().
+	async::result<GtMemory> allocateGtMemory(size_t size, uint32_t flags);
+	std::vector<LilDmaRun> dmaRunsOf(arch::dma_buffer_view view);
+	// Gives lil memory for at least that many page tables.
+	async::result<void> addPageTables(size_t count);
+
+	// Lets lil start the GT, without which the GPU can only be used for the display.
+	async::result<void> startGt();
+	async::detached handleInterrupts(helix::UniqueDescriptor irq);
+
+	// Whether the engines can be used.
+	bool gtUsable_ = false;
+	// Notices with the first operation that the GT has failed, as lil reports it later than that.
+	LilError checkGt(LilError status) {
+		if (status == LIL_GT_FAILED)
+			gtUsable_ = false;
+		return status;
+	}
+
+	LilWq gtWq_;
+	LilGt *gt_ = nullptr;
+	// What lil and the engines use from startGt() on.
+	GtMemory gtMemory_;
+	GtMemory gtFaultQueues_;
+	std::vector<GtMemory> pageTables_;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {

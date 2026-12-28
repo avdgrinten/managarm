@@ -47,11 +47,6 @@ constexpr uint32_t opaqueFormat(uint32_t format) {
 	}
 }
 
-// The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
-// caches, so scanout is uncached.
-constexpr uint8_t patCoherent = 2;
-constexpr uint8_t patUncached = 3;
-
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
 constexpr int lilSyncNegative = 1;
@@ -84,6 +79,8 @@ drm_mode_modeinfo toDrmMode(const LilModeInfo &lil) {
 	return r;
 }
 
+} // namespace
+
 const char *lilErrorName(LilError err) {
 	switch (err) {
 		case LIL_SUCCESS:
@@ -96,11 +93,15 @@ const char *lilErrorName(LilError err) {
 			return "out of display resources";
 		case LIL_UNSUPPORTED:
 			return "unsupported";
+		case LIL_BUSY:
+			return "busy";
+		case LIL_BANNED:
+			return "banned";
+		case LIL_GT_FAILED:
+			return "the GT has failed";
 	}
 	return "unknown error";
 }
-
-} // namespace
 
 bool operator==(const LilModeInfo &lil, const drm_mode_modeinfo &drm) {
 	return lil.clock == drm.clock && lil.hactive == drm.hdisplay
@@ -147,8 +148,8 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 		buffer_space = pci_info.barInfo[2].length;
 	} else {
 		// Without an aperture, buffers can use the GPU address space that the GTT covers, up to
-		// the range that xe leaves to the GuC.
-		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, 0xFEE0'0000);
+		// what lil uses for the GT.
+		buffer_space = std::min<size_t>((_gpu->gtt_size / 8) << 12, 0x8000'0000);
 	}
 	assert(buffer_space >= kHelPageSize);
 	auto buffer_order = static_cast<unsigned int>(std::bit_width(buffer_space) - 1);
@@ -165,6 +166,8 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	for (size_t i = 0; i < _gpu->gtt_size / 8; i++) {
 		_gpu->vmem_map(_gpu, phys, i << 12, patCoherent);
 	}
+
+	co_await startGt();
 
 	for (size_t i = 0; i < _gpu->num_connectors; i++) {
 		LilConnector *lil_con = &_gpu->connectors[i];

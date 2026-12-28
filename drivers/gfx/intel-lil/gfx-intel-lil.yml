@@ -1,6 +1,8 @@
 
 name: gfx-intel-lil
 exec: /usr/bin/gfx_intel_lil
+files:
+  - /usr/lib/firmware/xe/*_guc_*.bin
 owned_tokens:
   # The VGA sequencer ports are legacy PIO that is not exposed as a PCI BAR.
   - 'access:thor.hardware'
