@@ -87,6 +87,7 @@ private:
 };
 
 void postLogRecord(frg::string_view record, bool expedited);
+// Once the log drain fiber is running, this returns before the handler is flushed.
 void flushLogHandler(LogHandler *handler);
 // Emits the records that remain in the log ring.
 // This is called on panic after other CPUs were halted (potentially while they held LogTickets).

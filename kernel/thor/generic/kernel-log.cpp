@@ -176,6 +176,16 @@ namespace {
 	// Set by thor.sync-log. The drain fiber still runs to wake up waitForLog() consumers.
 	constinit std::atomic<bool> syncLog{false};
 
+	// Set if the drain fiber must flush the LogHandlers even if there are no new records.
+	constinit std::atomic<bool> flushRequested{false};
+
+	// Returns true if the current CPU can raise drainEvent.
+	// Assumption: !intsAreEnabled().
+	bool canWakeDrain() {
+		return drainOnline.load(std::memory_order_relaxed)
+				&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	}
+
 	void runLogDrain() {
 		drainOnline.store(true, std::memory_order_relaxed);
 
@@ -210,6 +220,10 @@ namespace {
 					}
 					continue;
 				} else {
+					// Handle this like a new record, i.e., the request stays pending if our ticket is revoked.
+					if (flushRequested.exchange(false, std::memory_order_acquire))
+						++sinceFlush;
+
 					// Flush before we sleep again in the even above.
 					if (sinceFlush && flushLogHandlers(ticket))
 						sinceFlush = 0;
@@ -330,8 +344,7 @@ void postLogRecord(frg::string_view record, bool expedited) {
 	}
 
 	// We always wake up the logging thread.
-	auto useThreaded = drainOnline.load(std::memory_order_relaxed)
-			&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	auto useThreaded = canWakeDrain();
 	if (useThreaded)
 		drainEvent.raise();
 
@@ -346,6 +359,13 @@ void emitLogOnPanic() {
 
 void flushLogHandler(LogHandler *handler) {
 	StatelessIrqLock irqLock;
+
+	// Flushing is slow, so prefer the drain fiber since it runs with IRQs enabled.
+	if (canWakeDrain()) {
+		flushRequested.store(true, std::memory_order_release);
+		drainEvent.raise();
+		return;
+	}
 
 	while (true) {
 		LogTicket ticket;
