@@ -2,6 +2,7 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -427,4 +428,98 @@ DEFINE_TEST(inotify_watch_descriptor_reuse, ([] {
 	assert(close(ifd) == 0);
 	assert(close(fd) == 0);
 	assert(unlink(path) == 0);
+}))
+
+DEFINE_TEST(inotify_queue_overflow, ([] {
+	// Managarm has a fixed limit that matches the default on Linux.
+	size_t limit = 16384;
+	if(auto file = fopen("/proc/sys/fs/inotify/max_queued_events", "r")) {
+		int matches = fscanf(file, "%zu", &limit);
+		assert(matches == 1);
+		fclose(file);
+	}
+	if(limit < 16 || limit > 65536)
+		skip_test("unsuitable fs.inotify.max_queued_events");
+
+	int ifd = inotify_init1(IN_NONBLOCK);
+	assert(ifd >= 0);
+
+	char paths[2][32];
+	int fds[2];
+	int watches[2];
+	for(int i = 0; i < 2; ++i) {
+		strcpy(paths[i], "/tmp/posix-tests-inotify.XXXXXX");
+		fds[i] = mkstemp(paths[i]);
+		assert(fds[i] >= 0);
+		watches[i] = inotify_add_watch(ifd, paths[i], IN_MODIFY);
+		assert(watches[i] >= 0);
+	}
+
+	auto modify = [&](int i) {
+		auto written = write(fds[i], "x", 1);
+		assert(written == 1);
+	};
+	auto checkPending = [&](size_t count) {
+		int pending;
+		int ret = ioctl(ifd, FIONREAD, &pending);
+		assert(!ret);
+		assert(static_cast<size_t>(pending) == count * sizeof(inotify_event));
+	};
+	auto checkEvent = [&](int wd, uint32_t mask) {
+		inotify_event event;
+		auto chunk = read(ifd, &event, sizeof(event));
+		assert(chunk == static_cast<ssize_t>(sizeof(event)));
+		assert(event.wd == wd);
+		assert(event.mask == mask);
+		assert(event.cookie == 0);
+		assert(event.len == 0);
+	};
+
+	// Alternate between the files such that the events do not coalesce.
+	for(size_t i = 0; i < limit; ++i)
+		modify(i % 2);
+	checkPending(limit);
+
+	// The overflow event is queued on top of the limit, but only once.
+	// A full queue overflows even if the event matches the last one.
+	modify(1);
+	checkPending(limit + 1);
+	modify(0);
+	int ret = inotify_rm_watch(ifd, watches[1]);
+	assert(!ret);
+	checkPending(limit + 1);
+
+	// The overflow event itself counts towards the limit.
+	checkEvent(watches[0], IN_MODIFY);
+	modify(0);
+	checkPending(limit);
+	checkEvent(watches[1], IN_MODIFY);
+	modify(0);
+	checkPending(limit);
+
+	// Lose another event while the overflow event is still queued.
+	modify(0);
+	checkPending(limit);
+
+	for(size_t i = 2; i < limit; ++i)
+		checkEvent(watches[i % 2], IN_MODIFY);
+	checkEvent(-1, IN_Q_OVERFLOW);
+	checkEvent(watches[0], IN_MODIFY);
+	checkPending(0);
+
+	// Another overflow is reported once the first one was read.
+	watches[1] = inotify_add_watch(ifd, paths[1], IN_MODIFY);
+	assert(watches[1] >= 0);
+	for(size_t i = 0; i < limit + 2; ++i)
+		modify(i % 2);
+	checkPending(limit + 1);
+
+	ret = close(ifd);
+	assert(!ret);
+	for(int i = 0; i < 2; ++i) {
+		ret = close(fds[i]);
+		assert(!ret);
+		ret = unlink(paths[i]);
+		assert(!ret);
+	}
 }))

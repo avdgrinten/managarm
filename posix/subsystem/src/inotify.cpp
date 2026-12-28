@@ -25,6 +25,8 @@ namespace {
 
 constexpr int supportedFlags = IN_DELETE | IN_CREATE | IN_ISDIR | IN_DELETE_SELF | IN_MODIFY | IN_ACCESS | IN_CLOSE;
 constexpr int alwaysReturnedFlags = IN_IGNORED | IN_ISDIR | IN_Q_OVERFLOW | IN_UNMOUNT;
+// Default of Linux's fs.inotify.max_queued_events.
+constexpr size_t maxQueuedEvents = 16384;
 
 struct OpenFile : FileWithDefaults {
 public:
@@ -87,6 +89,10 @@ public:
 
 			if(isDir)
 				inotifyEvents |= IN_ISDIR;
+
+			// Like on Linux, this also drops IN_IGNORED and events that could be coalesced.
+			if(f->_queue.size() >= maxQueuedEvents)
+				return f->queueOverflowLocked();
 
 			if(!(inotifyEvents & IN_IGNORED) && !f->_queue.empty()) {
 				const auto &last = f->_queue.back();
@@ -174,6 +180,8 @@ public:
 
 			Packet packet = std::move(_queue.front());
 			_queue.pop_front();
+			if(packet.events & IN_Q_OVERFLOW)
+				_overflowQueued = false;
 
 			inotify_event e;
 			memset(&e, 0, sizeof(inotify_event));
@@ -350,6 +358,16 @@ public:
 	}
 
 private:
+	// Must be called with mutex_ held. Returns whether an event was queued.
+	bool queueOverflowLocked() {
+		if(_overflowQueued)
+			return false;
+		_queue.push_back(Packet{-1, IN_Q_OVERFLOW, {}, 0});
+		_overflowQueued = true;
+		_inSeq = ++_currentSeq;
+		return true;
+	}
+
 	// The caller holds mutex_ and keeps the watch and any live node alive until unlocking.
 	bool retireWatchLocked(Watch &watch, smarter::shared_ptr<FsNode> &node) {
 		node = watch.node.lock();
@@ -369,6 +387,8 @@ private:
 	std::mutex mutex_;
 	// Protected by mutex_.
 	std::deque<Packet> _queue;
+	// Protected by mutex_. Whether _queue contains an IN_Q_OVERFLOW packet.
+	bool _overflowQueued = false;
 
 	// Protected by mutex_.
 	int nextDescriptor_ = 1;
