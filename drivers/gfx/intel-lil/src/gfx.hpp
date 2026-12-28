@@ -1,17 +1,25 @@
 #pragma once
 
+#include <array>
+#include <expected>
+#include <map>
+#include <memory>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
 #include <arch/dma_pool.hpp>
 #include <async/mutex.hpp>
+#include <async/recurring-event.hpp>
 #include <core/drm/core.hpp>
+#include <core/id-allocator.hpp>
 #include <protocols/hw/client.hpp>
 
 #include <lil/intel.h>
 
 #include "lil-wq.hpp"
+#include "work-queue.hpp"
 
 // The PAT indices of GTT entries, see lil's vmem_map(). The display engine does not snoop the CPU's
 // caches, so scanout is uncached.
@@ -32,6 +40,11 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 	std::tuple<int, int, int> driverVersion() override;
 	//returns name, desc, date
 	std::tuple<std::string, std::string, std::string> driverInfo() override;
+
+	smarter::shared_ptr<drm_core::File> createFile(std::shared_ptr<drm_core::Device> self) override;
+	uint64_t fdPersonality() override;
+	async::result<void> driverIoctl(drm_core::File &file, uint32_t id,
+			helix_ng::RecvInlineResult msg, helix::UniqueLane conversation) override;
 
 private:
 	protocols::hw::Device _hwDevice;
@@ -67,6 +80,42 @@ private:
 	async::result<void> startGt();
 	async::detached handleInterrupts(helix::UniqueDescriptor irq);
 
+	// What follows is for the clients that use the engines. Their interface is that of Linux's xe
+	// driver.
+
+	struct HandleXeIoctl;
+
+	// An address space and its default queue of changes.
+	struct ClientAddressSpace {
+		ClientAddressSpace(GfxDevice *device, LilVm *vm);
+		ClientAddressSpace(const ClientAddressSpace &) = delete;
+		ClientAddressSpace &operator=(const ClientAddressSpace &) = delete;
+		~ClientAddressSpace();
+
+		GfxDevice *device;
+		LilVm *vm;
+		std::shared_ptr<WorkQueue> binds;
+	};
+
+	struct BindOperation;
+
+	struct File final : drm_core::File {
+		File(std::shared_ptr<GfxDevice> device);
+
+		GfxDevice *device;
+		// By the IDs that the client knows.
+		std::map<uint32_t, std::shared_ptr<ClientAddressSpace>> addressSpaces;
+		id_allocator<uint32_t> addressSpaceIds;
+	};
+
+	// Whether the GPU has engines that clients can use, unless the GT fails.
+	bool offersEngines() const { return _gpu->gt_functions; }
+
+	// Null if there are too many already.
+	async::result<std::shared_ptr<ClientAddressSpace>> createAddressSpace(bool scratchPages);
+	async::detached destroyAddressSpace(LilVm *vm);
+	// Applies the operations, and signals the fence afterwards.
+	async::result<void> bind(LilVm *vm, std::vector<BindOperation> operations, WorkQueue::Fence fence);
 	// Whether the engines can be used.
 	bool gtUsable_ = false;
 	// Notices with the first operation that the GT has failed, as lil reports it later than that.
@@ -78,10 +127,24 @@ private:
 
 	LilWq gtWq_;
 	LilGt *gt_ = nullptr;
+	LilGtInfo gtInfo_{};
 	// What lil and the engines use from startGt() on.
 	GtMemory gtMemory_;
 	GtMemory gtFaultQueues_;
 	std::vector<GtMemory> pageTables_;
+
+	// How many address spaces of clients there are, and how much memory their buffers have, in bytes.
+	size_t numAddressSpaces_ = 0;
+	size_t clientMemory_ = 0;
+	size_t maxClientMemory_ = 0;
+	// The changes of address spaces that wait in queues, and how many page tables they may need.
+	size_t numPendingBinds_ = 0;
+	uint64_t numPendingTables_ = 0;
+	// Buffers that the GPU may still access, although they are not bound anymore.
+	std::vector<std::shared_ptr<drm_core::BufferObject>> leakedClientBuffers_;
+
+	uint16_t pciDevice_ = 0;
+	uint8_t pciRevision_ = 0;
 
 public:
 	struct BufferObject final : drm_core::BufferObject, std::enable_shared_from_this<BufferObject> {
@@ -99,19 +162,44 @@ public:
 		    uint32_t height,
 		    size_t size
 		);
+		// Creates a buffer for the engines, which is not mapped in the GTT. If there is an address
+		// space, the buffer can only be bound to that one.
+		BufferObject(
+		    GfxDevice *device,
+		    arch::imported_dma_buffer pages,
+		    helix::UniqueDescriptor memory,
+		    size_t size,
+		    bool cached,
+		    const std::shared_ptr<ClientAddressSpace> &addressSpace
+		);
 		~BufferObject() override;
 
 		std::shared_ptr<drm_core::BufferObject> sharedBufferObject() override;
 		size_t getSize() override;
 		std::pair<helix::BorrowedDescriptor, uint64_t> getMemory() override;
 
+		// Whether the buffer can be scanned out.
+		bool isInGtt() const { return _gpuAddr.has_value(); }
 		GpuAddr getAddress();
+		// Whether the CPU's caches may have contents of the buffer.
+		bool isCached() const { return cached_; }
+		bool canBindTo(const std::shared_ptr<ClientAddressSpace> &addressSpace) const;
+		// Whether clients may access the buffer in ways that compress it. This is only safe once
+		// its metadata is cleared, or if there is none.
+		bool canBeCompressed() const { return canBeCompressed_; }
+		void allowCompression() { canBeCompressed_ = true; }
+		// Where the memory of a part of the buffer is for the GPU.
+		std::vector<LilDmaRun> memoryRuns(uint64_t offset, uint64_t size) const;
 		// Makes the CPU's writes to the buffer visible to the display engine.
 		void flushForScanout();
 	private:
 		GfxDevice *_device;
-		GpuAddr _gpuAddr;
+		std::optional<GpuAddr> _gpuAddr;
 		size_t _size;
+		bool cached_;
+		bool isPrivate_ = false;
+		bool canBeCompressed_ = false;
+		std::weak_ptr<ClientAddressSpace> addressSpace_;
 		// What clients map: a slice of the aperture, or the memory object of pages_.
 		helix::UniqueDescriptor memory_;
 		Pages pages_;
@@ -196,6 +284,15 @@ public:
 	};
 
 private:
+	// Creates a buffer for the engines, see BufferObject. It counts as memory of clients.
+	async::result<std::shared_ptr<BufferObject>> createEngineBuffer(
+	    size_t size, bool cached, const std::shared_ptr<ClientAddressSpace> &addressSpace
+	);
+
+	// Clears the metadata of compression that earlier users of the buffer's memory have left, which
+	// must happen before a client can access it; false if the GT fails.
+	async::result<bool> clearMetadata(std::shared_ptr<BufferObject> bo);
+
 	// The connector that the CRTC drives.
 	Connector *connectorOf(LilCrtc *crtc);
 

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <core/memory-info.hpp>
 #include <core/process-data.hpp>
 #include <frg/bitops.hpp>
 #include <lil/intel.h>
@@ -14,6 +15,9 @@
 #include "gfx.hpp"
 
 namespace {
+
+constexpr uint32_t pciDeviceOffset = 0x02;
+constexpr uint32_t pciRevisionOffset = 0x08;
 
 constexpr size_t pageTableSize = 0x1000;
 // How many page tables to allocate at once, at least.
@@ -92,6 +96,7 @@ async::result<void> GfxDevice::startGt() {
 		co_return;
 	}
 
+	functions->info(_gpu, &gtInfo_);
 	auto path = std::string{"/usr/lib/firmware/"} + _gpu->guc_firmware;
 	auto firmware = readFile(path);
 	if (firmware.empty()) {
@@ -141,6 +146,11 @@ async::result<void> GfxDevice::startGt() {
 		gtUsable_ = true;
 	else
 		std::println("gfx/intel-lil: gt: the GT does not start: {}", lilErrorName(err));
+
+	pciDevice_ = co_await _hwDevice.loadPciSpace(pciDeviceOffset, 2);
+	pciRevision_ = co_await _hwDevice.loadPciSpace(pciRevisionOffset, 1);
+	maxClientMemory_ = (co_await core::getMemoryInformation()).totalMemory / 2;
+	syncobjSupport = true;
 }
 
 async::detached GfxDevice::handleInterrupts(helix::UniqueDescriptor irq) {
@@ -155,4 +165,27 @@ async::detached GfxDevice::handleInterrupts(helix::UniqueDescriptor irq) {
 		HEL_CHECK(helAcknowledgeIrq(irq.getHandle(), kHelAckAcknowledge, sequence));
 		_gpu->gt_functions->rearm_interrupt(gt_);
 	}
+}
+
+// See lil's src/panther_lake/gt-clears.cpp for what this is about.
+async::result<bool> GfxDevice::clearMetadata(std::shared_ptr<BufferObject> bo) {
+	auto runs = bo->memoryRuns(0, bo->getSize());
+	LilBindOp op{};
+	op.kind = LIL_BIND_MEMORY;
+	op.size = bo->getSize();
+	const auto numTables = _gpu->gt_functions->tables_for(&op, 1);
+
+	LilOperation clear;
+	LilError err;
+	while (
+	    (err = _gpu->gt_functions->clear_metadata(gt_, runs.data(), runs.size(), clear.callback()))
+	    == LIL_NO_RESOURCES)
+		co_await addPageTables(numTables);
+	if (err == LIL_SUCCESS) {
+		err = co_await clear.wait();
+		// The engine may still access the buffer.
+		if (err != LIL_SUCCESS)
+			leakedClientBuffers_.push_back(std::move(bo));
+	}
+	co_return checkGt(err) == LIL_SUCCESS;
 }

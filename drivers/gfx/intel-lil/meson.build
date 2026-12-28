@@ -11,6 +11,7 @@ src = files(
 	'src/imports.cpp',
 	'src/lil-wq.cpp',
 	'src/work-queue.cpp',
+	'src/xe-ioctls.cpp',
 )
 
 executable('gfx_intel_lil', src,
