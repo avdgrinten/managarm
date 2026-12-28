@@ -71,11 +71,8 @@ namespace {
 
 	bool emitUrgentLogFromRing() {
 		return dispatchLogFromRing([] (frg::string_view record) {
-			for (const auto &it : globalLogList) {
-				if (!it->takesUrgentLogs)
-					continue;
+			for (const auto &it : globalLogList)
 				it->emitUrgent(record);
-			}
 		});
 	}
 
@@ -85,11 +82,8 @@ namespace {
 	}
 
 	void flushUrgentLogHandlers() {
-		for (const auto &it : globalLogList) {
-			if (!it->takesUrgentLogs)
-				continue;
+		for (const auto &it : globalLogList)
 			it->flushUrgent();
-		}
 	}
 
 	// ----------------------------------------------------------------------------------

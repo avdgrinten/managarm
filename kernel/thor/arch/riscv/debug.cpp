@@ -10,8 +10,14 @@ void setupDebugging() { enableLogHandler(&firmwareLogHandler); }
 
 void FirmwareLogHandler::emit(frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	for (size_t i = 0; i < msg.size(); ++i)
-		printChar(msg[i]);
+	printString(msg);
+	printChar('\n');
+}
+
+void FirmwareLogHandler::emitUrgent(frg::string_view record) {
+	auto [md, msg] = destructureLogRecord(record);
+	printString("URGENT: ");
+	printString(msg);
 	printChar('\n');
 }
 
@@ -23,6 +29,11 @@ void FirmwareLogHandler::sbiCall1(int ext, int func, SbiWord arg0) {
 	asm volatile("ecall" : "+r"(rArg0), "=r"(rArg1) : "r"(rExt), "r"(rFunc));
 	if (rArg0)
 		__builtin_trap();
+}
+
+void FirmwareLogHandler::printString(frg::string_view str) {
+	for (size_t i = 0; i < str.size(); ++i)
+		printChar(str[i]);
 }
 
 void FirmwareLogHandler::printChar(char c) {

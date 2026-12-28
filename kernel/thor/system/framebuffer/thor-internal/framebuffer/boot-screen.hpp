@@ -42,6 +42,7 @@ struct BootScreen final : public LogHandler {
 	BootScreen(TextDisplay *display);
 
 	void emit(frg::string_view record) override;
+	void emitUrgent(frg::string_view record) override;
 	void flush() override;
 	void flushUrgent() override;
 

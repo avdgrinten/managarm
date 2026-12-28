@@ -8,9 +8,7 @@ namespace thor {
 
 struct UartLogHandler : LogHandler, KernelDevice {
 	constexpr UartLogHandler(common::uart::AnyUart *uart)
-	: KernelDevice{"boot-uart"}, uart_{uart} {
-		takesUrgentLogs = true;
-	}
+	: KernelDevice{"boot-uart"}, uart_{uart} { }
 
 	void emit(frg::string_view record) override;
 	void emitUrgent(frg::string_view record) override;

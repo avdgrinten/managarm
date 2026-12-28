@@ -98,11 +98,14 @@ BootScreen::BootScreen(TextDisplay *display)
 : _display{display} {
 	_width = _display->getWidth();
 	_height = _display->getHeight();
-	takesUrgentLogs = true;
 }
 
 void BootScreen::emit(frg::string_view) {
 	// postLogRecord() posted the record to the log ring already; redraw() renders from there.
+}
+
+void BootScreen::emitUrgent(frg::string_view) {
+	// As in emit(), there is nothing to do.
 }
 
 void BootScreen::flush() {

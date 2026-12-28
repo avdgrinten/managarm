@@ -81,26 +81,22 @@ struct LogHandler {
 	virtual void flush() {}
 
 	// Like emit() for logs urgent messages.
-	// emitUrgent() is only called on handlers that have takesUrgentLogs set.
-	// The default implementation calls emit().
+	// There is no default implementation since calling emit() here would break its serialization.
 	//
 	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
 	// emitUrgent() may be called in an exception or NMI while an outer frame is currently
 	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
-	virtual void emitUrgent(frg::string_view record);
+	virtual void emitUrgent(frg::string_view record) = 0;
 
 	// Like flush() but for the urgent path.
-	// flushUrgent() is only called on handlers that have takesUrgentLogs set.
-	// The default implementation calls flush().
+	// Handlers that override flush() also need to override this function.
 	//
 	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
 	// flushUrgent() may be called in an exception or NMI while an outer frame is currently
 	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
-	virtual void flushUrgent();
+	virtual void flushUrgent() {}
 
 	frg::intrusive_rcu_list_hook<LogHandler> hook;
-
-	bool takesUrgentLogs{false};
 
 protected:
 	~LogHandler() = default;
