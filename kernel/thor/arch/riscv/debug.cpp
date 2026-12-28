@@ -1,6 +1,7 @@
 #include <arch/mem_space.hpp>
 #include <arch/register.hpp>
 #include <thor-internal/arch/debug.hpp>
+#include <thor-internal/kernel-log.hpp>
 
 namespace thor {
 
@@ -8,11 +9,17 @@ constinit FirmwareLogHandler firmwareLogHandler;
 
 void setupDebugging() { enableLogHandler(&firmwareLogHandler); }
 
-void FirmwareLogHandler::emit(frg::string_view record) {
+void FirmwareLogHandler::emit(LogTicket &ticket, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
-	for (size_t i = 0; i < msg.size(); ++i)
-		printChar(msg[i]);
-	printChar('\n');
+	printString(ticket, msg);
+	printChar(ticket, '\n');
+}
+
+void FirmwareLogHandler::emitUrgent(LogTicket &ticket, frg::string_view record) {
+	auto [md, msg] = destructureLogRecord(record);
+	printString(ticket, "URGENT: ");
+	printString(ticket, msg);
+	printChar(ticket, '\n');
 }
 
 void FirmwareLogHandler::sbiCall1(int ext, int func, SbiWord arg0) {
@@ -25,10 +32,15 @@ void FirmwareLogHandler::sbiCall1(int ext, int func, SbiWord arg0) {
 		__builtin_trap();
 }
 
-void FirmwareLogHandler::printChar(char c) {
+void FirmwareLogHandler::printString(LogTicket &ticket, frg::string_view str) {
+	for (size_t i = 0; i < str.size(); ++i)
+		printChar(ticket, str[i]);
+}
+
+void FirmwareLogHandler::printChar(LogTicket &ticket, char c) {
 	// This firmware call is technically deprecated, but is still
 	// almost always supported
-	sbiCall1(1, 0, c);
+	ticket.access([&] { sbiCall1(1, 0, c); });
 }
 
 } // namespace thor

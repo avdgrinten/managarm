@@ -16,11 +16,17 @@ constexpr arch::field<uint32_t, bool> txBufferEmpty{1, 1};
 Samsung::Samsung(uintptr_t base) : base_{base}, space_{base} {}
 
 void Samsung::write(char c) {
-	while (!(space_.load(status) & txBufferEmpty)) {
+	while (!tryWrite(&c, 1)) {
 		// Do nothing until the UART is ready to transmit.
 	}
+}
 
-	space_.store(data, c);
+size_t Samsung::tryWrite(const char *s, size_t n) {
+	if (!n || !(space_.load(status) & txBufferEmpty))
+		return 0;
+
+	space_.store(data, s[0]);
+	return 1;
 }
 
 } // namespace common::uart

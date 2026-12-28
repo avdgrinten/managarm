@@ -5,8 +5,8 @@
 
 namespace thor {
 
-BootScreen::Formatter::Formatter(BootScreen *screen, size_t x, size_t y)
-: _screen{screen}, _csiState{0}, _modeCount{0}, _x{x}, _y{y} {
+BootScreen::Formatter::Formatter(BootScreen *screen, LogTicket *ticket, size_t x, size_t y)
+: _screen{screen}, _ticket{ticket}, _csiState{0}, _modeCount{0}, _x{x}, _y{y} {
 	for(size_t i = 0; i < 4; i++)
 		_modeStack[i] = 0;
 }
@@ -31,7 +31,7 @@ void BootScreen::Formatter::print(const char *c, size_t n) {
 
 				int m = frg::min(_screen->_width - _x, n);
 				if(m) {
-					_screen->_display->setChars(_x, _y, spaces, m, _fg, _bg);
+					_screen->setChars(*_ticket, _x, _y, spaces, m, _fg, _bg);
 					_x += m;
 				}
 
@@ -42,7 +42,7 @@ void BootScreen::Formatter::print(const char *c, size_t n) {
 					n++;
 				int m = frg::min(_screen->_width - _x, n);
 				if(m) {
-					_screen->_display->setChars(_x, _y, c, m, _fg, _bg);
+					_screen->setChars(*_ticket, _x, _y, c, m, _fg, _bg);
 					_x += m;
 				}
 				c += n;
@@ -53,7 +53,7 @@ void BootScreen::Formatter::print(const char *c, size_t n) {
 				c++;
 			}else{
 				// TODO: ESC should never be emitted (?).
-				_screen->_display->setChars(_x, _y, c, 1, _fg, _bg);
+				_screen->setChars(*_ticket, _x, _y, c, 1, _fg, _bg);
 				_csiState = 0;
 				c++;
 			}
@@ -91,27 +91,29 @@ void BootScreen::Formatter::print(const char *c, size_t n) {
 		}
 	}
 
-	_screen->_display->setBlanks(_x, _y, _screen->_width - _x, _bg);
+	_screen->setBlanks(*_ticket, _x, _y, _screen->_width - _x, _bg);
 }
 
 BootScreen::BootScreen(TextDisplay *display)
 : _display{display} {
 	_width = _display->getWidth();
 	_height = _display->getHeight();
-	takesUrgentLogs = true;
 }
 
-void BootScreen::emit(frg::string_view) {
+void BootScreen::emit(LogTicket &, frg::string_view) {
 	// postLogRecord() posted the record to the log ring already; redraw() renders from there.
 }
 
-void BootScreen::flush() {
-	redrawUntilStable();
+void BootScreen::emitUrgent(LogTicket &, frg::string_view) {
+	// As in emit(), there is nothing to do.
 }
 
-void BootScreen::flushUrgent() {
-	redrawUntilStable();
-	_urgentGen.fetch_add(1, std::memory_order_relaxed);
+void BootScreen::flush(LogTicket &ticket) {
+	redrawTail(ticket);
+}
+
+void BootScreen::flushUrgent(LogTicket &ticket) {
+	redrawTail(ticket);
 }
 
 void BootScreen::showPanic() {
@@ -125,48 +127,44 @@ void BootScreen::showPanic() {
 	};
 	constexpr size_t numLines = std::size(lines);
 
-	// Screens that are too small for the banner only display the log.
-	if(_height > numLines + 1) {
-		for(size_t y = 0; y < numLines; y++) {
-			auto n = frg::min(_width, lines[y].size());
-			if(n)
-				_display->setChars(0, y, lines[y].data(), n, bannerFg, bannerBg);
-			_display->setBlanks(n, y, _width - n, bannerBg);
-		}
-		_reservedRows.store(numLines, std::memory_order_relaxed);
-	}
-
-	// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
-	auto topPtr = _topPtr.load(std::memory_order_relaxed);
-	redraw(topPtr);
-}
-
-void BootScreen::redrawUntilStable() {
-	uint64_t expectedTopPtr;
-	uint64_t topPtr;
+	// CPUs that could not be stopped can revoke our ticket. In this case, start over.
 	while(true) {
-		// Note: atomic_signal_fence() is enough since we only need to protect against reentrancy on the same CPU.
-		auto gen = _urgentGen.load(std::memory_order_relaxed);
-		std::atomic_signal_fence(std::memory_order_seq_cst);
+		LogTicket ticket;
 
-		expectedTopPtr = _topPtr.load(std::memory_order_relaxed);
-		topPtr = expectedTopPtr;
-		redraw(topPtr);
+		// Screens that are too small for the banner only display the log.
+		if(_height > numLines + 1) {
+			for(size_t y = 0; y < numLines; y++) {
+				auto n = frg::min(_width, lines[y].size());
+				if(n)
+					setChars(ticket, 0, y, lines[y].data(), n, bannerFg, bannerBg);
+				setBlanks(ticket, n, y, _width - n, bannerBg);
+			}
+			_reservedRows.store(numLines, std::memory_order_relaxed);
+		}
 
-		// A nested flushUrgent() may have rendered records that this redraw() did not account for.
-		// Redraw again if this happens such that we don't draw stale logs over new logs.
-		std::atomic_signal_fence(std::memory_order_seq_cst);
-		if(_urgentGen.load(std::memory_order_relaxed) == gen)
+		// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
+		auto topPtr = _topPtr.load(std::memory_order_acquire);
+		redraw(ticket, topPtr);
+
+		if(ticket.isActive())
 			break;
 	}
-	// Do a CAS since a nested flushUrgent() may have advanced _topPtr in the meantime.
+}
+
+void BootScreen::redrawTail(LogTicket &ticket) {
+	// Pairs with the CAS below such that we observe a head of the log ring that is not before _topPtr.
+	auto expectedTopPtr = _topPtr.load(std::memory_order_acquire);
+	auto topPtr = expectedTopPtr;
+	redraw(ticket, topPtr);
+
+	// Do a CAS since a concurrent flushUrgent() may have advanced _topPtr in the meantime.
 	_topPtr.compare_exchange_strong(expectedTopPtr, topPtr,
-			std::memory_order_relaxed, std::memory_order_relaxed);
+			std::memory_order_release, std::memory_order_relaxed);
 }
 
 // Note: this function must be reentrancy-safe.
 //       It only operates on local state and the global log ring (which can be read lock-free).
-void BootScreen::redraw(uint64_t &topPtr) {
+void BootScreen::redraw(LogTicket &ticket, uint64_t &topPtr) {
 	char buffer[logLineLength];
 
 	// Read this only once: showPanic() may change it while other CPUs are redrawing.
@@ -194,14 +192,14 @@ void BootScreen::redraw(uint64_t &topPtr) {
 		if(!success)
 			break;
 
-		renderLine(reservedRows + y, {buffer, size});
+		renderLine(ticket, reservedRows + y, {buffer, size});
 		ptr = nextPtr;
 		y++;
 	}
 
 	// Clear the rows that no record is rendered to.
 	for(y += reservedRows; y < _height; y++)
-		_display->setBlanks(0, y, _width, -1);
+		setBlanks(ticket, 0, y, _width, -1);
 }
 
 size_t BootScreen::countRecords(uint64_t &topPtr) {
@@ -224,10 +222,10 @@ size_t BootScreen::countRecords(uint64_t &topPtr) {
 	return n;
 }
 
-void BootScreen::renderLine(size_t y, frg::string_view record) {
+void BootScreen::renderLine(LogTicket &ticket, size_t y, frg::string_view record) {
 	auto [md, msg] = destructureLogRecord(record);
 
-	Formatter fmt{this, 0, y};
+	Formatter fmt{this, &ticket, 0, y};
 
 	switch(md.severity) {
 		case Severity::emergency:
@@ -251,6 +249,20 @@ void BootScreen::renderLine(size_t y, frg::string_view record) {
 	}
 
 	fmt.print(msg.data(), msg.size());
+}
+
+void BootScreen::setChars(LogTicket &ticket, size_t x, size_t y, const char *c, size_t n, int fg, int bg) {
+	for(size_t i = 0; i < n; i += columnsPerAccess) {
+		auto m = frg::min(n - i, columnsPerAccess);
+		ticket.access([&] { _display->setChars(x + i, y, c + i, m, fg, bg); });
+	}
+}
+
+void BootScreen::setBlanks(LogTicket &ticket, size_t x, size_t y, size_t n, int bg) {
+	for(size_t i = 0; i < n; i += columnsPerAccess) {
+		auto m = frg::min(n - i, columnsPerAccess);
+		ticket.access([&] { _display->setBlanks(x + i, y, m, bg); });
+	}
 }
 
 } //namespace thor

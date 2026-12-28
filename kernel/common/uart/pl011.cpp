@@ -59,10 +59,21 @@ void PL011::init(uint64_t baud) {
 void PL011::disable() { space_.store(pl011_reg::control, pl011_control::uart_en(false)); }
 
 void PL011::write(char c) {
-	while (space_.load(pl011_reg::status) & pl011_status::tx_full)
+	while (!tryWrite(&c, 1))
 		;
+}
 
-	space_.store(pl011_reg::data, c);
+size_t PL011::tryWrite(const char *s, size_t n) {
+	// Bound the number of iterations in case the UART transmits as fast as we write (e.g., in VMs).
+	constexpr size_t maxCount = 32;
+
+	size_t count = 0;
+	while (count < n && count < maxCount) {
+		if (space_.load(pl011_reg::status) & pl011_status::tx_full)
+			break;
+		space_.store(pl011_reg::data, s[count++]);
+	}
+	return count;
 }
 
 } // namespace common::uart

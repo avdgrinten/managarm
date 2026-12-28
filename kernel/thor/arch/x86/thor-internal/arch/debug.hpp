@@ -54,23 +54,25 @@ namespace thor {
 
 struct PIOLogHandler final : LogHandler, KernelDevice {
 	constexpr PIOLogHandler()
-	: KernelDevice{"boot-serial"}, serialBufferIndex{0}, serialBuffer{0} {
-		takesUrgentLogs = true;
-	}
+	: KernelDevice{"boot-serial"} { }
 
-	void emit(frg::string_view record) override;
-	void emitUrgent(frg::string_view record) override;
-
-	void printString(frg::string_view str);
-	void printChar(char c);
-	bool setPriority(Severity severity);
-	void resetPriority();
+	void emit(LogTicket &ticket, frg::string_view record) override;
+	void emitUrgent(LogTicket &ticket, frg::string_view record) override;
 
 private:
-	void flushSerial();
+	// Outputs a single record. This lives on the stack since emitUrgent() can interrupt emit().
+	struct Writer {
+		void printString(frg::string_view str);
+		void printChar(char c);
+		bool setPriority(Severity severity);
+		void resetPriority();
+		void flushSerial();
 
-	size_t serialBufferIndex;
-	std::array<uint8_t, 16> serialBuffer;
+		PIOLogHandler *handler;
+		LogTicket *ticket;
+		size_t serialBufferIndex{0};
+		std::array<uint8_t, 16> serialBuffer{};
+	};
 };
 
 } // namespace thor

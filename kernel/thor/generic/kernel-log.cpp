@@ -8,6 +8,7 @@
 #include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/reentrancy.hpp>
+#include <thor-internal/schedule.hpp>
 #include <thor-internal/timer.hpp>
 
 namespace thor {
@@ -32,18 +33,64 @@ namespace {
 	// or, for expedited logs, in postLogRecord().
 	// ----------------------------------------------------------------------------------
 
-	// Protects against concurrent calls to log handlers.
-	constinit ReentrancySafeSpinlock emitMutex;
-
-	// Protected by emitMutex but may be used from reentrant contexts.
+	// Advanced by the context that holds the active LogTicket, but contexts whose ticket was revoked
+	// can race with this.
 	constinit std::atomic<uint64_t> emitSeq{0};
 
-	// Assumption: !intsAreEnabled().
-	// Assumption: emitMutex is taken.
-	template<typename F>
-	requires std::invocable<F, frg::string_view>
-	bool dispatchLogFromRing(F fn) {
-		auto seq = emitSeq.load(std::memory_order_relaxed);
+	// Set while a record is emitted, i.e., while LogHandlers may be in the middle of a line.
+	constinit std::atomic<bool> midRecord{false};
+
+	// The variables below determine the states of all LogTickets.
+	// A ticket is pending if its number is above servingTicket and active if its number is equal to
+	// servingTicket. Otherwise, it is revoked or expired.
+
+	constinit std::atomic<uint64_t> nextTicket{0};
+	constinit std::atomic<uint64_t> servingTicket{0};
+	constinit std::atomic<uint64_t> numExpiredTickets{0};
+
+	// Incremented whenever the context that holds the active ticket accesses hardware.
+	constinit std::atomic<uint64_t> ticketProgress{0};
+
+	// Detects whether the context that holds the active ticket is stuck.
+	struct StallDetector {
+		// This must be long enough for a single access.
+		// Longer delays are possible (e.g., if the drain fiber or the entire CPU is preempted).
+		// However, waiting for them is not always an option: an IRQ handler that interrupted the
+		// drain fiber may spin on a lock that we hold.
+		static constexpr uint64_t maxNanos = 10'000'000;
+		// Used if there is no clock (yet).
+		static constexpr uint64_t maxSpins = UINT64_C(1) << 20;
+
+		bool check(uint64_t serving) {
+			auto progress = ticketProgress.load(std::memory_order_relaxed);
+			auto now = haveClock_ ? getClockNanos() : spins_++;
+			if (serving != serving_ || progress != progress_) {
+				serving_ = serving;
+				progress_ = progress;
+				since_ = now;
+				return false;
+			}
+			return now - since_ >= (haveClock_ ? maxNanos : maxSpins);
+		}
+
+	private:
+		// CPUs calibrate their clocks before they are online.
+		bool haveClock_{getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online
+				&& haveTimer()};
+		uint64_t spins_{0};
+		uint64_t serving_{~UINT64_C(0)};
+		uint64_t progress_{0};
+		uint64_t since_{0};
+	};
+
+	// Returns false if there are no records or if the ticket was revoked.
+	bool emitLogFromRing(LogTicket &ticket) {
+		if (!ticket.isActive())
+			return false;
+
+		// If the ticket is revoked, we can observe the emitSeq of a later ticket. Pairs with the CAS below
+		// such that we also observe a head of the log ring that is not before emitSeq.
+		auto seq = emitSeq.load(std::memory_order_acquire);
 		char buffer[logLineLength];
 		auto [success, recordPtr, nextPtr, actualSize] = retrieveLogRecord(
 				seq, buffer, logLineLength);
@@ -52,43 +99,63 @@ namespace {
 
 		if (actualSize < sizeof(LogMetadata))
 			panic();
-		frg::string_view record{buffer, actualSize};
-		fn(record);
+		// Scheduling may be enabled here but this is fine since LogHandlers are never destroyed.
+		auto dispatch = [&] (frg::string_view record) {
+			for (const auto &it : globalLogList) {
+				if (ticket.isUrgent())
+					it->emitUrgent(ticket, record);
+				else
+					it->emit(ticket, record);
+			}
+		};
 
-		// Do a CAS since a reentrant context may have emitted more logs in the meantime.
+		// Terminate the line of a context whose ticket was revoked by emitting an empty record.
+		if (midRecord.exchange(true, std::memory_order_relaxed)) {
+			LogMetadata md{.severity = Severity::info};
+			dispatch({reinterpret_cast<const char *>(&md), sizeof(LogMetadata)});
+		}
+		dispatch({buffer, actualSize});
+
+		// The LogHandlers may have dropped (parts of) the record, so it must be emitted again.
+		if (!ticket.isActive())
+			return false;
+		midRecord.store(false, std::memory_order_relaxed);
+
+		// Do a CAS since the ticket may be revoked at this point,
+		// i.e., another context may have emitted more logs in the meantime.
 		emitSeq.compare_exchange_strong(
-			seq, nextPtr, std::memory_order_relaxed, std::memory_order_relaxed
+			seq, nextPtr, std::memory_order_release, std::memory_order_relaxed
 		);
 		return true;
 	}
 
-	bool emitLogFromRing() {
-		return dispatchLogFromRing([] (frg::string_view record) {
-			for (const auto &it : globalLogList)
-				it->emit(record);
-		});
-	}
-
-	bool emitUrgentLogFromRing() {
-		return dispatchLogFromRing([] (frg::string_view record) {
-			for (const auto &it : globalLogList) {
-				if (!it->takesUrgentLogs)
-					continue;
-				it->emitUrgent(record);
-			}
-		});
-	}
-
-	void flushLogHandlers() {
-		for (const auto &it : globalLogList)
-			it->flush();
-	}
-
-	void flushUrgentLogHandlers() {
+	// Returns false if the ticket was revoked, i.e., if the LogHandlers must be flushed again.
+	bool flushLogHandlers(LogTicket &ticket) {
+		if (!ticket.isActive())
+			return false;
 		for (const auto &it : globalLogList) {
-			if (!it->takesUrgentLogs)
-				continue;
-			it->flushUrgent();
+			if (ticket.isUrgent())
+				it->flushUrgent(ticket);
+			else
+				it->flush(ticket);
+		}
+		return ticket.isActive();
+	}
+
+	// Emits all records before target and flushes the LogHandlers.
+	// Assumption: !intsAreEnabled().
+	void emitLogUntil(uint64_t target) {
+		while (true) {
+			LogTicket ticket;
+
+			// We are emitting all events up to target anyway (without releasing the ticket),
+			// so flushing in between records offers little advantages. Simply flush at the end.
+			while (emitSeq.load(std::memory_order_relaxed) < target) {
+				if (!emitLogFromRing(ticket))
+					break;
+			}
+			if (flushLogHandlers(ticket))
+				break;
 		}
 	}
 
@@ -109,6 +176,16 @@ namespace {
 	// Set by thor.sync-log. The drain fiber still runs to wake up waitForLog() consumers.
 	constinit std::atomic<bool> syncLog{false};
 
+	// Set if the drain fiber must flush the LogHandlers even if there are no new records.
+	constinit std::atomic<bool> flushRequested{false};
+
+	// Returns true if the current CPU can raise drainEvent.
+	// Assumption: !intsAreEnabled().
+	bool canWakeDrain() {
+		return drainOnline.load(std::memory_order_relaxed)
+				&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	}
+
 	void runLogDrain() {
 		drainOnline.store(true, std::memory_order_relaxed);
 
@@ -118,34 +195,44 @@ namespace {
 			int sinceFlush = 0;
 			bool mustWake = false;
 			while(true) {
-				// Wake waitForLog() even if records keep arriving, but not while holding emitMutex.
+				// Wake waitForLog() even if records keep arriving, but not while holding a ticket.
 				if (mustWake) {
 					drainedEvent.raise();
 					mustWake = false;
+
+					// drainedEvent.raise() can resume waitForLog() consumers on this CPU, which does not
+					// send an IPI. We may not block for a long time, so check for preemption explicitly.
+					StatelessIrqLock irqLock;
+					localScheduler.get().checkPreemption(ipl::passive);
 				}
 
-				StatelessIrqLock irqLock;
-				auto emitLock = frg::guard(&emitMutex);
+				LogTicket ticket;
 
-				if (emitLogFromRing()) {
+				if (emitLogFromRing(ticket)) {
 					// Flush every few records.
 					// Without this, the screen may not be updated for extended periods of time
 					// while the system is emitting a lot of logs.
 					++sinceFlush;
 					if (sinceFlush >= recordsBeforeFlush) {
-						flushLogHandlers();
-						sinceFlush = 0;
+						if (flushLogHandlers(ticket))
+							sinceFlush = 0;
 						mustWake = true;
 					}
 					continue;
 				} else {
+					// Handle this like a new record, i.e., the request stays pending if our ticket is revoked.
+					if (flushRequested.exchange(false, std::memory_order_acquire))
+						++sinceFlush;
+
 					// Flush before we sleep again in the even above.
-					if (sinceFlush) {
-						flushLogHandlers();
+					if (sinceFlush && flushLogHandlers(ticket))
 						sinceFlush = 0;
-					}
 					mustWake = true;
 				}
+
+				// Contexts that revoke our ticket do not necessarily emit all remaining records.
+				if (!ticket.isActive())
+					continue;
 
 				if (!drainEvent.clear())
 					break;
@@ -175,10 +262,74 @@ namespace {
 	};
 } // anonymous namespace
 
+LogTicket::LogTicket() {
+	auto cpuData = getCpuData();
+	outer_ = cpuData->logTicket.load(std::memory_order_relaxed);
+	// Contexts that interrupt us can only access the ticket after it is initialized.
+	std::atomic_signal_fence(std::memory_order_release);
+	cpuData->logTicket.store(this, std::memory_order_relaxed);
+	std::atomic_signal_fence(std::memory_order_seq_cst);
+
+	auto number = nextTicket.fetch_add(1, std::memory_order_acq_rel);
+	number_.store(number, std::memory_order_relaxed);
+
+	StallDetector stallDetector;
+	uint64_t serving;
+	while ((serving = servingTicket.load(std::memory_order_acquire)) < number) {
+		if (interruptedContextOf_(serving) || stallDetector.check(serving)) {
+			// This revokes all prior tickets that are not expired yet.
+			servingTicket.compare_exchange_strong(
+				serving, number, std::memory_order_acq_rel, std::memory_order_relaxed
+			);
+			continue;
+		}
+		frg::detail::loophint();
+	}
+
+	// Note that numExpiredTickets can also count later tickets. However, those only expire after our own
+	// ticket is revoked. Hence, isActive() must be checked *after* loading numExpiredTickets.
+	urgent_ = numExpiredTickets.load(std::memory_order_acquire) != number || !isActive();
+}
+
+LogTicket::~LogTicket() {
+	auto cpuData = getCpuData();
+	auto number = number_.load(std::memory_order_relaxed);
+
+	// Expire the ticket *before* the next ticket becomes active,
+	// otherwise the context of the next ticket would needlessly emit urgent logs.
+	numExpiredTickets.fetch_add(1, std::memory_order_release);
+	// This fails if the ticket was revoked.
+	auto serving = number;
+	servingTicket.compare_exchange_strong(
+		serving, number + 1, std::memory_order_release, std::memory_order_relaxed
+	);
+
+	// Contexts that interrupt us must see the ticket until the next ticket is active.
+	std::atomic_signal_fence(std::memory_order_seq_cst);
+	cpuData->logTicket.store(outer_, std::memory_order_relaxed);
+}
+
+bool LogTicket::isActive() const {
+	return servingTicket.load(std::memory_order_acquire) == number_.load(std::memory_order_relaxed);
+}
+
+bool LogTicket::interruptedContextOf_(uint64_t number) const {
+	for (auto ticket = outer_; ticket; ticket = ticket->outer_) {
+		if (ticket->number_.load(std::memory_order_relaxed) == number)
+			return true;
+	}
+	return false;
+}
+
+void LogTicket::noteProgress_() {
+	ticketProgress.fetch_add(1, std::memory_order_relaxed);
+}
+
 void postLogRecord(frg::string_view record, bool expedited) {
 	RobustIrqLock irqLock;
 
 	// First, post the record to the log ring.
+	uint64_t target;
 	{
 		bool reentrant{postMutex.owner() == getCpuData()};
 		if (!reentrant)
@@ -189,48 +340,42 @@ void postLogRecord(frg::string_view record, bool expedited) {
 		}};
 
 		logRing.enqueue(record.data(), record.size());
+		target = logRing.peekHeadPtr();
 	}
 
 	// We always wake up the logging thread.
-	auto useThreaded = drainOnline.load(std::memory_order_relaxed)
-			&& getCpuData()->cpuState.load(std::memory_order_relaxed) == CpuState::online;
+	auto useThreaded = canWakeDrain();
 	if (useThreaded)
 		drainEvent.raise();
 
 	// For expedited logs, we call into log handlers synchronously.
-	if (!useThreaded || expedited || syncLog.load(std::memory_order_relaxed)) {
-		// We are emitting all remaining events here anyway (without releasing the lock),
-		// so flushing in between records offers little advantages. Simply flush at the end.
-		bool reentrant{emitMutex.owner() == getCpuData()};
-		if (!reentrant) {
-			auto emitLock = frg::guard(&emitMutex);
-
-			while (true) {
-				if (!emitLogFromRing())
-					break;
-			}
-			flushLogHandlers();
-		} else {
-			while (true) {
-				if (!emitUrgentLogFromRing())
-					break;
-			}
-			flushUrgentLogHandlers();
-		}
-	}
+	if (!useThreaded || expedited || syncLog.load(std::memory_order_relaxed))
+		emitLogUntil(target);
 }
 
 void emitLogOnPanic() {
-	while(emitUrgentLogFromRing())
-		;
-	flushUrgentLogHandlers();
+	emitLogUntil(logRing.peekHeadPtr());
 }
 
 void flushLogHandler(LogHandler *handler) {
 	StatelessIrqLock irqLock;
-	auto emitLock = frg::guard(&emitMutex);
 
-	handler->flush();
+	// Flushing is slow, so prefer the drain fiber since it runs with IRQs enabled.
+	if (canWakeDrain()) {
+		flushRequested.store(true, std::memory_order_release);
+		drainEvent.raise();
+		return;
+	}
+
+	while (true) {
+		LogTicket ticket;
+		if (ticket.isUrgent())
+			handler->flushUrgent(ticket);
+		else
+			handler->flush(ticket);
+		if (ticket.isActive())
+			break;
+	}
 }
 
 coroutine<void> waitForLog(uint64_t deqPtr) {

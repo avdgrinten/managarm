@@ -20,13 +20,14 @@ protected:
 
 struct BootScreen final : public LogHandler {
 	struct Formatter {
-		Formatter(BootScreen *screen, size_t x, size_t y);
+		Formatter(BootScreen *screen, LogTicket *ticket, size_t x, size_t y);
 
 		void print(const char *c);
 		void print(const char *c, size_t n);
 
 	private:
 		BootScreen *_screen;
+		LogTicket *_ticket;
 
 		int _csiState;
 		int _modeStack[4];
@@ -41,22 +42,28 @@ struct BootScreen final : public LogHandler {
 
 	BootScreen(TextDisplay *display);
 
-	void emit(frg::string_view record) override;
-	void flush() override;
-	void flushUrgent() override;
+	void emit(LogTicket &ticket, frg::string_view record) override;
+	void emitUrgent(LogTicket &ticket, frg::string_view record) override;
+	void flush(LogTicket &ticket) override;
+	void flushUrgent(LogTicket &ticket) override;
 
 	// Draws the panic banner above the tail of the log ring.
-	// This does not take locks. CPUs that could not be stopped may still redraw concurrently.
+	// This only waits for CPUs that could not be stopped as long as they make progress.
 	void showPanic();
 
 private:
-	// Redraws until no nested flushUrgent() interfered.
-	void redrawUntilStable();
+	// Bounds the length of individual hardware accesses.
+	static constexpr size_t columnsPerAccess = 32;
+
+	// Redraws the tail of the log ring such that it includes the most recent record.
+	void redrawTail(LogTicket &ticket);
 	// Renders the tail of the log ring starting at topPtr.
 	// Updates topPtr to the advanced top pointer.
-	void redraw(uint64_t &topPtr);
+	void redraw(LogTicket &ticket, uint64_t &topPtr);
 	size_t countRecords(uint64_t &topPtr);
-	void renderLine(size_t y, frg::string_view record);
+	void renderLine(LogTicket &ticket, size_t y, frg::string_view record);
+	void setChars(LogTicket &ticket, size_t x, size_t y, const char *c, size_t n, int fg, int bg);
+	void setBlanks(LogTicket &ticket, size_t x, size_t y, size_t n, int bg);
 
 	TextDisplay *_display;
 	size_t _width;
@@ -67,9 +74,6 @@ private:
 
 	// Ring pointer of the first record that is displayed on screen.
 	std::atomic<uint64_t> _topPtr{0};
-
-	// Bumped by flushUrgent() to inform interrupted flush() / flushUrgent() calls that they need to redraw.
-	std::atomic<uint64_t> _urgentGen{0};
 };
 
 } // namespace thor
