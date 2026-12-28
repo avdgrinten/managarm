@@ -48,15 +48,15 @@ struct BootScreen final : public LogHandler {
 	void flushUrgent(LogTicket &ticket) override;
 
 	// Draws the panic banner above the tail of the log ring.
-	// This does not take locks. CPUs that could not be stopped may still redraw concurrently.
+	// This only waits for CPUs that could not be stopped as long as they make progress.
 	void showPanic();
 
 private:
 	// Bounds the length of individual hardware accesses.
 	static constexpr size_t columnsPerAccess = 32;
 
-	// Redraws until no nested flushUrgent() interfered.
-	void redrawUntilStable(LogTicket &ticket);
+	// Redraws the tail of the log ring such that it includes the most recent record.
+	void redrawTail(LogTicket &ticket);
 	// Renders the tail of the log ring starting at topPtr.
 	// Updates topPtr to the advanced top pointer.
 	void redraw(LogTicket &ticket, uint64_t &topPtr);
@@ -74,9 +74,6 @@ private:
 
 	// Ring pointer of the first record that is displayed on screen.
 	std::atomic<uint64_t> _topPtr{0};
-
-	// Bumped by flushUrgent() to inform interrupted flush() / flushUrgent() calls that they need to redraw.
-	std::atomic<uint64_t> _urgentGen{0};
 };
 
 } // namespace thor

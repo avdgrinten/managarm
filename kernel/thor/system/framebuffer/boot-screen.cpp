@@ -109,12 +109,11 @@ void BootScreen::emitUrgent(LogTicket &, frg::string_view) {
 }
 
 void BootScreen::flush(LogTicket &ticket) {
-	redrawUntilStable(ticket);
+	redrawTail(ticket);
 }
 
 void BootScreen::flushUrgent(LogTicket &ticket) {
-	redrawUntilStable(ticket);
-	_urgentGen.fetch_add(1, std::memory_order_relaxed);
+	redrawTail(ticket);
 }
 
 void BootScreen::showPanic() {
@@ -128,45 +127,39 @@ void BootScreen::showPanic() {
 	};
 	constexpr size_t numLines = std::size(lines);
 
-	LogTicket ticket;
-
-	// Screens that are too small for the banner only display the log.
-	if(_height > numLines + 1) {
-		for(size_t y = 0; y < numLines; y++) {
-			auto n = frg::min(_width, lines[y].size());
-			if(n)
-				setChars(ticket, 0, y, lines[y].data(), n, bannerFg, bannerBg);
-			setBlanks(ticket, n, y, _width - n, bannerBg);
-		}
-		_reservedRows.store(numLines, std::memory_order_relaxed);
-	}
-
-	// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
-	auto topPtr = _topPtr.load(std::memory_order_relaxed);
-	redraw(ticket, topPtr);
-}
-
-void BootScreen::redrawUntilStable(LogTicket &ticket) {
-	uint64_t expectedTopPtr;
-	uint64_t topPtr;
+	// CPUs that could not be stopped can revoke our ticket. In this case, start over.
 	while(true) {
-		// Note: atomic_signal_fence() is enough since we only need to protect against reentrancy on the same CPU.
-		auto gen = _urgentGen.load(std::memory_order_relaxed);
-		std::atomic_signal_fence(std::memory_order_seq_cst);
+		LogTicket ticket;
 
-		expectedTopPtr = _topPtr.load(std::memory_order_relaxed);
-		topPtr = expectedTopPtr;
+		// Screens that are too small for the banner only display the log.
+		if(_height > numLines + 1) {
+			for(size_t y = 0; y < numLines; y++) {
+				auto n = frg::min(_width, lines[y].size());
+				if(n)
+					setChars(ticket, 0, y, lines[y].data(), n, bannerFg, bannerBg);
+				setBlanks(ticket, n, y, _width - n, bannerBg);
+			}
+			_reservedRows.store(numLines, std::memory_order_relaxed);
+		}
+
+		// The screen may not have been redrawn in a long time, e.g., while userspace had claimed it.
+		auto topPtr = _topPtr.load(std::memory_order_acquire);
 		redraw(ticket, topPtr);
 
-		// A nested flushUrgent() may have rendered records that this redraw() did not account for.
-		// Redraw again if this happens such that we don't draw stale logs over new logs.
-		std::atomic_signal_fence(std::memory_order_seq_cst);
-		if(_urgentGen.load(std::memory_order_relaxed) == gen)
+		if(ticket.isActive())
 			break;
 	}
-	// Do a CAS since a nested flushUrgent() may have advanced _topPtr in the meantime.
+}
+
+void BootScreen::redrawTail(LogTicket &ticket) {
+	// Pairs with the CAS below such that we observe a head of the log ring that is not before _topPtr.
+	auto expectedTopPtr = _topPtr.load(std::memory_order_acquire);
+	auto topPtr = expectedTopPtr;
+	redraw(ticket, topPtr);
+
+	// Do a CAS since a concurrent flushUrgent() may have advanced _topPtr in the meantime.
 	_topPtr.compare_exchange_strong(expectedTopPtr, topPtr,
-			std::memory_order_relaxed, std::memory_order_relaxed);
+			std::memory_order_release, std::memory_order_relaxed);
 }
 
 // Note: this function must be reentrancy-safe.

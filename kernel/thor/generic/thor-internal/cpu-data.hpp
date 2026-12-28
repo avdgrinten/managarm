@@ -16,6 +16,7 @@ extern ManagarmElfNote<CpuConfig> cpuConfigNote;
 struct ExecutorContext;
 struct Thread;
 struct KernelFiber;
+struct LogTicket;
 struct SingleContextRecordRing;
 struct SelfIntCallBase;
 struct WorkQueue;
@@ -132,6 +133,9 @@ struct CpuData : public PlatformCpuData {
 	// This allows us to check whether various per-CPU data structures are initialized,
 	// for example the CPU's interrupt controller for sending IPIs.
 	std::atomic<CpuState> cpuState{CpuState::offline};
+
+	// Innermost LogTicket that was obtained on this CPU and that is not expired yet.
+	std::atomic<LogTicket *> logTicket{nullptr};
 
 	// Set by a panicking CPU before it sends the panic IPI to this CPU; see haltOnPanic().
 	std::atomic<bool> haltRequestedOnPanic{false};

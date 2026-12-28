@@ -65,6 +65,8 @@ struct LogTicket;
 // Logging sinks that make use of extensive kernel infrastructure should perform their work
 // on a kernel thread instead.
 // All hardware accesses must go through LogTicket::access().
+// State that belongs to individual calls must be kept on the stack since the urgent functions
+// can run concurrently with all other functions.
 //
 // Log messages
 // ---
@@ -72,31 +74,31 @@ struct LogTicket;
 // Also note that the message does not end with a newline.
 struct LogHandler {
 	// Writes a log message to this handler.
+	// If the ticket is revoked, the message is emitted again later.
 	//
-	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
+	// However, emitUrgent() and flushUrgent() can be called concurrently.
 	virtual void emit(LogTicket &ticket, frg::string_view record) = 0;
 
 	// Called after a batch of emit() calls to allow the handler to flush/redraw.
+	// If the ticket is revoked, the handler is flushed again later.
 	//
-	// This is called with the global logging mutex held.
 	// Calls to emit() and flush() are serialized.
+	// However, emitUrgent() and flushUrgent() can be called concurrently.
 	virtual void flush(LogTicket &) {}
 
 	// Like emit() for logs urgent messages.
 	// There is no default implementation since calling emit() here would break its serialization.
 	//
-	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
-	// emitUrgent() may be called in an exception or NMI while an outer frame is currently
-	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
+	// This is called instead of emit() if other contexts may still be within a LogHandler function
+	// (i.e., emit(), flush(), emitUrgent(), flushUrgent()) with a revoked ticket. These can be contexts
+	// on the same CPU that we interrupted (e.g., if we are in an exception or NMI) or contexts on other CPUs.
 	virtual void emitUrgent(LogTicket &ticket, frg::string_view record) = 0;
 
 	// Like flush() but for the urgent path.
 	// Handlers that override flush() also need to override this function.
 	//
-	// This is called with the global logging mutex held but not serialized w.r.t. reentrancy:
-	// flushUrgent() may be called in an exception or NMI while an outer frame is currently
-	// calling into another LogHandler function (i.e., emit(), flush(), emitUrgent(), flushUrgent()) on the same CPU.
+	// As for emitUrgent(), other contexts may still be within a LogHandler function with a revoked ticket.
 	virtual void flushUrgent(LogTicket &) {}
 
 	frg::intrusive_rcu_list_hook<LogHandler> hook;
