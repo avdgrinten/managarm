@@ -61,7 +61,7 @@ private:
 	// The address that unused GTT entries point to.
 	uintptr_t gttScratchPhys_ = 0;
 
-	// Memory that lil uses for the GT or for page tables.
+	// Memory that lil uses for the GT, for page tables or for the context of a queue.
 	struct GtMemory {
 		helix::UniqueDescriptor memory;
 		arch::imported_dma_buffer pages;
@@ -95,17 +95,32 @@ private:
 		GfxDevice *device;
 		LilVm *vm;
 		std::shared_ptr<WorkQueue> binds;
+		// Whether the client has destroyed it, although a queue may still use it.
+		bool closed = false;
+	};
+
+	struct ClientQueue {
+		std::shared_ptr<ClientAddressSpace> addressSpace;
+		std::shared_ptr<WorkQueue> work;
+		// Null if the queue only changes the address space.
+		LilQueue *queue = nullptr;
+		GtMemory context{};
+		// Raised when a job is done.
+		async::recurring_event jobDone{};
 	};
 
 	struct BindOperation;
 
 	struct File final : drm_core::File {
 		File(std::shared_ptr<GfxDevice> device);
+		~File() override;
 
 		GfxDevice *device;
-		// By the IDs that the client knows.
+		// By the IDs that the client knows. Those of queues and of address spaces are independent.
 		std::map<uint32_t, std::shared_ptr<ClientAddressSpace>> addressSpaces;
+		std::map<uint32_t, std::shared_ptr<ClientQueue>> queues;
 		id_allocator<uint32_t> addressSpaceIds;
+		id_allocator<uint32_t> queueIds;
 	};
 
 	// Whether the GPU has engines that clients can use, unless the GT fails.
@@ -116,6 +131,12 @@ private:
 	async::detached destroyAddressSpace(LilVm *vm);
 	// Applies the operations, and signals the fence afterwards.
 	async::result<void> bind(LilVm *vm, std::vector<BindOperation> operations, WorkQueue::Fence fence);
+	// Submits the job once lil takes it. The fence signals when it is done or aborted.
+	async::result<void>
+	submit(std::shared_ptr<ClientQueue> queue, LilJob job, WorkQueue::Fence fence);
+	// Destroys the queue. Jobs that are not done yet are aborted.
+	async::detached retireClientQueue(std::shared_ptr<ClientQueue> queue);
+
 	// Whether the engines can be used.
 	bool gtUsable_ = false;
 	// Notices with the first operation that the GT has failed, as lil reports it later than that.
@@ -132,9 +153,15 @@ private:
 	GtMemory gtMemory_;
 	GtMemory gtFaultQueues_;
 	std::vector<GtMemory> pageTables_;
+	// How much memory the context of a queue takes, by the LilEngine.
+	std::array<size_t, LIL_NUM_ENGINES> contextSizes_{};
+	// The contexts of queues that the engines may still access, as the GT has failed.
+	std::vector<GtMemory> leakedContexts_;
 
-	// How many address spaces of clients there are, and how much memory their buffers have, in bytes.
+	// How many address spaces and queues of clients there are, and how much memory their buffers
+	// have, in bytes.
 	size_t numAddressSpaces_ = 0;
+	size_t numClientQueues_ = 0;
 	size_t clientMemory_ = 0;
 	size_t maxClientMemory_ = 0;
 	// The changes of address spaces that wait in queues, and how many page tables they may need.

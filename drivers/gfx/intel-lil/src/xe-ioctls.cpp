@@ -33,6 +33,8 @@ using managarm::fs::Errors;
 constexpr uint64_t configNoCompressionHint = 1u << 3;
 // DRM_XE_QUERY_CONFIG_FLAG_HAS_DISABLE_STATE_CACHE_PERF_FIX
 constexpr uint64_t configDisableStateCachePerfFix = 1u << 4;
+// DRM_XE_EXEC_QUEUE_SET_DISABLE_STATE_CACHE_PERF_FIX
+constexpr uint32_t setDisableStateCachePerfFix = 6;
 // DRM_XE_GEM_CREATE_FLAG_NO_COMPRESSION
 constexpr uint32_t createNoCompression = 1u << 3;
 // DRM_XE_VM_BIND_FLAG_CHECK_PXP
@@ -52,7 +54,10 @@ constexpr size_t maxBinds = 0x1000;
 constexpr size_t maxPendingBinds = 0x40000;
 // What a page table takes, with lil's copy of it.
 constexpr uint64_t pageTableCost = 0x3000;
-// Linux only limits the memory.
+constexpr size_t maxProperties = 16;
+constexpr size_t maxInstances = 64;
+// Linux only limits the memory. A queue takes 64 KiB of the GTT's address range for the GT.
+constexpr size_t maxQueues = 4096;
 constexpr size_t maxAddressSpaces = 4096;
 
 // The only memory region.
@@ -60,6 +65,7 @@ constexpr uint32_t systemMemory = 0;
 
 // Linux: xe_exec_queue_types.h, enum xe_exec_queue_priority
 constexpr uint64_t normalPriority = 1;
+constexpr uint64_t highPriority = 2;
 
 // The PAT indices that clients can use, see lil's src/panther_lake/gt-caching.hpp.
 constexpr uint32_t patBits(auto... indices) { return ((1u << indices) | ...); }
@@ -339,9 +345,58 @@ GfxDevice::bind(LilVm *vm, std::vector<BindOperation> operations, WorkQueue::Fen
 	fence->signal();
 }
 
+async::result<void>
+GfxDevice::submit(std::shared_ptr<ClientQueue> queue, LilJob job, WorkQueue::Fence fence) {
+	// As fences have no error, clients see through the property of the queue whether their job was
+	// aborted, or through ECANCELED that the GT has failed. Both must be so before the fence
+	// signals.
+	struct PendingJob {
+		GfxDevice *device;
+		std::shared_ptr<ClientQueue> queue;
+		WorkQueue::Fence fence;
+	};
+	auto pending = new PendingJob{this, queue, std::move(fence)};
+	LilCallback done{
+	    .fn =
+	        [](void *data, LilError status) {
+		        std::unique_ptr<PendingJob> pending{static_cast<PendingJob *>(data)};
+		        pending->device->checkGt(status);
+		        pending->fence->signal();
+		        pending->queue->jobDone.raise();
+	        },
+	    .data = pending,
+	};
+
+	// Nothing runs between a call that fails and the wait, so that no wakeup is lost.
+	LilError err;
+	while ((err = _gpu->gt_functions->queue_submit(queue->queue, &job, done)) == LIL_BUSY)
+		co_await queue->jobDone.async_wait();
+	assert(err == LIL_SUCCESS);
+}
+
+async::detached GfxDevice::retireClientQueue(std::shared_ptr<ClientQueue> queue) {
+	// Linux: xe_exec_queue_kill()
+	if (queue->queue)
+		_gpu->gt_functions->queue_ban(queue->queue);
+	co_await queue->work->drain();
+	if (queue->queue) {
+		LilOperation destroy;
+		_gpu->gt_functions->queue_destroy(queue->queue, destroy.callback());
+		if (co_await destroy.wait() != LIL_SUCCESS)
+			leakedContexts_.push_back(std::move(queue->context));
+		queue->queue = nullptr;
+	}
+	numClientQueues_--;
+}
+
 GfxDevice::File::File(std::shared_ptr<GfxDevice> device)
 : drm_core::File{device},
   device{device.get()} {}
+
+GfxDevice::File::~File() {
+	for (auto &[id, queue] : queues)
+		device->retireClientQueue(std::move(queue));
+}
 
 smarter::shared_ptr<drm_core::File> GfxDevice::createFile(std::shared_ptr<drm_core::Device>) {
 	return smarter::make_shared<File>(shared_from_this());
@@ -660,6 +715,7 @@ private:
 		} else if (auto it = file.addressSpaces.find(req.vm_id()); it == file.addressSpaces.end()) {
 			reply.set_error(Errors::FILE_NOT_FOUND);
 		} else {
+			it->second->closed = true;
 			file.addressSpaces.erase(it);
 			file.addressSpaceIds.free(req.vm_id());
 			reply.set_error(Errors::SUCCESS);
@@ -700,9 +756,14 @@ private:
 		if (!addressSpace)
 			co_return Errors::ILLEGAL_ARGUMENT;
 		auto work = addressSpace->binds;
-		// TODO: Support queues for binds.
-		if (req.exec_queue_id())
-			co_return Errors::FILE_NOT_FOUND;
+		if (req.exec_queue_id()) {
+			auto queue = find(file.queues, req.exec_queue_id());
+			if (!queue)
+				co_return Errors::FILE_NOT_FOUND;
+			if (queue->queue || queue->addressSpace != addressSpace)
+				co_return Errors::ILLEGAL_ARGUMENT;
+			work = queue->work;
+		}
 		co_await work->waitForSpace();
 
 		std::vector<BindOperation> operations;
@@ -820,6 +881,194 @@ private:
 		    .writable = !(bind.flags & DRM_XE_VM_BIND_FLAG_READONLY),
 		};
 	}
+
+	// ------------------------------------------------------------
+	// Queues.
+	// ------------------------------------------------------------
+
+	async::result<std::expected<void, DispatchError>> handle(
+	    managarm::fs::DrmXeExecQueueCreateRequest &req,
+	    helix::BorrowedDescriptor conversation,
+	    File &file
+	) {
+		const auto numInstances = uint64_t{req.width()} * req.num_placements();
+		bool acceptable = self->gtUsable_ && numInstances <= maxInstances
+		                  && req.num_properties() <= maxProperties;
+		std::vector<drm_xe_engine_class_instance> instances(acceptable ? numInstances : 0);
+		std::vector<drm_xe_ext_set_property> properties(acceptable ? req.num_properties() : 0);
+		bool received = co_await receiveBuffers(
+		    conversation, writableBytes(instances), writableBytes(properties)
+		);
+
+		managarm::fs::DrmXeExecQueueCreateReply reply;
+		std::expected<uint32_t, Errors> id = std::unexpected{Errors::ILLEGAL_ARGUMENT};
+		if (!self->gtUsable_)
+			id = std::unexpected{Errors::CANCELED};
+		else if (acceptable && received)
+			id = co_await createQueue(file, req, instances, properties);
+		reply.set_error(id ? Errors::SUCCESS : id.error());
+		reply.set_exec_queue_id(id.value_or(0));
+		co_return co_await sendReply(conversation, reply);
+	}
+
+	Result<uint32_t> createQueue(
+	    File &file,
+	    managarm::fs::DrmXeExecQueueCreateRequest &req,
+	    std::span<const drm_xe_engine_class_instance> instances,
+	    std::span<const drm_xe_ext_set_property> properties
+	) {
+		// There is one engine of each class, so that the client cannot choose between several.
+		if (req.flags() || instances.size() != 1 || instances[0].engine_instance
+		    || instances[0].gt_id)
+			co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+		const bool binds = instances[0].engine_class == DRM_XE_ENGINE_CLASS_VM_BIND;
+		auto engine = findEngine(instances[0]);
+		if (!binds && !engine)
+			co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+		LilQueueOptions options{};
+		options.priority = LIL_PRIORITY_NORMAL;
+		if (engine)
+			options.engine = *engine;
+		for (const auto &p : properties) {
+			if (p.base.name != DRM_XE_EXEC_QUEUE_EXTENSION_SET_PROPERTY)
+				co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+			switch (p.property) {
+				case DRM_XE_EXEC_QUEUE_SET_PROPERTY_PRIORITY:
+					if (p.value > highPriority)
+						co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+					if (p.value > normalPriority)
+						co_return std::unexpected{Errors::INSUFFICIENT_PERMISSIONS};
+					options.priority =
+					    p.value == normalPriority ? LIL_PRIORITY_NORMAL : LIL_PRIORITY_LOW;
+					break;
+				case setDisableStateCachePerfFix:
+					if (engine != LIL_ENGINE_RENDER)
+						co_return std::unexpected{Errors::NOT_SUPPORTED};
+					options.disable_state_cache_perf_fix |= p.value != 0;
+					break;
+				default:
+					co_return std::unexpected{Errors::ILLEGAL_ARGUMENT};
+			}
+		}
+		auto addressSpace = find(file.addressSpaces, req.vm_id());
+		if (!addressSpace)
+			co_return std::unexpected{Errors::FILE_NOT_FOUND};
+		if (self->numClientQueues_ >= maxQueues)
+			co_return std::unexpected{Errors::NO_MEMORY};
+
+		self->numClientQueues_++;
+		auto queue = std::make_shared<ClientQueue>();
+		queue->addressSpace = addressSpace;
+		queue->work = std::make_shared<WorkQueue>(drm_core::allocateFenceContext(1));
+		if (!binds) {
+			queue->context =
+			    co_await self->allocateGtMemory(self->contextSizes_[options.engine], 0);
+			options.vm = addressSpace->vm;
+			options.context = queue->context.forLil();
+			auto err = self->_gpu->gt_functions->queue_create(
+			    self->gt_, &self->gtWq_, &options, &queue->queue
+			);
+			if (self->checkGt(err) != LIL_SUCCESS) {
+				self->numClientQueues_--;
+				co_return std::unexpected{
+				    err == LIL_NO_RESOURCES ? Errors::NO_MEMORY : Errors::CANCELED
+				};
+			}
+		}
+		auto id = file.queueIds.allocate();
+		file.queues.emplace(id, std::move(queue));
+		co_return id;
+	}
+
+	async::result<std::expected<void, DispatchError>> handle(
+	    managarm::fs::DrmXeExecQueueDestroyRequest &req,
+	    helix::BorrowedDescriptor conversation,
+	    File &file
+	) {
+		managarm::fs::DrmXeExecQueueDestroyReply reply;
+		if (!self->gtUsable_) {
+			reply.set_error(Errors::CANCELED);
+		} else if (auto it = file.queues.find(req.exec_queue_id()); it == file.queues.end()) {
+			reply.set_error(Errors::FILE_NOT_FOUND);
+		} else {
+			self->retireClientQueue(std::move(it->second));
+			file.queues.erase(it);
+			file.queueIds.free(req.exec_queue_id());
+			reply.set_error(Errors::SUCCESS);
+		}
+		co_return co_await sendReply(conversation, reply);
+	}
+
+	async::result<std::expected<void, DispatchError>> handle(
+	    managarm::fs::DrmXeExecQueueGetPropertyRequest &req,
+	    helix::BorrowedDescriptor conversation,
+	    File &file
+	) {
+		managarm::fs::DrmXeExecQueueGetPropertyReply reply;
+		if (!self->gtUsable_) {
+			reply.set_error(Errors::CANCELED);
+		} else if (auto queue = find(file.queues, req.exec_queue_id()); !queue) {
+			reply.set_error(Errors::FILE_NOT_FOUND);
+		} else if (req.property() != DRM_XE_EXEC_QUEUE_GET_PROPERTY_BAN) {
+			reply.set_error(Errors::ILLEGAL_ARGUMENT);
+		} else {
+			reply.set_error(Errors::SUCCESS);
+			reply.set_value(
+			    queue->queue && self->_gpu->gt_functions->queue_is_banned(queue->queue)
+			);
+		}
+		co_return co_await sendReply(conversation, reply);
+	}
+
+	async::result<std::expected<void, DispatchError>> handle(
+	    managarm::fs::DrmXeExecRequest &req, helix::BorrowedDescriptor conversation, File &file
+	) {
+		bool acceptable = self->gtUsable_ && req.num_syncs() <= maxSyncs;
+		std::vector<drm_xe_sync> syncs(acceptable ? req.num_syncs() : 0);
+		bool received = co_await receiveBuffer(conversation, writableBytes(syncs));
+
+		managarm::fs::DrmXeExecReply reply;
+		if (!self->gtUsable_)
+			reply.set_error(Errors::CANCELED);
+		else if (!acceptable || !received)
+			reply.set_error(Errors::ILLEGAL_ARGUMENT);
+		else
+			reply.set_error(co_await execute(file, req, syncs));
+		co_return co_await sendReply(conversation, reply);
+	}
+
+	async::result<Errors>
+	execute(File &file, managarm::fs::DrmXeExecRequest &req, std::span<const drm_xe_sync> entries) {
+		auto queue = find(file.queues, req.exec_queue_id());
+		if (!queue)
+			co_return Errors::FILE_NOT_FOUND;
+		if (!queue->queue || req.num_batch_buffer() > 1)
+			co_return Errors::ILLEGAL_ARGUMENT;
+		co_await queue->work->waitForSpace();
+
+		// The client may have destroyed the queue meanwhile.
+		if (!self->gtUsable_ || !queue->queue
+		    || self->_gpu->gt_functions->queue_is_banned(queue->queue)
+		    || (req.num_batch_buffer() && queue->addressSpace->closed))
+			co_return Errors::CANCELED;
+		auto syncs = parseSyncs(file, entries, req.num_batch_buffer());
+		if (!syncs)
+			co_return syncs.error();
+
+		// Without a batch, clients wait until the queue is idle.
+		if (!req.num_batch_buffer()) {
+			syncs->signalWith(queue->work->pushMarker(std::move(syncs->waitFor)));
+			co_return Errors::SUCCESS;
+		}
+		LilJob job{.batch = req.address(), .has_fence = syncs->userFence.has_value()};
+		if (syncs->userFence)
+			std::tie(job.fence_address, job.fence_value) = *syncs->userFence;
+		auto submit = [self = self, queue, job](WorkQueue::Fence fence) {
+			return self->submit(queue, job, std::move(fence));
+		};
+		syncs->signalWith(queue->work->push(std::move(syncs->waitFor), std::move(submit)));
+		co_return Errors::SUCCESS;
+	}
 };
 
 async::result<void> GfxDevice::driverIoctl(
@@ -840,7 +1089,11 @@ async::result<void> GfxDevice::driverIoctl(
 	    managarm::fs::DrmXeGemMmapOffsetRequest,
 	    managarm::fs::DrmXeVmCreateRequest,
 	    managarm::fs::DrmXeVmDestroyRequest,
-	    managarm::fs::DrmXeVmBindRequest>(
+	    managarm::fs::DrmXeVmBindRequest,
+	    managarm::fs::DrmXeExecQueueCreateRequest,
+	    managarm::fs::DrmXeExecQueueDestroyRequest,
+	    managarm::fs::DrmXeExecQueueGetPropertyRequest,
+	    managarm::fs::DrmXeExecRequest>(
 	    conversation, std::move(msg), visitor, &static_cast<File &>(file)
 	);
 }

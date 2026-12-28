@@ -110,6 +110,7 @@ async::result<void> GfxDevice::startGt() {
 		std::println("gfx/intel-lil: gt: cannot use {}: {}", path, lilErrorName(err));
 		co_return;
 	}
+	contextSizes_ = std::to_array(sizes.context);
 
 	gtMemory_ = co_await allocateGtMemory(sizes.coherent, 0);
 	gtFaultQueues_ =
