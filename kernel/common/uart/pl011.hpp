@@ -1,6 +1,7 @@
 #pragma once
 
 #include <arch/mem_space.hpp>
+#include <stddef.h>
 
 namespace common::uart {
 
@@ -16,6 +17,8 @@ struct PL011 {
 	void disable();
 
 	void write(char c);
+	// Writes a prefix of s without waiting for the UART. Returns the length of that prefix.
+	size_t tryWrite(const char *s, size_t n);
 
 private:
 	uintptr_t base_;

@@ -2,6 +2,7 @@
 
 #include <arch/io_space.hpp>
 #include <arch/mem_space.hpp>
+#include <stddef.h>
 
 namespace common::uart {
 
@@ -13,9 +14,13 @@ struct Ns16550 {
 	Ns16550 &operator=(const Ns16550 &) = delete;
 
 	void write(char c);
+	// Writes a prefix of s without waiting for the UART. Returns the length of that prefix.
+	size_t tryWrite(const char *s, size_t n);
 
 private:
 	Space regs_;
+	// Number of characters that the TX FIFO holds.
+	size_t txFifoSize_{1};
 };
 
 extern template struct Ns16550<arch::mem_space>;
