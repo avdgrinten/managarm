@@ -8,6 +8,7 @@
 #include <thor-internal/kernel-log.hpp>
 #include <thor-internal/main.hpp>
 #include <thor-internal/reentrancy.hpp>
+#include <thor-internal/schedule.hpp>
 #include <thor-internal/timer.hpp>
 
 namespace thor {
@@ -188,6 +189,11 @@ namespace {
 				if (mustWake) {
 					drainedEvent.raise();
 					mustWake = false;
+
+					// drainedEvent.raise() can resume waitForLog() consumers on this CPU, which does not
+					// send an IPI. We may not block for a long time, so check for preemption explicitly.
+					StatelessIrqLock irqLock;
+					localScheduler.get().checkPreemption(ipl::passive);
 				}
 
 				LogTicket ticket;
