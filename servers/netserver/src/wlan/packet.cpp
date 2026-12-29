@@ -24,6 +24,27 @@ namespace {
 		channel = 3,
 		extendedSupportedRates = 50,
 	};
+
+	void appendElement(std::vector<uint8_t> &elements, ElementId id, std::span<uint8_t> body) {
+		elements.push_back(static_cast<uint8_t>(id));
+		elements.push_back(body.size());
+		elements.insert(elements.end(), body.begin(), body.end());
+	}
+
+	void appendRates(std::vector<uint8_t> &elements, const std::bitset<128> &rateBitmap) {
+		std::vector<uint8_t> rates;
+		for(size_t rate = 0; rate < rateBitmap.size(); ++rate) {
+			if(rateBitmap.test(rate))
+				rates.push_back(rate);
+		}
+
+		auto supportedRates = std::span{rates}.first(std::min<size_t>(rates.size(), 8));
+		auto extendedRates = std::span{rates}.subspan(supportedRates.size());
+
+		appendElement(elements, ElementId::supportedRates, supportedRates);
+		if(!extendedRates.empty())
+			appendElement(elements, ElementId::extendedSupportedRates, extendedRates);
+	}
 }
 
 namespace nic::wlan {
@@ -51,6 +72,14 @@ void Link::processManagementPacket_(Header &header, std::span<uint8_t> packet) {
 			processAuthResult_(header, packet, authData);
 			break;
 		}
+		case Header::Subtype::Management::associationResponse: {
+			AssociationData assocData;
+			if(!assocData.fromPacket(header))
+				return;
+
+			processAssocResult_(header, packet, assocData);
+			break;
+		}
 		default:
 			break;
 	}
@@ -75,29 +104,11 @@ void Link::processWlanPacket(std::span<uint8_t> packet) {
 }
 
 PacketBuffer Link::makeProbeRequest_(int channel) {
-	std::vector<uint8_t> rates;
-	for(size_t rate = 0; rate < capabilities_.rates.size(); ++rate) {
-		if(capabilities_.rates.test(rate))
-			rates.push_back(rate);
-	}
-
-	constexpr size_t supportedRatesLength = 8;
-	auto supportedRates = std::span{rates}.first(std::min(rates.size(), supportedRatesLength));
-	auto extendedRates = std::span{rates}.subspan(supportedRates.size());
-
 	std::vector<uint8_t> elements;
-	auto appendElement = [&elements](ElementId id, std::span<const uint8_t> body) {
-		elements.push_back(static_cast<uint8_t>(id));
-		elements.push_back(body.size());
-		elements.insert(elements.end(), body.begin(), body.end());
-	};
-
-	appendElement(ElementId::ssid, {});
-	appendElement(ElementId::supportedRates, supportedRates);
-	if(!extendedRates.empty())
-		appendElement(ElementId::extendedSupportedRates, extendedRates);
+	appendElement(elements, ElementId::ssid, {});
+	appendRates(elements, capabilities_.rates);
 	uint8_t channelBody[] = {static_cast<uint8_t>(channel)};
-	appendElement(ElementId::channel, channelBody);
+	appendElement(elements, ElementId::channel, channelBody);
 
 	MacAddress broadcast{{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}};
 
@@ -142,6 +153,40 @@ PacketBuffer Link::makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData
 	putLe16(body, 2, arch::bit_value<uint16_t>{static_cast<uint16_t>(authData.transaction)});
 	putLe16(body, 4, arch::bit_value<uint16_t>{static_cast<uint16_t>(authData.status)});
 	std::ranges::copy(authData.extraIEs, body.subspan(6).begin());
+
+	auto serializeResult = header.serialize(packet.allocate(headerSize));
+	assert(serializeResult);
+
+	return packet;
+}
+
+PacketBuffer Link::makeAssocRequest_(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs) {
+	std::vector<uint8_t> elements;
+	appendElement(elements, ElementId::ssid, bss->capabilities.ssid);
+	appendRates(elements, capabilities_.rates & bss->capabilities.rates);
+	elements.insert(elements.end(), extraIEs.begin(), extraIEs.end());
+
+	Header header;
+	header.frameControl = Header::fcType(Header::Type::management)
+		| Header::fcManagementSubtype(Header::Subtype::Management::associationRequest);
+	header.addresses[0] = bss->address;
+	header.addresses[1] = mac_;
+	header.addresses[2] = bss->address;
+	// TODO handle sequences
+
+	auto bodySize = 4 + elements.size();
+	auto headerSize = header.size().value();
+	auto packet = allocatePacket(headerSize + bodySize);
+
+	auto body = packet.allocate(bodySize);
+	assert(body.size() == bodySize);
+
+	putLe16(body, 0, BssCapabilities::capEss(true)
+		| BssCapabilities::capShortPreamble(true)
+		| BssCapabilities::capShortSlotTime(true)
+		| BssCapabilities::capPrivacy(bss->capabilities.capabilities & BssCapabilities::capPrivacy));
+	putLe16(body, 2, arch::bit_value<uint16_t>{10}); // Unused until power saving is implemented.
+	std::ranges::copy(elements, body.subspan(4).begin());
 
 	auto serializeResult = header.serialize(packet.allocate(headerSize));
 	assert(serializeResult);
@@ -204,6 +249,17 @@ std::expected<void, Error> AuthenticationData::fromPacket(Header &packet) {
 	transaction = static_cast<uint16_t>(getLe16(data, 2));
 	status = static_cast<uint16_t>(getLe16(data, 4));
 	extraIEs = data.subspan(6);
+
+	return {};
+}
+
+std::expected<void, Error> AssociationData::fromPacket(Header &packet) {
+	auto data = packet.data;
+	if(data.size() < 6)
+		return std::unexpected{Error::malformed};
+
+	status = static_cast<uint16_t>(getLe16(data, 2));
+	associationId = static_cast<uint16_t>(getLe16(data, 4)) & 0x07ff;
 
 	return {};
 }

@@ -82,6 +82,11 @@ public:
 struct BssCapabilities {
 	[[nodiscard]] std::expected<void, Error> fromPacket(Header &packet);
 
+	static constexpr arch::field<uint16_t, bool> capEss{0, 1};
+	static constexpr arch::field<uint16_t, bool> capPrivacy{4, 1};
+	static constexpr arch::field<uint16_t, bool> capShortPreamble{5, 1};
+	static constexpr arch::field<uint16_t, bool> capShortSlotTime{10, 1};
+
 	arch::bit_value<uint16_t> capabilities{0};
 	std::bitset<128> rates;
 	std::bitset<128> basicRates;
@@ -185,6 +190,13 @@ struct AuthenticationData {
 	std::span<uint8_t> extraIEs;
 };
 
+struct AssociationData {
+	[[nodiscard]] std::expected<void, Error> fromPacket(Header &packet);
+
+	int status;
+	int associationId;
+};
+
 class Link : public nic::Link {
 public:
 	Link(unsigned int mtu, arch::dma_pool *dmaPool, LinkCapabilities capabilities)
@@ -194,6 +206,7 @@ public:
 
 	async::result<std::expected<void, Error>> scan();
 	async::result<std::expected<void, Error>> authenticate(std::shared_ptr<Bss> bss, AuthenticationData &authData);
+	async::result<std::expected<void, Error>> associate(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs);
 
 protected:
 	virtual async::result<std::expected<void, Error>> setChannel(int channel, int maxDbm) = 0;
@@ -205,7 +218,9 @@ private:
 	enum class State {
 		down,
 		scanning,
-		authenticating
+		authenticating,
+		associating,
+		associated,
 	};
 
 	struct ScanState {
@@ -219,6 +234,10 @@ private:
 		int authTransaction = 0;
 	};
 
+	struct AssocState {
+		std::shared_ptr<Bss> bss;
+	};
+
 	std::shared_ptr<Link> self_() {
 		return std::static_pointer_cast<Link>(shared_from_this());
 	}
@@ -228,12 +247,14 @@ private:
 	async::result<void> scanNextChannel_(std::shared_ptr<Link> self, int channel, uint64_t nsWait);
 	void processScanResult_(Header &header, BssCapabilities &bssCapabilities);
 	void processAuthResult_(Header &header, std::span<uint8_t> packet, AuthenticationData &authData);
+	void processAssocResult_(Header &header, std::span<uint8_t> packet, AssociationData &assocData);
 
 	void processDataPacket_(Header &header);
 	void processManagementPacket_(Header &header, std::span<uint8_t> packet);
 
 	PacketBuffer makeProbeRequest_(int channel);
 	PacketBuffer makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData &authData);
+	PacketBuffer makeAssocRequest_(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs);
 
 	LinkCapabilities capabilities_;
 	std::atomic<State> state_;
@@ -241,6 +262,9 @@ private:
 	BssCache bssCache_{1000};
 	std::atomic<std::shared_ptr<ScanState>> scanState_;
 	std::atomic<std::shared_ptr<AuthState>> authState_;
+	std::atomic<std::shared_ptr<AssocState>> assocState_;
+
+	std::atomic<std::shared_ptr<Bss>> bss_;
 };
 
 } // namespace nic::wlan
