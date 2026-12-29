@@ -372,6 +372,10 @@ initgraph::Task preparePxe{
 		    return;
 	    }
 
+	    // UKIs already embed the initrd.
+	    if (rawInitrd)
+		    return;
+
 	    // Prefer the zstd-compressed initrd if no explicit path was given
 	    if (initrdPath == defaultInitrdPath) {
 		    if (pxeLoadFile(pxe, defaultZstdInitrdPath, rawInitrd, rawInitrdSize) == EFI_SUCCESS)
