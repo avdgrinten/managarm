@@ -26,6 +26,39 @@ void collectSuperblocks(const std::shared_ptr<MountView> &mount,
 		collectSuperblocks(child, superblocks);
 }
 
+async::result<managarm::posix::Errors> exchangeLinks(std::shared_ptr<Process> self, ViewPath first,
+		ViewPath secondRelativeTo, std::string secondPath) {
+	PathResolver resolver;
+	resolver.setup(self->fsContext()->getRoot(), secondRelativeTo, std::move(secondPath), self.get());
+	auto resolveResult = co_await resolver.resolve(resolveDontFollow | resolveNamedLink);
+	if(!resolveResult)
+		co_return resolveResult.error() | toPosixError | toPosixProtoError;
+	ViewPath second{resolver.currentView(), resolver.currentLink()};
+
+	// Mount points and the root resolve to root links, which have no parent to exchange them in.
+	auto firstParent = first.second->getParent();
+	auto secondParent = second.second->getParent();
+	if(!firstParent || !secondParent)
+		co_return managarm::posix::Errors::RESOURCE_IN_USE;
+
+	logRequest(logRequests || logPaths, self, "RENAMEAT", "exchange '{}' and '{}'",
+			first.getPath(self->fsContext()->getRoot()), second.getPath(self->fsContext()->getRoot()));
+
+	MountWriteHold firstWriteHold{first.first};
+	MountWriteHold secondWriteHold{second.first};
+	if(!firstWriteHold || !secondWriteHold)
+		co_return managarm::posix::Errors::READONLY_FILESYSTEM;
+
+	// Files that are inherited from the initrd do not have the same superblock as their links.
+	auto superblock = firstParent->getTarget()->superblock();
+	if(superblock != secondParent->getTarget()->superblock())
+		co_return managarm::posix::Errors::CROSS_DEVICE_LINK;
+	auto result = co_await superblock->exchange(first.second.get(), second.second.get());
+	if(!result)
+		co_return result.error() | toPosixProtoError;
+	co_return managarm::posix::Errors::SUCCESS;
+}
+
 } // namespace
 
 async::result<std::expected<void, DispatchError>>
@@ -635,7 +668,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 	logBragiRequest(req);
 
 	// RENAME_NOREPLACE etc. are not implemented; callers fall back to plain rename() on EINVAL.
-	if(req.flags()) {
+	if(req.flags() & ~RENAME_EXCHANGE) {
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
 		co_return {};
 	}
@@ -682,6 +715,13 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 		}
 
 		relative_to = {file->associatedMount(), file->associatedLink()};
+	}
+
+	if(req.flags() & RENAME_EXCHANGE) {
+		auto error = co_await exchangeLinks(self,
+				{resolver.currentView(), resolver.currentLink()}, relative_to, req.target_path());
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, error));
+		co_return {};
 	}
 
 	// TODO: Add resolveNoTrailingSlash if source is not a directory?

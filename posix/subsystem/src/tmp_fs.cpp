@@ -39,10 +39,10 @@ namespace tmp_fs {
 // 1. MemoryFile::_offsetMutex (async::mutex): the file offset; not taken by pread/pwrite.
 //    DirectoryFile::_positionMutex (std::mutex): the directory read position.
 // 2. Superblock::_topologyMutex (std::shared_mutex): taken shared by every operation that
-//    mutates directory entries and exclusively by rename(). Also protects Link::_owner and
-//    Link::_name.
+//    mutates directory entries and exclusively by rename() and exchange(). Also protects
+//    Link::_owner and Link::_name.
 // 3. DirectoryNode::_dirMutex (std::shared_mutex): _entries and _dead. When two are held,
-//    the parent's is taken first; only rename() (under exclusive topology) holds more.
+//    the parent's is taken first; only rename() and exchange() (under exclusive topology) hold more.
 // 4. MemoryNode::_dataMutex (async::shared_mutex): the file's memory; never held together with 3.
 // 5. Node::_metaMutex (std::mutex): mode, owner, timestamps and link count. Leaf lock.
 // Links that are removed from a directory are only dropped after releasing all locks, since
@@ -270,7 +270,7 @@ public:
 	}
 
 	// Callers must hold the topology lock or the lock of the directory that contains the link:
-	// rename() only renames links while they are not part of any directory.
+	// rename() and exchange() only rename links while they are not part of any directory.
 	const std::string &nameLocked() {
 		return _name;
 	}
@@ -728,6 +728,74 @@ struct Superblock final : FsSuperblock {
 		src_lock.unlock();
 		topology_lock.unlock();
 		co_return result;
+	}
+
+	async::result<std::expected<void, Error>> exchange(FsLink *first_fs_link, FsLink *second_fs_link) override {
+		auto first_link = static_cast<Link *>(first_fs_link);
+		auto second_link = static_cast<Link *>(second_fs_link);
+		auto first_target = first_link->getTarget();
+		auto second_target = second_link->getTarget();
+
+		// Dropped after releasing the locks.
+		smarter::shared_ptr<FsLink, LinkRc> first_old_owner;
+		smarter::shared_ptr<FsLink, LinkRc> second_old_owner;
+
+		std::unique_lock topology_lock{_topologyMutex};
+
+		auto first_owner = first_link->ownerLocked();
+		auto second_owner = second_link->ownerLocked();
+		if(!first_owner || !second_owner)
+			co_return std::unexpected{Error::illegalArguments};
+		auto first_dir = static_cast<DirectoryNode *>(first_owner->getTarget().get());
+		auto second_dir = static_cast<DirectoryNode *>(second_owner->getTarget().get());
+
+		// Moving a directory into its own subtree would detach it into a cycle.
+		auto isAncestor = [] (Link *link, Link *descendant) {
+			for(auto ancestor = descendant->ownerLocked(); ancestor; ancestor = ancestor->ownerLocked()) {
+				if(ancestor == link)
+					return true;
+			}
+			return false;
+		};
+		if(isAncestor(first_link, second_link) || isAncestor(second_link, first_link))
+			co_return std::unexpected{Error::illegalArguments};
+
+		// As in rename(), the order does not matter here.
+		std::unique_lock first_lock{first_dir->_dirMutex};
+		std::unique_lock<std::shared_mutex> second_lock;
+		if(second_dir != first_dir)
+			second_lock = std::unique_lock{second_dir->_dirMutex};
+
+		// The links can be unlinked concurrently.
+		auto first_it = first_dir->_entries.find(first_link->nameLocked());
+		if(first_it == first_dir->_entries.end() || first_it->get() != first_link)
+			co_return std::unexpected{Error::noSuchFile};
+		auto second_it = second_dir->_entries.find(second_link->nameLocked());
+		if(second_it == second_dir->_entries.end() || second_it->get() != second_link)
+			co_return std::unexpected{Error::noSuchFile};
+
+		// Exchanging links to the same file is a no-op.
+		if(first_target.get() == second_target.get())
+			co_return {};
+
+		// _entries is ordered by name, so the links have to leave the sets before they are renamed.
+		auto first_entry = first_dir->_entries.extract(first_it);
+		auto second_entry = second_dir->_entries.extract(second_it);
+		std::string first_name = first_link->nameLocked();
+		std::string second_name = second_link->nameLocked();
+		first_old_owner = first_link->renameTo(second_owner->sharedFromThis(), std::move(second_name));
+		second_old_owner = second_link->renameTo(first_owner->sharedFromThis(), std::move(first_name));
+		second_dir->_entries.insert(std::move(first_entry));
+		first_dir->_entries.insert(std::move(second_entry));
+
+		// Account for the '..' backlinks if only one of the links refers to a directory.
+		if(first_dir != second_dir) {
+			int delta = (first_target->getType() == VfsType::directory)
+					- (second_target->getType() == VfsType::directory);
+			first_dir->adjustLinkCount(-delta);
+			second_dir->adjustLinkCount(delta);
+		}
+		co_return {};
 	}
 
 	async::result<frg::expected<Error, FsStats>> getFsStats() override {
