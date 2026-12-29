@@ -110,6 +110,10 @@ async::result<Error> FsSuperblock::synchronize(protocols::fs::SynchronizeFlags) 
 	co_return Error::success;
 }
 
+async::result<std::expected<void, Error>> FsSuperblock::exchange(FsLink *, FsLink *) {
+	co_return std::unexpected{Error::illegalArguments};
+}
+
 async::result<frg::expected<Error, FileStats>> FsNode::getStats() {
 	std::cout << "posix: getStats() is not implemented for this FsNode" << std::endl;
 	co_return Error::illegalOperationTarget;

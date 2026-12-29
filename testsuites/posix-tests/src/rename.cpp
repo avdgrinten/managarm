@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -59,6 +60,30 @@ DEFINE_TEST(rename_missing_source, ([] {
 	assert(e == -1);
 	assert(errno == ENOENT);
 	assert(!path_exists(dst));
+}))
+
+// The source of rename() must end in a name.
+DEFINE_TEST(rename_source_without_name, ([] {
+	auto dir = make_scratch();
+	auto a = dir + "/a";
+	auto b = dir + "/b";
+	frg::scope_exit cleanup{[&] {
+		rmdir(a.c_str());
+		rmdir(b.c_str());
+		rmdir(dir.c_str());
+	}};
+	assert(mkdir(a.c_str(), 0755) == 0);
+
+	errno = 0;
+	assert(rename("", b.c_str()) == -1);
+	assert(errno == ENOENT);
+	for(auto suffix : {"/.", "/.."}) {
+		errno = 0;
+		assert(rename((a + suffix).c_str(), b.c_str()) == -1);
+		assert(errno == EBUSY);
+	}
+	assert(path_exists(a));
+	assert(!path_exists(b));
 }))
 
 // Basic rename of a regular file to a new name in the same directory.
@@ -408,3 +433,253 @@ DEFINE_TEST(rename_dir_into_descendant, ([] {
 	assert(path_exists(a));
 	assert(path_exists(b));
 }))
+
+namespace {
+
+// RENAME_EXCHANGE is only supported on tmpfs on Managarm, /dev/shm is a tmpfs on Linux as well.
+struct ExchangeScratch {
+	ExchangeScratch() {
+		if(!mkdtemp(dir.data()))
+			assert(!"mkdtemp() failed");
+	}
+
+	~ExchangeScratch() {
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
+	}
+
+	std::string dir{"/dev/shm/posix-tests-exchange-XXXXXX"};
+};
+
+int exchange_paths(const std::string &a, const std::string &b) {
+	return renameat2(AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), RENAME_EXCHANGE);
+}
+
+ino_t inode_of(const std::string &path) {
+	struct stat st;
+	assert(!lstat(path.c_str(), &st));
+	return st.st_ino;
+}
+
+nlink_t links_of(const std::string &path) {
+	struct stat st;
+	assert(!lstat(path.c_str(), &st));
+	return st.st_nlink;
+}
+
+} // namespace
+
+DEFINE_TEST(rename_exchange_files, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto b = scratch.dir + "/b";
+	create_file(a, "a");
+	create_file(b, "bb");
+	auto inode_a = inode_of(a);
+	auto inode_b = inode_of(b);
+
+	assert(!exchange_paths(a, b));
+	assert(inode_of(a) == inode_b);
+	assert(inode_of(b) == inode_a);
+
+	// Exchanging a file with itself changes nothing.
+	assert(!exchange_paths(a, a));
+	assert(inode_of(a) == inode_b);
+}))
+
+// Unlike rename(), this works for non-empty directories. This is also what systemd relies on.
+DEFINE_TEST(rename_exchange_nonempty_dirs, ([] {
+	ExchangeScratch scratch;
+	auto p = scratch.dir + "/p";
+	auto q = scratch.dir + "/q";
+	assert(!mkdir(p.c_str(), 0755));
+	assert(!mkdir(q.c_str(), 0755));
+	assert(!mkdir((p + "/x").c_str(), 0755));
+	assert(!mkdir((q + "/y").c_str(), 0755));
+	create_file(p + "/x/in-x");
+	create_file(q + "/y/in-y");
+
+	assert(!exchange_paths(p + "/x", q + "/y"));
+	assert(path_exists(p + "/x/in-y"));
+	assert(path_exists(q + "/y/in-x"));
+	assert(links_of(p) == 3);
+	assert(links_of(q) == 3);
+
+	// ".." follows the directories to their new parents.
+	assert(inode_of(p + "/x/..") == inode_of(p));
+	assert(inode_of(q + "/y/..") == inode_of(q));
+}))
+
+DEFINE_TEST(rename_exchange_file_and_dir, ([] {
+	ExchangeScratch scratch;
+	auto p = scratch.dir + "/p";
+	auto q = scratch.dir + "/q";
+	assert(!mkdir(p.c_str(), 0755));
+	assert(!mkdir(q.c_str(), 0755));
+	assert(!mkdir((p + "/x").c_str(), 0755));
+	create_file(q + "/y");
+	create_file(p + "/x/in-x");
+	assert(links_of(p) == 3);
+	assert(links_of(q) == 2);
+
+	assert(!exchange_paths(p + "/x", q + "/y"));
+	assert(path_exists(q + "/y/in-x"));
+	assert(links_of(p) == 2);
+	assert(links_of(q) == 3);
+
+	assert(!exchange_paths(p + "/x", q + "/y"));
+	assert(path_exists(p + "/x/in-x"));
+	assert(links_of(p) == 3);
+	assert(links_of(q) == 2);
+}))
+
+// The symlinks themselves are exchanged, not their targets.
+DEFINE_TEST(rename_exchange_symlink, ([] {
+	ExchangeScratch scratch;
+	auto file = scratch.dir + "/file";
+	auto link = scratch.dir + "/link";
+	create_file(file);
+	assert(!symlink("missing", link.c_str()));
+	auto inode_file = inode_of(file);
+	auto inode_link = inode_of(link);
+
+	assert(!exchange_paths(file, link));
+	assert(inode_of(file) == inode_link);
+	assert(inode_of(link) == inode_file);
+}))
+
+DEFINE_TEST(rename_exchange_missing, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto missing = scratch.dir + "/missing";
+	create_file(a);
+
+	errno = 0;
+	assert(exchange_paths(a, missing) == -1);
+	assert(errno == ENOENT);
+	errno = 0;
+	assert(exchange_paths(missing, a) == -1);
+	assert(errno == ENOENT);
+	assert(path_exists(a));
+	assert(!path_exists(missing));
+}))
+
+DEFINE_TEST(rename_exchange_with_descendant, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto b = a + "/b";
+	auto c = b + "/c";
+	assert(!mkdir(a.c_str(), 0755));
+	assert(!mkdir(b.c_str(), 0755));
+	create_file(c);
+
+	errno = 0;
+	assert(exchange_paths(a, c) == -1);
+	assert(errno == EINVAL);
+	errno = 0;
+	assert(exchange_paths(b, a) == -1);
+	assert(errno == EINVAL);
+	assert(path_exists(c));
+}))
+
+DEFINE_TEST(rename_exchange_mount_point, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	assert(!mkdir(a.c_str(), 0755));
+
+	errno = 0;
+	assert(exchange_paths(a, "/dev/shm") == -1);
+	assert(errno == EBUSY || errno == EXDEV);
+	errno = 0;
+	assert(exchange_paths(a, "/") == -1);
+	assert(errno == EBUSY || errno == EXDEV);
+	assert(path_exists(a));
+}))
+
+// Both paths must end in a name.
+DEFINE_TEST(rename_exchange_without_name, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto b = scratch.dir + "/b";
+	assert(!mkdir(a.c_str(), 0755));
+	assert(!mkdir(b.c_str(), 0755));
+	auto inode_a = inode_of(a);
+
+	auto expect_failure = [&] (const std::string &path, int error) {
+		errno = 0;
+		assert(exchange_paths(a, path) == -1);
+		assert(errno == error);
+		errno = 0;
+		assert(exchange_paths(path, a) == -1);
+		assert(errno == error);
+	};
+	expect_failure("", ENOENT);
+	expect_failure(b + "/.", EBUSY);
+	expect_failure(b + "/..", EBUSY);
+	assert(inode_of(a) == inode_a);
+}))
+
+DEFINE_TEST(rename_exchange_hardlinks, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto b = scratch.dir + "/b";
+	create_file(a);
+	assert(!link(a.c_str(), b.c_str()));
+
+	assert(!exchange_paths(a, b));
+	assert(inode_of(a) == inode_of(b));
+	assert(links_of(a) == 2);
+}))
+
+DEFINE_TEST(rename_exchange_file_and_dir_in_same_parent, ([] {
+	ExchangeScratch scratch;
+	auto file = scratch.dir + "/file";
+	auto dir = scratch.dir + "/dir";
+	create_file(file);
+	assert(!mkdir(dir.c_str(), 0755));
+	auto inode_file = inode_of(file);
+
+	assert(!exchange_paths(file, dir));
+	assert(inode_of(dir) == inode_file);
+	assert(links_of(scratch.dir) == 3);
+}))
+
+DEFINE_TEST(rename_exchange_noreplace, ([] {
+	ExchangeScratch scratch;
+	auto a = scratch.dir + "/a";
+	auto b = scratch.dir + "/b";
+	create_file(a);
+	create_file(b);
+	auto inode_a = inode_of(a);
+
+	// mlibc does not define RENAME_NOREPLACE.
+	constexpr unsigned int noreplace = 1 << 0;
+	errno = 0;
+	assert(renameat2(AT_FDCWD, a.c_str(), AT_FDCWD, b.c_str(), RENAME_EXCHANGE | noreplace) == -1);
+	assert(errno == EINVAL);
+	assert(inode_of(a) == inode_a);
+}))
+
+#if defined(__managarm__)
+// The scratch directory is on ext2, which does not support exchanging files.
+DEFINE_TEST(rename_exchange_unsupported_fs, ([] {
+	auto dir = make_scratch();
+	auto a = dir + "/a";
+	auto b = dir + "/b";
+	frg::scope_exit cleanup{[&] {
+		unlink(a.c_str());
+		unlink(b.c_str());
+		rmdir(dir.c_str());
+	}};
+	create_file(a);
+	create_file(b);
+	auto inode_a = inode_of(a);
+	auto inode_b = inode_of(b);
+
+	errno = 0;
+	assert(exchange_paths(a, b) == -1);
+	assert(errno == EINVAL);
+	assert(inode_of(a) == inode_a);
+	assert(inode_of(b) == inode_b);
+}))
+#endif

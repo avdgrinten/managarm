@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <expected>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -152,6 +153,8 @@ struct FsSuperblock {
 
 	virtual async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>>
 			rename(FsLink *source, FsLink *directory, std::string name) = 0;
+	// Atomically swaps two links (RENAME_EXCHANGE).
+	virtual async::result<std::expected<void, Error>> exchange(FsLink *first, FsLink *second);
 	virtual async::result<frg::expected<Error, FsStats>> getFsStats() = 0;
 	virtual std::string getFsType() = 0;
 	virtual dev_t deviceNumber() = 0;

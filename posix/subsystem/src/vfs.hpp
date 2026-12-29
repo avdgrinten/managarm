@@ -47,6 +47,11 @@ inline constexpr ResolveFlags resolveOpenCreate = (1 << 5);
 // If the last component does not exist, resolution fails with ENOENT. Otherwise, it fails with EEXIST.
 inline constexpr ResolveFlags resolveCreatesNonDirectory = (1 << 6);
 
+// The caller operates on the link itself and not only on its target (source of rename).
+// Must not be combined with resolvePrefix.
+// Empty paths fail with ENOENT. Paths that do not end in a name (i.e., "/" or a trailing "." or "..") fail with EBUSY.
+inline constexpr ResolveFlags resolveNamedLink = (1 << 7);
+
 using ViewPathPair = std::pair<std::shared_ptr<MountView>, smarter::shared_ptr<FsLink, LinkRc>>;
 
 struct ViewPath : public ViewPathPair {
