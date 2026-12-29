@@ -36,4 +36,41 @@ async::result<std::expected<void, Error>> Link::tuneTo_(std::shared_ptr<Bss> bss
 	co_return {};
 }
 
+bool Link::cancelAuth_(MacAddress &address, State nextState) {
+	auto authState = authState_.load();
+	if(!authState || authState->bss->address != address)
+		return false;
+
+	if(!authState_.compare_exchange_strong(authState, nullptr))
+		return false;
+
+	state_.store(nextState);
+	return true;
+}
+
+bool Link::cancelAssoc_(MacAddress &address, State nextState) {
+	auto assocState = assocState_.load();
+	if(!assocState || assocState->bss->address != address)
+		return false;
+
+	if(!assocState_.compare_exchange_strong(assocState, nullptr))
+		return false;
+
+	state_.store(nextState);
+	return true;
+}
+
+bool Link::leaveBss_(MacAddress &address, State nextState) {
+	auto bss = bss_.load();
+	if(!bss || bss->address != address)
+		return false;
+
+	if(!bss_.compare_exchange_strong(bss, nullptr))
+		return false;
+
+	l1_up_ = false;
+	state_.store(nextState);
+	return true;
+}
+
 } // namespace nic::wlan

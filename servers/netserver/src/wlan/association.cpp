@@ -27,6 +27,17 @@ void Link::processAssocResult_(Header &header, std::span<uint8_t> packet, Associ
 	bss_.store(assocState->bss);
 }
 
+void Link::processDisassociation_(Header &header, std::span<uint8_t> packet) {
+	(void)packet; // This will be passed alongside the netlink event.
+	if(header.addresses[1] != header.addresses[2])
+		return;
+
+	if(!leaveBss_(header.addresses[2]))
+		return;
+
+	// TODO: netlink event
+}
+
 async::result<std::expected<void, Error>> Link::associate(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs) {
 	// TODO: Encryption.
 	if(bss->capabilities.capabilities & BssCapabilities::capPrivacy)

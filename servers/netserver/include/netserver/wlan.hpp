@@ -211,6 +211,7 @@ public:
 	async::result<std::expected<void, Error>> scan();
 	async::result<std::expected<void, Error>> authenticate(std::shared_ptr<Bss> bss, AuthenticationData &authData);
 	async::result<std::expected<void, Error>> associate(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs);
+	async::result<std::expected<void, Error>> deauthenticate(std::shared_ptr<Bss> bss, uint16_t reason);
 
 protected:
 	virtual async::result<std::expected<void, Error>> setChannel(int channel, int maxDbm) = 0;
@@ -225,6 +226,7 @@ private:
 		authenticating,
 		associating,
 		associated,
+		deauthenticating,
 	};
 
 	struct ScanState {
@@ -247,11 +249,16 @@ private:
 	}
 
 	async::result<std::expected<void, Error>> tuneTo_(std::shared_ptr<Bss> bss);
+	bool cancelAuth_(MacAddress &address, State nextState = State::down);
+	bool cancelAssoc_(MacAddress &address, State nextState = State::down);
+	bool leaveBss_(MacAddress &address, State nextState = State::down);
 
 	async::result<void> scanNextChannel_(std::shared_ptr<Link> self, int channel, uint64_t nsWait);
 	void processScanResult_(Header &header, BssCapabilities &bssCapabilities);
 	void processAuthResult_(Header &header, std::span<uint8_t> packet, AuthenticationData &authData);
 	void processAssocResult_(Header &header, std::span<uint8_t> packet, AssociationData &assocData);
+	void processDisassociation_(Header &header, std::span<uint8_t> packet);
+	void processDeauthentication_(Header &header, std::span<uint8_t> packet);
 
 	void processDataPacket_(Header &header);
 	void processManagementPacket_(Header &header, std::span<uint8_t> packet);
@@ -259,6 +266,7 @@ private:
 	PacketBuffer makeProbeRequest_(int channel);
 	PacketBuffer makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData &authData);
 	PacketBuffer makeAssocRequest_(std::shared_ptr<Bss> bss, std::span<uint8_t> extraIEs);
+	PacketBuffer makeDeauthPacket_(std::shared_ptr<Bss> bss, uint16_t reason);
 
 	LinkCapabilities capabilities_;
 	std::atomic<State> state_;

@@ -158,6 +158,12 @@ void Link::processManagementPacket_(Header &header, std::span<uint8_t> packet) {
 			processAssocResult_(header, packet, assocData);
 			break;
 		}
+		case Header::Subtype::Management::disassociation:
+			processDisassociation_(header, packet);
+			break;
+		case Header::Subtype::Management::deauthentication:
+			processDeauthentication_(header, packet);
+			break;
 		default:
 			break;
 	}
@@ -265,6 +271,29 @@ PacketBuffer Link::makeAssocRequest_(std::shared_ptr<Bss> bss, std::span<uint8_t
 		| BssCapabilities::capPrivacy(bss->capabilities.capabilities & BssCapabilities::capPrivacy));
 	putLe16(body, 2, arch::bit_value<uint16_t>{10}); // Unused until power saving is implemented.
 	std::ranges::copy(elements, body.subspan(4).begin());
+
+	auto serializeResult = header.serialize(packet.allocate(headerSize));
+	assert(serializeResult);
+
+	return packet;
+}
+
+PacketBuffer Link::makeDeauthPacket_(std::shared_ptr<Bss> bss, uint16_t reason) {
+	Header header;
+	header.frameControl = Header::fcType(Header::Type::management)
+		| Header::fcManagementSubtype(Header::Subtype::Management::deauthentication);
+	header.addresses[0] = bss->address;
+	header.addresses[1] = mac_;
+	header.addresses[2] = bss->address;
+	// TODO handle sequences
+
+	auto headerSize = header.size().value();
+	auto packet = allocatePacket(headerSize + 2);
+
+	auto body = packet.allocate(2);
+	assert(body.size() == 2);
+
+	putLe16(body, 0, arch::bit_value<uint16_t>{reason});
 
 	auto serializeResult = header.serialize(packet.allocate(headerSize));
 	assert(serializeResult);
