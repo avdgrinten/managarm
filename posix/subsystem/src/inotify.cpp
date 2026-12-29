@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <async/cancellation.hpp>
 #include <async/recurring-event.hpp>
 #include <bragi/helpers-std.hpp>
@@ -5,6 +6,7 @@
 #include <helix/dispatcher-pool.hpp>
 #include <helix/ipc.hpp>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <print>
 #include <protocols/fs/common.hpp>
@@ -23,6 +25,8 @@ namespace {
 
 constexpr int supportedFlags = IN_DELETE | IN_CREATE | IN_ISDIR | IN_DELETE_SELF | IN_MODIFY | IN_ACCESS | IN_CLOSE;
 constexpr int alwaysReturnedFlags = IN_IGNORED | IN_ISDIR | IN_Q_OVERFLOW | IN_UNMOUNT;
+// Default of Linux's fs.inotify.max_queued_events.
+constexpr size_t maxQueuedEvents = 16384;
 
 struct OpenFile : FileWithDefaults {
 public:
@@ -61,33 +65,43 @@ public:
 			if(!f)
 				return;
 
+			smarter::shared_ptr<FsNode> watchedNode;
+			bool queued;
 			{
 				std::lock_guard lock{f->mutex_};
 				// FsNode may still notify us after removeWatch(); nothing may follow IN_IGNORED.
 				if(removed)
 					return;
-				if(!queueLocked(f.get(), inotifyEvents, name, cookie, isDir))
-					return;
+				queued = queueLocked(f.get(), inotifyEvents, name, cookie, isDir);
+				if(events & FsObserver::deleteSelfEvent)
+					queued |= f->retireWatchLocked(*this, watchedNode);
 			}
-			f->_statusBell.raise();
+			if(queued)
+				f->_statusBell.raise();
 		}
 
 		// Must be called with the mutex_ of the OpenFile held. Returns whether an event was queued.
 		bool queueLocked(OpenFile *f, uint32_t inotifyEvents, const std::string &name,
 				uint32_t cookie, bool isDir) {
-			auto preexists = std::ranges::find_if(f->_queue, [&name, inotifyEvents](auto a) {
-				return a.name == name && (a.events & inotifyEvents) == inotifyEvents;
-			}) != f->_queue.end();
-			if(preexists)
+			inotifyEvents &= mask | alwaysReturnedFlags;
+			if(!inotifyEvents)
 				return false;
 
 			if(isDir)
 				inotifyEvents |= IN_ISDIR;
 
-			if(!(inotifyEvents & (mask | alwaysReturnedFlags)))
-				return false;
+			// Like on Linux, this also drops IN_IGNORED and events that could be coalesced.
+			if(f->_queue.size() >= maxQueuedEvents)
+				return f->queueOverflowLocked();
 
-			f->_queue.push_back(Packet{descriptor, inotifyEvents & (mask | alwaysReturnedFlags), name, cookie});
+			if(!(inotifyEvents & IN_IGNORED) && !f->_queue.empty()) {
+				const auto &last = f->_queue.back();
+				if(last.descriptor == descriptor && last.events == inotifyEvents
+						&& last.cookie == cookie && last.name == name)
+					return false;
+			}
+
+			f->_queue.push_back(Packet{descriptor, inotifyEvents, name, cookie});
 			f->_inSeq = ++f->_currentSeq;
 			return true;
 		}
@@ -115,6 +129,8 @@ public:
 		std::unordered_map<int, std::shared_ptr<Watch>> watches;
 		{
 			std::lock_guard lock{mutex_};
+			for(const auto &[_, watch] : watches_)
+				watch->removed = true;
 			watches = std::move(watches_);
 		}
 
@@ -164,6 +180,8 @@ public:
 
 			Packet packet = std::move(_queue.front());
 			_queue.pop_front();
+			if(packet.events & IN_Q_OVERFLOW)
+				_overflowQueued = false;
 
 			inotify_event e;
 			memset(&e, 0, sizeof(inotify_event));
@@ -254,7 +272,14 @@ public:
 			return desc;
 		}
 
-		auto descriptor = descriptorAllocator_.allocate();
+		// Allocate cyclically like Linux, so queued events for a removed watch
+		// cannot immediately be mistaken for events from a replacement watch.
+		assert(watches_.size() < static_cast<size_t>(std::numeric_limits<int>::max()));
+		int descriptor;
+		do {
+			descriptor = nextDescriptor_;
+			nextDescriptor_ = descriptor == std::numeric_limits<int>::max() ? 1 : descriptor + 1;
+		} while(watches_.contains(descriptor));
 		auto watch = std::make_shared<Watch>(weakFile(), descriptor, mask, node);
 		watches_.insert({descriptor, watch});
 		// Registered under mutex_ such that removeWatch() always finds the observer.
@@ -273,17 +298,8 @@ public:
 			auto it = watches_.find(wd);
 			if(it == watches_.end())
 				return false;
-			watch = std::move(it->second);
-			watches_.erase(it);
-
-			node = watch->node.lock();
-			if(node) {
-				node->removeObserver(watch.get());
-				queued = watch->queueLocked(this, IN_IGNORED, {}, 0, false);
-			}
-			// The descriptor can be reused once IN_IGNORED is queued; stale notifications see removed.
-			watch->removed = true;
-			descriptorAllocator_.free(wd);
+			watch = it->second;
+			queued = retireWatchLocked(*watch, node);
 		}
 
 		if(queued)
@@ -336,6 +352,28 @@ public:
 	}
 
 private:
+	// Must be called with mutex_ held. Returns whether an event was queued.
+	bool queueOverflowLocked() {
+		if(_overflowQueued)
+			return false;
+		_queue.push_back(Packet{-1, IN_Q_OVERFLOW, {}, 0});
+		_overflowQueued = true;
+		_inSeq = ++_currentSeq;
+		return true;
+	}
+
+	// The caller holds mutex_ and keeps the watch and any live node alive until unlocking.
+	bool retireWatchLocked(Watch &watch, smarter::shared_ptr<FsNode> &node) {
+		node = watch.node.lock();
+		if(node)
+			node->removeObserver(&watch);
+
+		bool queued = watch.queueLocked(this, IN_IGNORED, {}, 0, false);
+		watch.removed = true;
+		watches_.erase(watch.descriptor);
+		return queued;
+	}
+
 	helix::UniqueLane _passthrough;
 	async::cancellation_event cancelServe_;
 
@@ -343,9 +381,11 @@ private:
 	std::mutex mutex_;
 	// Protected by mutex_.
 	std::deque<Packet> _queue;
+	// Protected by mutex_. Whether _queue contains an IN_Q_OVERFLOW packet.
+	bool _overflowQueued = false;
 
 	// Protected by mutex_.
-	id_allocator<int> descriptorAllocator_{1};
+	int nextDescriptor_ = 1;
 	// Protected by mutex_.
 	std::unordered_map<int, std::shared_ptr<Watch>> watches_;
 

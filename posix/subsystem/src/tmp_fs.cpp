@@ -833,7 +833,7 @@ MemoryFile::readSome(Process *, void *buffer, size_t max_length, async::cancella
 			co_return std::unexpected{result.error()};
 		_offset += chunk;
 	}
-	node->notifyObservers(FsObserver::accessEvent, associatedLink()->getName(), 0);
+	node->notifyObservers(FsObserver::accessEvent, {}, 0);
 	co_return chunk;
 }
 
@@ -859,7 +859,7 @@ MemoryFile::writeAll(Process *, const void *buffer, size_t length) {
 		FRG_CO_TRY(co_await node->_writeData(_offset, buffer, length));
 		_offset += length;
 	}
-	node->notifyObservers(FsObserver::modifyEvent, associatedLink()->getName(), 0);
+	node->notifyObservers(FsObserver::modifyEvent, {}, 0);
 	co_return length;
 }
 

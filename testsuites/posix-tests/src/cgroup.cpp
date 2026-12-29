@@ -462,7 +462,7 @@ DEFINE_TEST(cgroup_population_events, ([] {
 	            makeTestCgroup(parent);
 	            assert(mkdir(first.c_str(), 0755) == 0 && mkdir(second.c_str(), 0755) == 0);
 
-	            // Identical notifications on a shared inotify instance can coalesce across watches.
+	            // Keep a separate queue for each cgroup so we can check which ones were notified.
 	            auto watchEvents = [](const std::string &path) {
 		            int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 		            assert(fd >= 0);
@@ -554,7 +554,8 @@ DEFINE_TEST(cgroup_population_events, ([] {
 		            std::this_thread::yield();
 	            }
 	            expectNotification(secondWatch, IN_MODIFY, true);
-	            expectNotification(secondWatch, IN_DELETE_SELF);
+	            expectNotification(secondWatch, IN_DELETE_SELF, true);
+	            expectNotification(secondWatch, IN_IGNORED);
 	            close(secondWatch.first);
 #endif
 	            reapSuccess(pid);
@@ -573,8 +574,8 @@ DEFINE_TEST(cgroup_population_events, ([] {
 	            assert(rmdir(parent.c_str()) == 0);
 	            for (auto watch : {parentWatch, firstWatch}) {
 #ifdef __managarm__
-		            // Linux can also queue IN_IGNORED when deletion retires the watch.
-		            expectNotification(watch, IN_DELETE_SELF);
+		            expectNotification(watch, IN_DELETE_SELF, true);
+		            expectNotification(watch, IN_IGNORED);
 #endif
 		            close(watch.first);
 	            }
