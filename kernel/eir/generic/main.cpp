@@ -853,7 +853,7 @@ static initgraph::Task composeCommandLine{
 			    continue;
 		    if (!first) {
 			    bootstrapData.write(' ');
-			    logger << ' ';
+			    logger << " ";
 		    }
 		    bootstrapData.writeArray(std::span{chunk.data(), chunk.size()});
 		    logger << chunk;
