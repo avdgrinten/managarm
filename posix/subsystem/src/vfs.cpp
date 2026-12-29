@@ -378,6 +378,7 @@ async::result<frg::expected<protocols::fs::Error, void>> PathResolver::resolve(R
 	// The trailing-slash policies only apply to prefix resolution (see vfs.hpp).
 	assert(!(flags & (resolveNoTrailingSlash | resolveOpenCreate | resolveCreatesNonDirectory))
 			|| (flags & resolvePrefix));
+	assert(!(flags & resolveNamedLink) || !(flags & resolvePrefix));
 
 	auto sn = StructName::get("path-resolve");
 	if(debugResolve) {
@@ -397,6 +398,13 @@ async::result<frg::expected<protocols::fs::Error, void>> PathResolver::resolve(R
 		if(_components.empty())
 			co_return protocols::fs::Error::fileNotFound;
 		co_return protocols::fs::Error::notDirectory;
+	}
+
+	if(flags & resolveNamedLink) {
+		if(_components.empty())
+			co_return _relative ? protocols::fs::Error::fileNotFound : protocols::fs::Error::busy;
+		if(_components.back() == "." || _components.back() == "..")
+			co_return protocols::fs::Error::busy;
 	}
 
 	while(true) {

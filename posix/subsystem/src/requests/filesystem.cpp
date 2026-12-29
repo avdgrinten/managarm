@@ -659,7 +659,7 @@ HandleRequest::operator()(managarm::posix::RenameAtRequest &&req,
 	PathResolver resolver;
 	resolver.setup(self->fsContext()->getRoot(),
 			relative_to, req.path(), self.get());
-	auto resolveResult = co_await resolver.resolve(resolveDontFollow);
+	auto resolveResult = co_await resolver.resolve(resolveDontFollow | resolveNamedLink);
 	if(!resolveResult) {
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RenameAtResponse>(conversation, resolveResult.error() | toPosixError | toPosixProtoError));
 		co_return {};

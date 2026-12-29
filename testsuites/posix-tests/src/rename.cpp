@@ -61,6 +61,30 @@ DEFINE_TEST(rename_missing_source, ([] {
 	assert(!path_exists(dst));
 }))
 
+// The source of rename() must end in a name.
+DEFINE_TEST(rename_source_without_name, ([] {
+	auto dir = make_scratch();
+	auto a = dir + "/a";
+	auto b = dir + "/b";
+	frg::scope_exit cleanup{[&] {
+		rmdir(a.c_str());
+		rmdir(b.c_str());
+		rmdir(dir.c_str());
+	}};
+	assert(mkdir(a.c_str(), 0755) == 0);
+
+	errno = 0;
+	assert(rename("", b.c_str()) == -1);
+	assert(errno == ENOENT);
+	for(auto suffix : {"/.", "/.."}) {
+		errno = 0;
+		assert(rename((a + suffix).c_str(), b.c_str()) == -1);
+		assert(errno == EBUSY);
+	}
+	assert(path_exists(a));
+	assert(!path_exists(b));
+}))
+
 // Basic rename of a regular file to a new name in the same directory.
 DEFINE_TEST(rename_file_basic, ([] {
 	auto dir = make_scratch();
