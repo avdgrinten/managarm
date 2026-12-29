@@ -22,8 +22,116 @@ UsbNcmNic::UsbNcmNic(mbus_ng::EntityId entity, protocols::usb::Device hw_device,
 
 }
 
-async::result<void> UsbNcmNic::initialize() {
-	auto config_val = (co_await device_.currentConfigurationValue()).value();
+async::result<frg::expected<protocols::usb::UsbError>> UsbNcmNic::initialize() {
+	auto config_val = FRG_CO_TRY(co_await device_.currentConfigurationValue());
+
+	std::optional<protocols::usb::CdcEthernetNetworking> ecm_hdr;
+	std::optional<protocols::usb::CdcNcm> ncm_hdr;
+	auto raw_descs = FRG_CO_TRY(co_await device_.configurationDescriptor(config_index_));
+
+	for(const auto &[head, body] : protocols::usb::configurationRange(raw_descs)) {
+		if(head.descriptorType != protocols::usb::descriptor_type::cs_interface)
+			continue;
+
+		auto desc = protocols::usb::extractDescriptor<protocols::usb::CdcDescriptor>(body);
+		if(!desc)
+			continue;
+		switch(desc->subtype) {
+			using CdcSubType = protocols::usb::CdcDescriptor::CdcSubType;
+
+			case CdcSubType::EthernetNetworking: {
+				ecm_hdr = protocols::usb::extractDescriptor<protocols::usb::CdcEthernetNetworking>(body);
+				break;
+			}
+			case CdcSubType::Ncm: {
+				ncm_hdr = protocols::usb::extractDescriptor<protocols::usb::CdcNcm>(body);
+				break;
+			}
+			default: {
+				break;
+			}
+		}
+	}
+
+	if(!ecm_hdr || !ncm_hdr) {
+		std::cout << "usb-ncm: Missing ECM/NCM functional descriptors" << std::endl;
+		co_return protocols::usb::UsbError::unsupported;
+	}
+
+	// wMaxSegmentSize includes MTU and the ethernet header, but not CRC
+	max_mtu = ecm_hdr->wMaxSegmentSize - sizeof(ether_header);
+	mtu = max_mtu;
+
+	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::maxDatagramSize)
+		min_mtu = 68;
+	else
+		min_mtu = mtu;
+
+	arch::dma_object<protocols::usb::SetupPacket> ctrl_msg{&dmaPool_};
+	arch::dma_object<NtbParameter> params{&dmaPool_};
+	ctrl_msg->type = protocols::usb::setup_type::byClass |
+					protocols::usb::setup_type::toHost | protocols::usb::setup_type::targetInterface;
+	ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::GET_NTB_PARAMETERS);
+	ctrl_msg->value = 0;
+	ctrl_msg->index = ctrl_intf_.num();
+	ctrl_msg->length = params.view_buffer().size();
+
+	auto res = co_await device_.transfer(protocols::usb::ControlTransfer{
+		protocols::usb::kXferToHost, ctrl_msg, params.view_buffer()
+	});
+	if(!res)
+		co_return res.error();
+
+	if(debugNcm)
+		std::cout << std::format("{}", *params) << std::endl;
+
+	// NTB16 cannot exceed 64 KiB; the device sends NTBs of at most dwNtbInMaxSize bytes.
+	ntbInSize_ = std::clamp<size_t>(params->dwNtbInMaxSize, 2048, 0xFFFF);
+
+	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::crcMode) {
+		ctrl_msg->type = protocols::usb::setup_type::byClass | protocols::usb::setup_type::targetInterface;
+		ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::SET_CRC_MODE);
+		// CRC shall not be appended
+		ctrl_msg->value = 0;
+		ctrl_msg->index = ctrl_intf_.num();
+		ctrl_msg->length = 0;
+
+		res = co_await device_.transfer(protocols::usb::ControlTransfer{
+			protocols::usb::kXferToDevice, ctrl_msg, {}
+		});
+		if(!res)
+			co_return res.error();
+	}
+
+	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::setEthernetPacketFilter) {
+		ctrl_msg->type = protocols::usb::setup_type::byClass | protocols::usb::setup_type::targetInterface;
+		ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::SET_ETHERNET_PACKET_FILTER);
+		ctrl_msg->index = ctrl_intf_.num();
+		ctrl_msg->length = 0;
+
+		{
+			namespace packet_type = nic::usb_ecm::regs::setEthernetPacketFilter;
+
+			ctrl_msg->value = (
+				packet_type::promiscuous(1) |
+				packet_type::all_multicast(1) |
+				packet_type::directed(1) |
+				packet_type::broadcast(1) |
+				packet_type::multicast(0)
+			).bits();
+
+			promiscuous_ = true;
+			all_multicast_ = true;
+			multicast_ = true;
+			broadcast_ = true;
+		}
+
+		res = co_await device_.transfer(protocols::usb::ControlTransfer{
+			protocols::usb::kXferToDevice, ctrl_msg, {}
+		});
+		if(!res)
+			co_return res.error();
+	}
 
 	mbus_ng::Properties descriptor = {
 		{"drvcore.mbus-parent", mbus_ng::StringItem{std::to_string(entity_)}},
@@ -69,113 +177,10 @@ async::result<void> UsbNcmNic::initialize() {
 		}
 	}(std::move(netClassEntity));
 
-	std::optional<protocols::usb::CdcEthernetNetworking> ecm_hdr;
-	std::optional<protocols::usb::CdcNcm> ncm_hdr;
-	auto raw_descs = (co_await device_.configurationDescriptor(config_index_)).value();
-
-	for(const auto &[head, body] : protocols::usb::configurationRange(raw_descs)) {
-		if(head.descriptorType != protocols::usb::descriptor_type::cs_interface)
-			continue;
-
-		auto desc = protocols::usb::extractDescriptor<protocols::usb::CdcDescriptor>(body);
-		if(!desc)
-			continue;
-		switch(desc->subtype) {
-			using CdcSubType = protocols::usb::CdcDescriptor::CdcSubType;
-
-			case CdcSubType::EthernetNetworking: {
-				ecm_hdr = protocols::usb::extractDescriptor<protocols::usb::CdcEthernetNetworking>(body);
-				break;
-			}
-			case CdcSubType::Ncm: {
-				ncm_hdr = protocols::usb::extractDescriptor<protocols::usb::CdcNcm>(body);
-				break;
-			}
-			default: {
-				break;
-			}
-		}
-	}
-
-	if(!ecm_hdr || !ncm_hdr) {
-		std::cout << "usb-ncm: Missing ECM/NCM functional descriptors" << std::endl;
-		co_return;
-	}
-
-	// wMaxSegmentSize includes MTU and the ethernet header, but not CRC
-	max_mtu = ecm_hdr->wMaxSegmentSize - sizeof(ether_header);
-	mtu = max_mtu;
-
-	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::maxDatagramSize)
-		min_mtu = 68;
-	else
-		min_mtu = mtu;
-
-	arch::dma_object<protocols::usb::SetupPacket> ctrl_msg{&dmaPool_};
-	arch::dma_object<NtbParameter> params{&dmaPool_};
-	ctrl_msg->type = protocols::usb::setup_type::byClass |
-					protocols::usb::setup_type::toHost | protocols::usb::setup_type::targetInterface;
-	ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::GET_NTB_PARAMETERS);
-	ctrl_msg->value = 0;
-	ctrl_msg->index = ctrl_intf_.num();
-	ctrl_msg->length = params.view_buffer().size();
-
-	auto res = co_await device_.transfer(protocols::usb::ControlTransfer{
-		protocols::usb::kXferToHost, ctrl_msg, params.view_buffer()
-	});
-	assert(res);
-
-	if(debugNcm)
-		std::cout << std::format("{}", *params) << std::endl;
-
-	// NTB16 cannot exceed 64 KiB; the device sends NTBs of at most dwNtbInMaxSize bytes.
-	ntbInSize_ = std::clamp<size_t>(params->dwNtbInMaxSize, 2048, 0xFFFF);
-
-	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::crcMode) {
-		ctrl_msg->type = protocols::usb::setup_type::byClass | protocols::usb::setup_type::targetInterface;
-		ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::SET_CRC_MODE);
-		// CRC shall not be appended
-		ctrl_msg->value = 0;
-		ctrl_msg->index = ctrl_intf_.num();
-		ctrl_msg->length = 0;
-
-		res = co_await device_.transfer(protocols::usb::ControlTransfer{
-			protocols::usb::kXferToDevice, ctrl_msg, {}
-		});
-		assert(res);
-	}
-
-	if(ncm_hdr->bmNetworkCapabilities & regs::bmNetworkCapabilities::setEthernetPacketFilter) {
-		ctrl_msg->type = protocols::usb::setup_type::byClass | protocols::usb::setup_type::targetInterface;
-		ctrl_msg->request = uint8_t(nic::usb_net::RequestCode::SET_ETHERNET_PACKET_FILTER);
-		ctrl_msg->index = ctrl_intf_.num();
-		ctrl_msg->length = 0;
-
-		{
-			namespace packet_type = nic::usb_ecm::regs::setEthernetPacketFilter;
-
-			ctrl_msg->value = (
-				packet_type::promiscuous(1) |
-				packet_type::all_multicast(1) |
-				packet_type::directed(1) |
-				packet_type::broadcast(1) |
-				packet_type::multicast(0)
-			).bits();
-
-			promiscuous_ = true;
-			all_multicast_ = true;
-			multicast_ = true;
-			broadcast_ = true;
-		}
-
-		res = co_await device_.transfer(protocols::usb::ControlTransfer{
-			protocols::usb::kXferToDevice, ctrl_msg, {}
-		});
-		assert(res);
-	}
-
 	listenForNotifications();
 	receiveFrames();
+
+	co_return frg::success;
 }
 
 async::detached UsbNcmNic::listenForNotifications() {
@@ -185,7 +190,12 @@ async::detached UsbNcmNic::listenForNotifications() {
 		arch::dma_buffer report{device_.bufferPool(), 16};
 		protocols::usb::InterruptTransfer transfer{protocols::usb::XferFlags::kXferToHost, report};
 		transfer.allowShortPackets = true;
-		auto length = (co_await ctrl_ep_.transfer(transfer)).unwrap();
+		auto lengthOrError = co_await ctrl_ep_.transfer(transfer);
+		if(!lengthOrError) {
+			giveUp(lengthOrError.error());
+			co_return;
+		}
+		auto length = lengthOrError.value();
 
 		assert(length >= sizeof(NotificationHeader));
 
@@ -195,7 +205,7 @@ async::detached UsbNcmNic::listenForNotifications() {
 			using Notification = NotificationHeader::Notification;
 
 			case Notification::NETWORK_CONNECTION:
-				l1_up_ = (notification->wValue == 1);
+				l1_up_ = !failed_ && notification->wValue == 1;
 				break;
 			case Notification::CONNECTION_SPEED_CHANGE: {
 				auto change = reinterpret_cast<protocols::usb::CdcConnectionSpeedChange *>(report.subview(sizeof(protocols::usb::CdcNotificationHeader)).data());
@@ -271,7 +281,10 @@ async::detached UsbNcmNic::receiveFrames() {
 
 	while(true) {
 		auto res = co_await data_in_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToHost, buffer});
-		assert(res);
+		if(!res) {
+			giveUp(res.error());
+			co_return;
+		}
 
 		if(res.value() != 0)
 			feedNtb(*this, buffer.subview(0, res.value()), NCM_NDP16_NO_CRC_SIGNATURE);
@@ -300,8 +313,8 @@ async::result<void> UsbNcmNic::send(nic::PacketBuffer packet) {
 	ndp->wDatagram[1].Index = 0;
 	ndp->wDatagram[1].Length = 0;
 
-	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
-	assert(res);
+	// Like on other lossy links, the frame is lost if the transfer fails.
+	(void)co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
 	co_return;
 }
 

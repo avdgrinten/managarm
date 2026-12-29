@@ -42,12 +42,12 @@ struct Socket : File {
 				)
 			);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+			co_return e.error() | protocols::fs::toFsProtoError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recvResp.data(), recvResp.length());
+		if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+			co_return protocols::fs::Error::ioError;
 
 		co_return resp.error() | protocols::fs::toFsProtoError;
 	}
@@ -64,18 +64,18 @@ struct Socket : File {
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recvResp.data(), recvResp.length());
+		if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+			co_return Error::ioError;
 		recvResp.reset();
 
 		if (resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return resp.error() | toPosixError;
-		HEL_CHECK(pullCtrl.error());
-		HEL_CHECK(pullPt.error());
+		if(auto e = checkServerIpc({pullCtrl.error(), pullPt.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto file = smarter::make_shared<Socket>(creationOwnership(creator), pullCtrl.descriptor(), pullPt.descriptor());
 		file->setupWeakFile(file);
@@ -117,18 +117,18 @@ async::result<std::expected<smarter::shared_ptr<File, FileHandle>, Error>> creat
 			helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return std::unexpected{e.error() | toPosixError};
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recvResp.data(), recvResp.length());
+	if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+		co_return std::unexpected{Error::ioError};
 	recvResp.reset();
 
 	if (resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return std::unexpected{resp.error() | toPosixError};
-	HEL_CHECK(pullCtrl.error());
-	HEL_CHECK(pullPt.error());
+	if(auto e = checkServerIpc({pullCtrl.error(), pullPt.error()}); !e)
+		co_return std::unexpected{e.error() | toPosixError};
 
 	auto file = smarter::make_shared<Socket>(creationOwnership(creator), pullCtrl.descriptor(), pullPt.descriptor());
 	file->setupWeakFile(file);

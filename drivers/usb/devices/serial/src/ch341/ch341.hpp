@@ -8,17 +8,17 @@
 struct Ch341 : Controller {
 	Ch341(protocols::usb::Device hw) : Controller{std::move(hw)} {};
 
-	async::result<void> initialize() override;
+	async::result<frg::expected<protocols::usb::UsbError>> initialize() override;
 	async::result<protocols::usb::UsbError> send(protocols::usb::BulkTransfer transfer) override;
-	async::result<void> setConfiguration(struct termios &new_config) override;
+	async::result<frg::expected<protocols::usb::UsbError>> setConfiguration(struct termios &new_config) override;
 
 	size_t sendFifoSize() override;
 
 	static bool valid(std::string vendor, std::string product);
 
 private:
-	async::result<void> setBaud(size_t baud, uint8_t bits);
-	async::result<void> setHandshake();
+	async::result<frg::expected<protocols::usb::UsbError>> setBaud(size_t baud, uint8_t bits);
+	async::result<frg::expected<protocols::usb::UsbError>> setHandshake();
 
 	uint16_t intfNumber_;
 	std::optional<protocols::usb::Interface> if_;

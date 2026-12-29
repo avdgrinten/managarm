@@ -135,7 +135,8 @@ struct Handler {
 struct HidDevice {
 	HidDevice(mbus_ng::EntityId parentId) : parentId_{parentId} {}
 	void parseReportDescriptor(protocols::usb::Device device, uint8_t* p, uint8_t* limit);
-	async::detached run(protocols::usb::Device device, int intf_num, int config_num);
+	async::result<frg::expected<protocols::usb::UsbError>>
+	run(protocols::usb::Device device, int intf_num, int config_num);
 
 	std::pair<uint16_t, uint16_t> getDeviceId() {
 		return {_vendorId, _deviceId};

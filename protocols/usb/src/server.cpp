@@ -30,6 +30,8 @@ respondWithError(helix::BorrowedDescriptor conversation, UsbError error) {
 		case timeout: protoErr = TIMEOUT; break;
 		case unsupported: protoErr = UNSUPPORTED; break;
 		case other: protoErr = OTHER; break;
+		// Clients detect this by the lane being closed.
+		case disconnected: protoErr = OTHER; break;
 		default: assert(!"Invalid error in respondWithError");
 	}
 

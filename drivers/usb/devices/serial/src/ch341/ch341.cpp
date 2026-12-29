@@ -68,16 +68,18 @@ bool Ch341::valid(std::string vendor, std::string product) {
 	return devices.contains({vendor, product});
 }
 
-async::result<void> Ch341::initialize() {
+async::result<frg::expected<protocols::usb::UsbError>>
+Ch341::initialize() {
 	auto descriptorOrError = co_await hw().configurationDescriptor(0);
-	assert(descriptorOrError);
+	if(!descriptorOrError)
+		co_return descriptorOrError.error();
 
 	auto cfg = protocols::usb::configurationRange(descriptorOrError.value());
 
 	auto configDesc = protocols::usb::configDescriptorFrom(cfg);
 	if(!configDesc) {
 		std::cout << "usb-serial: Missing configuration descriptor" << std::endl;
-		co_return;
+		co_return protocols::usb::UsbError::other;
 	}
 	auto config_number = configDesc->configValue;
 
@@ -99,50 +101,57 @@ async::result<void> Ch341::initialize() {
 		break;
 	}
 
-	auto config = (co_await hw().useConfiguration(0, config_number)).unwrap();
-	if_ = (co_await config.useInterface(intfNumber_, 0)).unwrap();
-	in_ = (co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value())).unwrap();
-	out_ = (co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value())).unwrap();
+	auto config = FRG_CO_TRY(co_await hw().useConfiguration(0, config_number));
+	if_ = FRG_CO_TRY(co_await config.useInterface(intfNumber_, 0));
+	in_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value()));
+	out_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value()));
 
 	uint8_t buf[2];
-	(co_await transferControl(hw_, pool_, true, static_cast<uint8_t>(ch341::Request::GetVersion), 0, 0, arch::dma_buffer_view{nullptr, buf, sizeof(buf)})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, true, static_cast<uint8_t>(ch341::Request::GetVersion), 0, 0, arch::dma_buffer_view{nullptr, buf, sizeof(buf)}));
 
 	version_ = buf[0];
 	std::cout << std::format("usb-serial: CH341 version 0x{:x}\n", version_);
 
-	(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::SerialInit), 0, 0, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::SerialInit), 0, 0, {}));
 
 	memset(buf, 0, sizeof(buf));
 	auto ret = co_await transferControl(hw_, pool_, true, static_cast<uint8_t>(ch341::Request::ReadReg), 0x05, 0, arch::dma_buffer_view{nullptr, buf, sizeof(buf)});
+	if(!ret && ret.error() != protocols::usb::UsbError::stall)
+		co_return ret.error();
 	if(!ret) {
 		// the device is broken and needs workarounds :^)
 		assert(!"usb-serial: CH341 device needs unimplemented quirks!");
 	}
 
-	co_await setConfiguration(activeSettings);
+	FRG_CO_TRY(co_await setConfiguration(activeSettings));
+	co_return frg::success;
 }
 
-async::result<void> Ch341::setBaud(size_t baud, uint8_t bits) {
+async::result<frg::expected<protocols::usb::UsbError>>
+Ch341::setBaud(size_t baud, uint8_t bits) {
 	auto val = getDivisor(baud);
 
 	if(version_ > 0x27)
 		val |= (1 << 7);
 
-	(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::WriteReg), 0x1312, val, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::WriteReg), 0x1312, val, {}));
 
 	if(version_ < 0x30)
-		co_return;
+		co_return frg::success;
 
-	(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::WriteReg), 0x2518, bits, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::WriteReg), 0x2518, bits, {}));
 
-	co_return;
+	co_return frg::success;
 }
 
-async::result<void> Ch341::setHandshake() {
-	(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::ModemCtrl), ~mcr_, 0, {})).unwrap();
+async::result<frg::expected<protocols::usb::UsbError>>
+Ch341::setHandshake() {
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, static_cast<uint8_t>(ch341::Request::ModemCtrl), ~mcr_, 0, {}));
+	co_return frg::success;
 }
 
-async::result<void> Ch341::setConfiguration(struct termios &new_config) {
+async::result<frg::expected<protocols::usb::UsbError>>
+Ch341::setConfiguration(struct termios &new_config) {
 	uint8_t bits = 0x80 | 0x40;
 
 	switch(new_config.c_cflag & CSIZE) {
@@ -177,7 +186,7 @@ async::result<void> Ch341::setConfiguration(struct termios &new_config) {
 
 		if(termios_baud) {
 			std::cout << std::format("usb-serial/ch341: setting baud {}\n", termios_baud);
-			co_await setBaud(termios_baud, bits);
+			FRG_CO_TRY(co_await setBaud(termios_baud, bits));
 
 			mcr_ &= ~0x60;
 		} else if(cfgetospeed(&activeSettings) == B0) {
@@ -185,11 +194,11 @@ async::result<void> Ch341::setConfiguration(struct termios &new_config) {
 		}
 	}
 
-	co_await setHandshake();
+	FRG_CO_TRY(co_await setHandshake());
 
 	ttyCopyTermios(new_config, activeSettings);
 
-	co_return;
+	co_return frg::success;
 }
 
 async::result<protocols::usb::UsbError> Ch341::send(protocols::usb::BulkTransfer transfer) {

@@ -148,21 +148,22 @@ struct CmdlineNode final : public procfs::RegularNode {
 				)
 			);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+			co_return std::unexpected{e.error() | toPosixError};
 
-		auto resp = *bragi::parse_head_only<managarm::kerncfg::SvrResponse>(recvResp);
+		auto resp = bragi::parse_head_only<managarm::kerncfg::SvrResponse>(recvResp);
 		recvResp.reset();
-		assert(resp.error() == managarm::kerncfg::Error::SUCCESS);
+		if(!resp || resp->error() != managarm::kerncfg::Error::SUCCESS)
+			co_return std::unexpected{Error::ioError};
 
-		std::vector<char> recvCmdline(resp.size());
+		std::vector<char> recvCmdline(resp->size());
 		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
 			offer.descriptor(),
 			helix_ng::recvBuffer(recvCmdline.data(), recvCmdline.size())
 		);
 
-		HEL_CHECK(recv_tail.error());
+		if(auto e = checkServerIpc(recv_tail.error()); !e)
+			co_return std::unexpected{e.error() | toPosixError};
 
 		co_return std::string{(const char *)recvCmdline.data(), recvCmdline.size()} + '\n';
 	}

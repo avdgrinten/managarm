@@ -37,16 +37,17 @@ HandleRequest::operator()(managarm::posix::RebootRequest &&req,
 			helix_ng::recvInline()
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(hwSendResp.error());
-	HEL_CHECK(hwResp.error());
-	auto hwResult = *bragi::parse_head_only<managarm::hw::SvrResponse>(hwResp);
+	if(!checkServerIpc({offer.error(), hwSendResp.error(), hwResp.error()})) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, managarm::posix::Errors::INTERNAL_ERROR));
+		co_return {};
+	}
+	auto hwResult = bragi::parse_head_only<managarm::hw::SvrResponse>(hwResp);
 	hwResp.reset();
 
 	// The pm-interface only responds if it could not power off or restart the system.
-	if(hwResult.error() != managarm::hw::Errors::SUCCESS) {
+	if(!hwResult || hwResult->error() != managarm::hw::Errors::SUCCESS) {
 		auto error = managarm::posix::Errors::INTERNAL_ERROR;
-		if(hwResult.error() == managarm::hw::Errors::ILLEGAL_ARGUMENTS)
+		if(hwResult && hwResult->error() == managarm::hw::Errors::ILLEGAL_ARGUMENTS)
 			error = managarm::posix::Errors::ILLEGAL_ARGUMENTS;
 		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::RebootResponse>(conversation, error));
 		co_return {};
@@ -338,12 +339,17 @@ HandleRequest::operator()(managarm::posix::SysconfRequest &&req,
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(kerncfgSendResp.error());
-		HEL_CHECK(kerncfgResp.error());
+		if(!checkServerIpc({offer.error(), kerncfgSendResp.error(), kerncfgResp.error()})) {
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SysconfResponse>(conversation, managarm::posix::Errors::INTERNAL_ERROR));
+			co_return {};
+		}
 
 		auto kernResp = bragi::parse_head_only<managarm::kerncfg::GetNumCpuResponse>(kerncfgResp);
 		kerncfgResp.reset();
+		if(!kernResp) {
+			FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::SysconfResponse>(conversation, managarm::posix::Errors::INTERNAL_ERROR));
+			co_return {};
+		}
 
 		resp.set_error(managarm::posix::Errors::SUCCESS);
 		resp.set_value(kernResp->num_cpu());
@@ -378,17 +384,19 @@ HandleRequest::operator()(managarm::posix::GetMemoryInformationRequest &&req,
 			helix_ng::recvInline()
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(kerncfgSendResp.error());
-	HEL_CHECK(kerncfgResp.error());
 
-	auto kernResp = bragi::parse_head_only<managarm::kerncfg::GetMemoryInformationResponse>(kerncfgResp);
+	std::optional<managarm::kerncfg::GetMemoryInformationResponse> kernResp;
+	if(checkServerIpc({offer.error(), kerncfgSendResp.error(), kerncfgResp.error()}))
+		kernResp = bragi::parse_head_only<managarm::kerncfg::GetMemoryInformationResponse>(kerncfgResp);
 	kerncfgResp.reset();
 
+	// The response cannot carry an error, hence report zeros if kerncfg fails.
 	managarm::posix::GetMemoryInformationResponse resp;
-	resp.set_total_usable_memory(kernResp->total_usable_memory());
-	resp.set_available_memory(kernResp->available_memory());
-	resp.set_memory_unit(kernResp->memory_unit());
+	if(kernResp) {
+		resp.set_total_usable_memory(kernResp->total_usable_memory());
+		resp.set_available_memory(kernResp->available_memory());
+		resp.set_memory_unit(kernResp->memory_unit());
+	}
 
 	auto [sendResp] = co_await helix_ng::exchangeMsgs(
 		conversation,

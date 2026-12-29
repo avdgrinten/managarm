@@ -80,7 +80,8 @@ write(void *object, helix_ng::CredentialsView credentials, const void *buffer, s
 
 	auto self = static_cast<CdcWdmDevice *>(object);
 
-	co_await self->nic->writeCommand(arch::dma_buffer_view{nullptr, const_cast<void *>(buffer), length});
+	if(!co_await self->nic->writeCommand(arch::dma_buffer_view{nullptr, const_cast<void *>(buffer), length}))
+		co_return protocols::fs::Error::ioError;
 
 	co_return length;
 }
@@ -200,8 +201,8 @@ UsbMbimNic::UsbMbimNic(mbus_ng::EntityId entity, protocols::usb::Device hw_devic
 	configureName("wwan");
 }
 
-async::result<void> UsbMbimNic::initialize() {
-	auto raw_descs = (co_await device_.configurationDescriptor(config_index_)).value();
+async::result<frg::expected<protocols::usb::UsbError>> UsbMbimNic::initialize() {
+	auto raw_descs = FRG_CO_TRY(co_await device_.configurationDescriptor(config_index_));
 
 	for(const auto &[head, body] : protocols::usb::configurationRange(raw_descs)) {
 		if(head.descriptorType != protocols::usb::descriptor_type::cs_interface)
@@ -227,10 +228,10 @@ async::result<void> UsbMbimNic::initialize() {
 
 	if(!wMaxControlMessage) {
 		std::cout << "usb-mbim: No usable MBIM functional descriptor found" << std::endl;
-		co_return;
+		co_return protocols::usb::UsbError::unsupported;
 	}
 
-	auto config_val = (co_await device_.currentConfigurationValue()).value();
+	auto config_val = FRG_CO_TRY(co_await device_.currentConfigurationValue());
 	mbus_ng::Properties descriptor{
 		{"drvcore.mbus-parent", mbus_ng::StringItem{std::to_string(entity_)}},
 		{"generic.devtype", mbus_ng::StringItem{"char"}},
@@ -306,7 +307,7 @@ async::result<void> UsbMbimNic::initialize() {
 	listenForNotifications();
 	receiveFrames();
 
-	co_return;
+	co_return frg::success;
 }
 
 async::detached UsbMbimNic::receiveEncapsulated() {
@@ -326,7 +327,10 @@ async::detached UsbMbimNic::receiveEncapsulated() {
 			protocols::usb::kXferToHost, ctrl_msg, data
 		};
 		auto res = co_await device_.transfer(control);
-		assert(res);
+		if(!res) {
+			giveUp(res.error());
+			co_return;
+		}
 
 		// TODO: put the correct data size
 		queue_.put({std::move(data), res.value()});
@@ -342,7 +346,12 @@ async::detached UsbMbimNic::listenForNotifications() {
 		arch::dma_buffer report{device_.bufferPool(), 16};
 		protocols::usb::InterruptTransfer transfer{protocols::usb::XferFlags::kXferToHost, report};
 		transfer.allowShortPackets = true;
-		auto length = (co_await ctrl_ep_.transfer(transfer)).unwrap();
+		auto lengthOrError = co_await ctrl_ep_.transfer(transfer);
+		if(!lengthOrError) {
+			giveUp(lengthOrError.error());
+			co_return;
+		}
+		auto length = lengthOrError.value();
 
 		assert(length >= sizeof(NotificationHeader));
 
@@ -355,7 +364,7 @@ async::detached UsbMbimNic::listenForNotifications() {
 				response_available_.raise();
 				break;
 			case Notification::NETWORK_CONNECTION:
-				l1_up_ = (notification->wValue == 1);
+				l1_up_ = !failed_ && notification->wValue == 1;
 				break;
 			case Notification::CONNECTION_SPEED_CHANGE: {
 				auto change = reinterpret_cast<protocols::usb::CdcConnectionSpeedChange *>(report.subview(sizeof(protocols::usb::CdcNotificationHeader)).data());
@@ -378,7 +387,10 @@ async::detached UsbMbimNic::receiveFrames() {
 
 	while(true) {
 		auto res = co_await data_in_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToHost, buffer});
-		assert(res);
+		if(!res) {
+			giveUp(res.error());
+			co_return;
+		}
 
 		if(res.value() != 0)
 			usb_ncm::feedNtb(*this, buffer.subview(0, res.value()), usb_mbim::NCM_NDP16_IPS_SIGNATURE);
@@ -407,12 +419,12 @@ async::result<void> UsbMbimNic::send(nic::PacketBuffer packet) {
 	ndp->wDatagram[1].Index = 0;
 	ndp->wDatagram[1].Length = 0;
 
-	auto res = co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
-	assert(res);
+	// Like on other lossy links, the frame is lost if the transfer fails.
+	(void)co_await data_out_.transfer(protocols::usb::BulkTransfer{protocols::usb::kXferToDevice, ntb});
 	co_return;
 }
 
-async::result<void> UsbMbimNic::writeCommand(const arch::dma_buffer_view request) {
+async::result<frg::expected<protocols::usb::UsbError>> UsbMbimNic::writeCommand(const arch::dma_buffer_view request) {
 	arch::dma_object<protocols::usb::SetupPacket> ctrl_msg{&dmaPool_};
 	ctrl_msg->type = protocols::usb::setup_type::byClass |
 					protocols::usb::setup_type::toDevice | protocols::usb::setup_type::targetInterface;
@@ -424,9 +436,10 @@ async::result<void> UsbMbimNic::writeCommand(const arch::dma_buffer_view request
 	auto res = co_await device_.transfer(protocols::usb::ControlTransfer{
 		protocols::usb::kXferToDevice, ctrl_msg, request
 	});
-	assert(res);
+	if(!res)
+		co_return res.error();
 
-	co_return;
+	co_return frg::success;
 }
 
 } // namespace nic::usb_mbim

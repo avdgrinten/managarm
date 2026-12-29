@@ -786,11 +786,11 @@ async::result<std::expected<std::string, Error>> MapNode::show(Process *) {
 			DeviceId deviceId{};
 			if (fsNode->getType() == VfsType::charDevice || fsNode->getType() == VfsType::blockDevice)
 				deviceId = fsNode->readDevice();
-			assert(fileStats);
 
 			stream << std::dec << std::setfill('0') << std::setw(2) << deviceId.first << ":" << deviceId.second;
 			stream << " ";
-			stream << std::setw(0) << fileStats.value().inodeNumber;
+			// The file system may be gone, but its files can still be mapped.
+			stream << std::setw(0) << (fileStats ? fileStats.value().inodeNumber : 0);
 			stream << "    ";
 			stream << viewPath.getPath(fsContext->getRoot());
 		} else {

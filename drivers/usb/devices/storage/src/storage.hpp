@@ -39,7 +39,7 @@ struct StorageDevice : scsi::StorageDevice {
 	  endp_in_{nullptr},
 	  endp_out_{nullptr} { }
 
-	async::result<void> initialize(int config_num, int intf_num);
+	async::result<frg::expected<protocols::usb::UsbError>> initialize(int config_num, int intf_num);
 
 	async::result<frg::expected<scsi::Error, size_t>> sendScsiCommand(const scsi::CommandInfo &info) override;
 

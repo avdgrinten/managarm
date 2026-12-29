@@ -33,10 +33,10 @@ struct Controller {
 
 	struct HandleIoctl;
 
-	virtual async::result<void> initialize() = 0;
+	virtual async::result<frg::expected<protocols::usb::UsbError>> initialize() = 0;
 	virtual async::result<protocols::usb::UsbError> send(protocols::usb::BulkTransfer transfer) = 0;
 
-	virtual async::result<void> setConfiguration(struct termios &new_config) = 0;
+	virtual async::result<frg::expected<protocols::usb::UsbError>> setConfiguration(struct termios &new_config) = 0;
 
 	virtual size_t sendFifoSize() = 0;
 
@@ -59,6 +59,7 @@ struct WriteRequest {
 
 	std::span<const uint8_t> buffer;
 	size_t progress;
+	protocols::usb::UsbError error = protocols::usb::UsbError::none;
 	async::oneshot_primitive event;
 	frg::default_list_hook<WriteRequest> hook;
 

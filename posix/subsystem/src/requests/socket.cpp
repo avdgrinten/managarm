@@ -4,10 +4,70 @@
 #include "../un-socket.hpp"
 #include "../netlink/nl-socket.hpp"
 #include "../vsock.hpp"
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <linux/netlink.h>
 
 namespace requests {
+
+namespace {
+
+template<typename Reply>
+async::result<std::expected<Reply, protocols::fs::Error>>
+requestFromNetserver(managarm::fs::IfreqRequest &req) {
+	auto [offer, send_req, send_tail, recv_resp] = co_await helix_ng::exchangeMsgs(
+		co_await net::getNetLane(),
+		helix_ng::offer(
+			helix_ng::want_lane,
+			helix_ng::sendBragiHeadTail(req, frg::stl_allocator{}),
+			helix_ng::recvInline()
+		)
+	);
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+			recv_resp.error()}); !e)
+		co_return std::unexpected{e.error() | protocols::fs::toFsProtoError};
+
+	auto preamble = bragi::read_preamble(recv_resp);
+	if(preamble.error() || preamble.id() != bragi::message_id<Reply>) {
+		std::cout << "posix: unexpected message in netserver forward" << std::endl;
+		co_return std::unexpected{protocols::fs::Error::ioError};
+	}
+
+	std::vector<uint8_t> tail(preamble.tail_size());
+	auto [recv_tail] = co_await helix_ng::exchangeMsgs(
+		offer.descriptor(),
+		helix_ng::recvBuffer(tail.data(), tail.size())
+	);
+	if(auto e = checkServerIpc(recv_tail.error()); !e)
+		co_return std::unexpected{e.error() | protocols::fs::toFsProtoError};
+
+	auto resp = bragi::parse_head_tail<Reply>(recv_resp, tail);
+	if(!resp)
+		co_return std::unexpected{protocols::fs::Error::ioError};
+	co_return std::move(*resp);
+}
+
+template<typename Reply>
+async::result<std::expected<void, DispatchError>>
+relayToNetserver(helix::BorrowedDescriptor conversation, managarm::fs::IfreqRequest &req) {
+	auto result = co_await requestFromNetserver<Reply>(req);
+
+	Reply resp;
+	if(result)
+		resp = std::move(*result);
+	else
+		resp.set_error(result.error() | protocols::fs::toFsError);
+
+	auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
+		conversation,
+		helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
+	);
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	FRG_CO_TRY(checkClientIpc(send_tail.error()));
+	co_return {};
+}
+
+} // namespace
 
 async::result<std::expected<void, DispatchError>>
 HandleRequest::operator()(managarm::posix::NetserverRequest &&req,
@@ -22,71 +82,23 @@ HandleRequest::operator()(managarm::posix::NetserverRequest &&req,
 
 	logRequest(logRequests, self, "NETSERVER_REQUEST", "ioctl");
 
+	// Do not relay arbitrary messages: netserver's lane also serves requests that only posix may send.
 	auto pt_preamble = bragi::read_preamble(pt_msg);
+	if(pt_preamble.error())
+		co_return std::unexpected(DispatchError::malformedMessage);
+	auto pt_req = bragi::parse_head_only<managarm::fs::IfreqRequest>(pt_msg);
+	pt_msg.reset();
+	if(!pt_req)
+		co_return std::unexpected(DispatchError::malformedMessage);
+	auto tailRes = co_await dispatchTail(*pt_req, conversation, pt_preamble);
+	if(!tailRes)
+		co_return std::unexpected(tailRes.error());
 
-	std::vector<uint8_t> pt_tail(pt_preamble.tail_size());
-	auto [recv_tail] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::recvBuffer(pt_tail.data(), pt_tail.size())
-		);
-	FRG_CO_TRY(checkClientIpc(recv_tail.error()));
-
-	auto [offer, recv_resp] = co_await [&pt_tail, &pt_msg]() -> async::result<std::pair<helix_ng::OfferResult, helix_ng::RecvInlineResult>> {
-		auto [offer, send_req, send_tail, recv_resp] = co_await helix_ng::exchangeMsgs(
-			co_await net::getNetLane(),
-			helix_ng::offer(
-				helix_ng::want_lane,
-				helix_ng::sendBuffer(pt_msg.data(), pt_msg.size()),
-				helix_ng::sendBuffer(pt_tail.data(), pt_tail.size()),
-				helix_ng::recvInline()
-			)
-		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
-		co_return {std::move(offer), recv_resp};
-	}();
-
-	auto recv_preamble = bragi::read_preamble(recv_resp);
-	assert(!recv_preamble.error());
-
-	if(recv_preamble.id() == managarm::fs::IfreqReply::message_id) {
-		std::vector<uint8_t> tail(recv_preamble.tail_size());
-		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
-				offer.descriptor(),
-				helix_ng::recvBuffer(tail.data(), tail.size())
-			);
-		HEL_CHECK(recv_tail.error());
-
-		auto resp = *bragi::parse_head_tail<managarm::fs::IfreqReply>(recv_resp, tail);
-
-		auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
-		);
-
-		FRG_CO_TRY(checkClientIpc(send_resp.error()));
-		FRG_CO_TRY(checkClientIpc(send_tail.error()));
-	} else if(recv_preamble.id() == managarm::fs::IfconfReply::message_id) {
-		std::vector<uint8_t> tail(recv_preamble.tail_size());
-		auto [recv_tail] = co_await helix_ng::exchangeMsgs(
-				offer.descriptor(),
-				helix_ng::recvBuffer(tail.data(), tail.size())
-			);
-		HEL_CHECK(recv_tail.error());
-
-		auto resp = *bragi::parse_head_tail<managarm::fs::IfconfReply>(recv_resp, tail);
-
-		auto [send_resp, send_tail] = co_await helix_ng::exchangeMsgs(
-			conversation,
-			helix_ng::sendBragiHeadTail(resp, frg::stl_allocator{})
-		);
-
-		FRG_CO_TRY(checkClientIpc(send_resp.error()));
-		FRG_CO_TRY(checkClientIpc(send_tail.error()));
+	// The type of the reply depends on the command.
+	if(pt_req->command() == SIOCGIFCONF) {
+		FRG_CO_TRY(co_await relayToNetserver<managarm::fs::IfconfReply>(conversation, *pt_req));
 	} else {
-		std::cout << "posix: unexpected message in netserver forward" << std::endl;
+		FRG_CO_TRY(co_await relayToNetserver<managarm::fs::IfreqReply>(conversation, *pt_req));
 	}
 	co_return {};
 }

@@ -319,12 +319,12 @@ struct Node : FsNode {
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return resp.error() | toPosixError;
@@ -359,12 +359,12 @@ struct Node : FsNode {
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return resp.error() | toPosixError;
@@ -385,12 +385,12 @@ struct Node : FsNode {
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return std::unexpected{e.error() | toPosixError};
 
 		managarm::fs::ChownResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return std::unexpected{Error::ioError};
 		recv_resp.reset();
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return std::unexpected{resp.error() | toPosixError};
@@ -424,12 +424,12 @@ struct Node : FsNode {
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return resp.error() | toPosixError;
@@ -481,8 +481,10 @@ private:
 
 	async::result<frg::expected<Error, size_t>>
 	writeAll(Process *, const void *data, size_t length) override {
-		size_t res = co_await _file.writeSome(data, length);
-		co_return res;
+		auto res = co_await _file.writeSome(data, length);
+		if(!res)
+			co_return res.error() | toPosixError;
+		co_return res.value();
 	}
 
 	// TODO: Ensure that the process is null? Pass credentials of the thread in the request?
@@ -512,7 +514,7 @@ private:
 
 	FutureMaybe<std::expected<helix::UniqueDescriptor, Error>> accessMemory() override {
 		auto memory = co_await _file.accessMemory();
-		co_return std::move(memory);
+		co_return std::move(memory).transform_error(toPosixError);
 	}
 
 	async::result<Error> synchronize(protocols::fs::SynchronizeFlags flags) override {
@@ -549,12 +551,12 @@ public:
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | protocols::fs::toFsProtoError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return protocols::fs::Error::ioError;
 		recv_resp.reset();
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
 			co_return resp.error() | protocols::fs::toFsProtoError;
@@ -600,9 +602,8 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto resp = bragi::parse_head_only<managarm::fs::NodeOpenResponse>(recv_resp);
 		recv_resp.reset();
@@ -612,8 +613,8 @@ private:
 		if(resp->error() != managarm::fs::Errors::SUCCESS)
 			co_return resp->error() | toPosixError;
 
-		HEL_CHECK(pull_ctrl.error());
-		HEL_CHECK(pull_passthrough.error());
+		if(auto e = checkServerIpc({pull_ctrl.error(), pull_passthrough.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto file = smarter::make_shared<OpenFile>(pull_ctrl.descriptor(),
 				pull_passthrough.descriptor(), std::move(mount), std::move(link));
@@ -657,18 +658,18 @@ private:
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 		auto conversation = offer.descriptor();
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
 
 		auto preamble = bragi::read_preamble(recv_resp);
-		if(preamble.error()) {
+		if(preamble.error()
+				|| preamble.id() != bragi::message_id<managarm::fs::ReadSymlinkResponse>) {
 			recv_resp.reset();
 			std::cout << "posix: error decoding preamble" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			(void)checkServerIpc(dismiss.error());
 			co_return Error::ioError;
 		}
 
@@ -677,7 +678,8 @@ private:
 			conversation,
 			helix_ng::recvBuffer(tail.data(), tail.size())
 		);
-		HEL_CHECK(recv_tail.error());
+		if(auto e = checkServerIpc(recv_tail.error()); !e)
+			co_return e.error() | toPosixError;
 
 		auto resp = bragi::parse_head_tail<managarm::fs::ReadSymlinkResponse>(recv_resp, tail);
 		recv_resp.reset();
@@ -748,13 +750,13 @@ async::result<frg::expected<Error>> Link::sendObstruction() {
 			helix_ng::recvInline()
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(send_tail.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+			recv_resp.error()}); !e)
+		co_return e.error() | toPosixError;
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 	if(resp.error() != managarm::fs::Errors::SUCCESS)
 		co_return resp.error() | toPosixError;
@@ -830,16 +832,17 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_head.error(), send_tail.error(),
+				recv_resp.error()}); !e)
+			co_return std::unexpected{e.error() | toPosixError};
 
 		managarm::fs::GetLinkOrCreateResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return std::unexpected{Error::ioError};
 		recv_resp.reset();
 		if(resp.error() == managarm::fs::Errors::SUCCESS) {
-			HEL_CHECK(pull_node.error());
+			if(auto e = checkServerIpc(pull_node.error()); !e)
+				co_return std::unexpected{e.error() | toPosixError};
 
 			smarter::shared_ptr<FsLink, LinkRc> result;
 			if (resp.file_type() == managarm::fs::FileType::DIRECTORY) {
@@ -920,11 +923,11 @@ private:
 			)
 		);
 
-		HEL_CHECK(offer.error());
+		if(auto e = checkServerIpc(offer.error()); !e)
+			co_return e.error() | toPosixError;
 		auto conversation = offer.descriptor();
-		HEL_CHECK(send_head.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({send_head.error(), send_tail.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto preamble = bragi::read_preamble(recv_resp);
 		if (preamble.error()) {
@@ -932,11 +935,13 @@ private:
 			std::cout << "posix: error decoding preamble" << std::endl;
 			auto [dismiss] = co_await helix_ng::exchangeMsgs(
 				conversation, helix_ng::dismiss());
-			HEL_CHECK(dismiss.error());
+			(void)checkServerIpc(dismiss.error());
 			co_return Error::ioError;
 		}
 
-		auto resp = *bragi::parse_head_only<managarm::fs::NodeTraverseLinksResponse>(recv_resp);
+		managarm::fs::NodeTraverseLinksResponse resp;
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 
 		std::vector<uint8_t> tail(preamble.tail_size());
@@ -946,7 +951,8 @@ private:
 			// TODO: We can just use the conversation lane instead.
 			helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 		);
-		HEL_CHECK(recv_tail.error());
+		if(auto e = checkServerIpc(recv_tail.error()); !e)
+			co_return e.error() | toPosixError;
 
 		bragi::limited_reader reader{tail.data(), tail.size()};
 		if(!resp.decode_tail(reader)) {
@@ -961,12 +967,16 @@ private:
 			co_return resp.error() | toPosixError;
 		}
 
-		HEL_CHECK(pull_desc.error());
+		if(auto e = checkServerIpc(pull_desc.error()); !e)
+			co_return e.error() | toPosixError;
 		helix::UniqueLane pull_lane = pull_desc.descriptor();
 
-		assert(resp.links_traversed());
-		assert(resp.links_traversed() <= path.size());
-		assert(resp.serials().size() == resp.ids().size());
+		if(!resp.links_traversed() || resp.links_traversed() > path.size()
+				|| resp.ids().empty() || resp.ids().size() > path.size()
+				|| resp.serials().size() != resp.ids().size()) {
+			std::cout << "posix: malformed NodeTraverseLinksResponse" << std::endl;
+			co_return Error::ioError;
+		}
 
 		// The reply only reports inodes, so we cannot immediately tell which link they correspond to.
 		// We replay the resolution rules to associate each link with the proper parent.
@@ -978,7 +988,8 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			);
 
-			HEL_CHECK(pull_node.error());
+			if(auto e = checkServerIpc(pull_node.error()); !e)
+				co_return e.error() | toPosixError;
 
 			bool last = i == resp.ids().size() - 1;
 
@@ -986,7 +997,8 @@ private:
 				link = dirStack.back();
 				continue;
 			}else if (path[i] == "..") {
-				assert(dirStack.size() > 1); // The server does not ascend past parent.
+				if(dirStack.size() <= 1) // The server does not ascend past parent.
+					co_return Error::ioError;
 				dirStack.pop_back();
 				link = dirStack.back();
 				continue;
@@ -1032,16 +1044,17 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(sendTail.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), sendTail.error(),
+				recvResp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recvResp.data(), recvResp.length());
+		if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+			co_return Error::ioError;
 		recvResp.reset();
 		if(resp.error() == managarm::fs::Errors::SUCCESS) {
-			HEL_CHECK(pullNode.error());
+			if(auto e = checkServerIpc(pullNode.error()); !e)
+				co_return e.error() | toPosixError;
 
 			auto result = _sb->internalizeStructural(parent, name,
 					resp.id(), pullNode.descriptor());
@@ -1077,17 +1090,17 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(sendName.error());
-		HEL_CHECK(sendTarget.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), sendName.error(),
+				sendTarget.error(), recvResp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recvResp.data(), recvResp.length());
+		if(!resp.ParseFromArray(recvResp.data(), recvResp.length()))
+			co_return Error::ioError;
 		recvResp.reset();
 		if(resp.error() == managarm::fs::Errors::SUCCESS) {
-			HEL_CHECK(pullNode.error());
+			if(auto e = checkServerIpc(pullNode.error()); !e)
+				co_return e.error() | toPosixError;
 
 			auto child = _sb->internalizePeripheralNode(managarm::fs::FileType::SYMLINK,
 					resp.id(), pullNode.descriptor());
@@ -1120,16 +1133,17 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+				recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		if(resp.error() == managarm::fs::Errors::SUCCESS) {
-			HEL_CHECK(pull_node.error());
+			if(auto e = checkServerIpc(pull_node.error()); !e)
+				co_return e.error() | toPosixError;
 
 			smarter::shared_ptr<FsLink, LinkRc> result;
 			if(resp.file_type() == managarm::fs::FileType::DIRECTORY) {
@@ -1164,16 +1178,17 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+				recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		if(resp.error() == managarm::fs::Errors::SUCCESS) {
-			HEL_CHECK(pull_node.error());
+			if(auto e = checkServerIpc(pull_node.error()); !e)
+				co_return e.error() | toPosixError;
 
 			smarter::shared_ptr<FsLink, LinkRc> result;
 			if(resp.file_type() == managarm::fs::FileType::DIRECTORY) {
@@ -1205,13 +1220,13 @@ private:
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+				recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 		pending.complete(resp.serial());
 		if(resp.error() != managarm::fs::Errors::SUCCESS)
@@ -1232,13 +1247,13 @@ private:
 				helix_ng::recvInline()
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(send_tail.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), send_tail.error(),
+				recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		managarm::fs::SvrResponse resp;
-		resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+		if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+			co_return Error::ioError;
 		recv_resp.reset();
 
 		pending.complete(resp.serial());
@@ -1277,9 +1292,8 @@ private:
 				helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 			)
 		);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(send_req.error());
-		HEL_CHECK(recv_resp.error());
+		if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto resp = bragi::parse_head_only<managarm::fs::NodeOpenResponse>(recv_resp);
 		recv_resp.reset();
@@ -1289,8 +1303,8 @@ private:
 		if(resp->error() != managarm::fs::Errors::SUCCESS)
 			co_return resp->error() | toPosixError;
 
-		HEL_CHECK(pull_ctrl.error());
-		HEL_CHECK(pull_passthrough.error());
+		if(auto e = checkServerIpc({pull_ctrl.error(), pull_passthrough.error()}); !e)
+			co_return e.error() | toPosixError;
 
 		auto file = smarter::make_shared<OpenFile>(pull_ctrl.descriptor(),
 				pull_passthrough.descriptor(), std::move(mount), std::move(link));
@@ -1388,14 +1402,14 @@ async::result<bool> Superblock::inactive() {
 			helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
 			helix_ng::recvInline())
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(!checkServerIpc({offer.error(), sendReq.error(), recvResp.error()})) {
+		std::cout << "posix: IPC failure while unmounting " << fsType_ << " superblock" << std::endl;
+		co_return true;
+	}
 
 	auto resp = bragi::parse_head_only<managarm::fs::UnmountResponse>(recvResp);
 	recvResp.reset();
-	assert(resp);
-	if(resp->error() != managarm::fs::Errors::SUCCESS)
+	if(!resp || resp->error() != managarm::fs::Errors::SUCCESS)
 		std::cout << "posix: Failed to unmount " << fsType_ << " superblock" << std::endl;
 
 	co_return true;
@@ -1424,18 +1438,17 @@ FutureMaybe<smarter::shared_ptr<FsNode>> Superblock::createRegular(Process *proc
 			helix_ng::pullDescriptor(kHelRightInvoke | kHelRightManage)
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
 	// Servers that do not implement SB_CREATE_REGULAR dismiss the request.
-	if(recv_resp.error() == kHelErrDismissed)
+	if(!checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}))
 		co_return nullptr;
-	HEL_CHECK(recv_resp.error());
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return nullptr;
 	recv_resp.reset();
 	if(resp.error() == managarm::fs::Errors::SUCCESS) {
-		HEL_CHECK(pull_node.error());
+		if(!checkServerIpc(pull_node.error()))
+			co_return nullptr;
 
 		co_return internalizePeripheralNode(resp.file_type(), resp.id(),
 				pull_node.descriptor());
@@ -1478,19 +1491,20 @@ async::result<frg::expected<Error, smarter::shared_ptr<FsLink, LinkRc>>>
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_head.error());
-	// Servers that do not implement renames dismiss the request.
-	if(send_tail.error() == kHelErrDismissed) {
-		sourcePending.complete(0);
-		targetPending.complete(0);
-		co_return Error::insufficientPermissions;
+	if(auto e = checkServerIpc({offer.error(), send_head.error(), send_tail.error(),
+			recv_resp.error()}); !e) {
+		// Servers that do not implement renames dismiss the request.
+		if(e.error() == ServerIpcError::notSupported) {
+			sourcePending.complete(0);
+			targetPending.complete(0);
+			co_return Error::insufficientPermissions;
+		}
+		co_return e.error() | toPosixError;
 	}
-	HEL_CHECK(send_tail.error());
-	HEL_CHECK(recv_resp.error());
 
 	managarm::fs::SvrResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 
 	auto sourceRef = source->sharedFromThis();
@@ -1843,12 +1857,12 @@ async::result<frg::expected<Error, FsStats>> Superblock::getFsStats() {
 			helix_ng::recvInline()
 		)
 	);
-	HEL_CHECK(offer.error());
-	HEL_CHECK(send_req.error());
-	HEL_CHECK(recv_resp.error());
+	if(auto e = checkServerIpc({offer.error(), send_req.error(), recv_resp.error()}); !e)
+		co_return e.error() | toPosixError;
 
 	managarm::fs::GetFsStatsResponse resp;
-	resp.ParseFromArray(recv_resp.data(), recv_resp.length());
+	if(!resp.ParseFromArray(recv_resp.data(), recv_resp.length()))
+		co_return Error::ioError;
 	recv_resp.reset();
 
 	if(resp.error() != managarm::fs::Errors::SUCCESS)

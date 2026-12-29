@@ -9,11 +9,14 @@ struct UsbNic : nic::Link {
 		protocols::usb::Interface intf, protocols::usb::Endpoint in, protocols::usb::Endpoint out,
 		size_t txHeadroom = nic::ethernetHeaderSize);
 
-	virtual async::result<void> initialize() = 0;
+	virtual async::result<frg::expected<protocols::usb::UsbError>> initialize() = 0;
 
 	~UsbNic() override = default;
 protected:
 	virtual async::detached listenForNotifications() = 0;
+
+	// Marks the link as down after an endpoint failed. We do not support removing links yet.
+	void giveUp(protocols::usb::UsbError error);
 
 	arch::dma_realm dmaRealm_;
 	arch::contiguous_pool dmaPool_{&dmaRealm_, {.addressBits = 64}};
@@ -33,4 +36,7 @@ protected:
 	bool ncm_;
 
 	uint16_t seq_ = 0;
+
+	// Set by giveUp().
+	bool failed_ = false;
 };

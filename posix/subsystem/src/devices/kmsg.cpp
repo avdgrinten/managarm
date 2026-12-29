@@ -41,18 +41,21 @@ private:
 					helix_ng::recvBuffer(buffer.data(), buffer.size())
 				)
 			);
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(recvResp.error());
-		HEL_CHECK(recvBuffer.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error(),
+				recvBuffer.error()}); !e)
+			co_return std::unexpected{e.error() | toPosixError};
 
-		auto resp = *bragi::parse_head_only<managarm::kerncfg::SvrResponse>(recvResp);
+		auto maybeResp = bragi::parse_head_only<managarm::kerncfg::SvrResponse>(recvResp);
 		recvResp.reset();
+		if(!maybeResp)
+			co_return std::unexpected{Error::ioError};
+		auto &resp = *maybeResp;
 
 		if(resp.error() == managarm::kerncfg::Error::WOULD_BLOCK)
 			co_return std::unexpected{Error::wouldBlock};
 
-		assert(resp.error() == managarm::kerncfg::Error::SUCCESS);
+		if(resp.error() != managarm::kerncfg::Error::SUCCESS)
+			co_return std::unexpected{Error::ioError};
 
 		// Like Linux, readers at offset 0 start at the oldest record; others get EPIPE once if theirs was overwritten.
 		if(offset_ && offset_ != resp.effective_dequeue()) {

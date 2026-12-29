@@ -60,16 +60,18 @@ bool Cp2102::valid(std::string vendor, std::string product) {
 	return devices.contains({vendor, product});
 }
 
-async::result<void> Cp2102::initialize() {
+async::result<frg::expected<protocols::usb::UsbError>>
+Cp2102::initialize() {
 	auto descriptorOrError = co_await hw().configurationDescriptor(0);
-	assert(descriptorOrError);
+	if(!descriptorOrError)
+		co_return descriptorOrError.error();
 
 	auto cfg = protocols::usb::configurationRange(descriptorOrError.value());
 
 	auto configDesc = protocols::usb::configDescriptorFrom(cfg);
 	if(!configDesc) {
 		std::cout << "usb-serial: Missing configuration descriptor" << std::endl;
-		co_return;
+		co_return protocols::usb::UsbError::other;
 	}
 	auto config_number = configDesc->configValue;
 
@@ -91,14 +93,14 @@ async::result<void> Cp2102::initialize() {
 		break;
 	}
 
-	auto config = (co_await hw().useConfiguration(0, config_number)).unwrap();
-	if_ = (co_await config.useInterface(intfNumber_, 0)).unwrap();
-	in_ = (co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value())).unwrap();
-	out_ = (co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value())).unwrap();
+	auto config = FRG_CO_TRY(co_await hw().useConfiguration(0, config_number));
+	if_ = FRG_CO_TRY(co_await config.useInterface(intfNumber_, 0));
+	in_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value()));
+	out_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value()));
 
 	arch::dma_buffer_view buf{nullptr, &partnum_, sizeof(partnum_)};
-	(co_await transferControl(hw(), pool_, true, uint8_t(cp2102::Request::VENDOR_SPECIFIC),
-		uint16_t(cp2102::VendorRequest::GET_PARTNUM), intfNumber_, buf)).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw(), pool_, true, uint8_t(cp2102::Request::VENDOR_SPECIFIC),
+		uint16_t(cp2102::VendorRequest::GET_PARTNUM), intfNumber_, buf));
 
 	std::cout << "usb-serial: CP2102 partnum " << static_cast<unsigned>(partnum_) << std::endl;
 
@@ -111,20 +113,22 @@ async::result<void> Cp2102::initialize() {
 	}
 
 	uint16_t control = 0x303;
-	(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_MHS), control,
-		cp2102::CONFIG_INTERFACE, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_MHS), control,
+		cp2102::CONFIG_INTERFACE, {}));
 
-	co_await setConfiguration(activeSettings);
+	FRG_CO_TRY(co_await setConfiguration(activeSettings));
+	co_return frg::success;
 }
 
-async::result<void> Cp2102::setConfiguration(struct termios &new_config) {
+async::result<frg::expected<protocols::usb::UsbError>>
+Cp2102::setConfiguration(struct termios &new_config) {
 	if(new_config.c_cflag & CBAUD) {
 		size_t termios_baud = ttyConvertSpeed(cfgetospeed(&new_config));
 
 		if(termios_baud) {
 			uint32_t baud = getAn205Rate(termios_baud);
-			(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_BAUDRATE),
-				0, 0, arch::dma_buffer_view{nullptr, &baud, sizeof(baud)})).unwrap();
+			FRG_CO_TRY(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_BAUDRATE),
+				0, 0, arch::dma_buffer_view{nullptr, &baud, sizeof(baud)}));
 		}
 	}
 
@@ -169,7 +173,7 @@ async::result<void> Cp2102::setConfiguration(struct termios &new_config) {
 	if(new_config.c_cflag & CSTOPB)
 		bits |= 2;
 
-	(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_LINE_CTL), bits, 0, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_LINE_CTL), bits, 0, {}));
 
 	if(cfgetospeed(&new_config) != 0 &&
 		cfgetospeed(&activeSettings) != 0 &&
@@ -187,12 +191,13 @@ async::result<void> Cp2102::setConfiguration(struct termios &new_config) {
 		chars.bXonChar = new_config.c_cc[VSTART];
 		chars.bXoffChar = new_config.c_cc[VSTOP];
 
-		(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_CHARS), 0,
-			cp2102::CONFIG_INTERFACE, arch::dma_buffer_view{nullptr, &chars, sizeof(chars)})).unwrap();
+		FRG_CO_TRY(co_await transferControl(hw(), pool_, false, uint8_t(cp2102::Request::SET_CHARS), 0,
+			cp2102::CONFIG_INTERFACE, arch::dma_buffer_view{nullptr, &chars, sizeof(chars)}));
 	}
 
 finalize:
 	ttyCopyTermios(new_config, activeSettings);
+	co_return frg::success;
 }
 
 async::result<protocols::usb::UsbError> Cp2102::send(protocols::usb::BulkTransfer transfer) {

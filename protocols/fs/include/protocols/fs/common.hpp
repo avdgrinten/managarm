@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include <core/ipc-errors.hpp>
+
 #include "fs.bragi.hpp"
 
 namespace protocols {
@@ -168,6 +170,15 @@ inline Error operator|(managarm::fs::Errors e, ToFsProtoError) {
 		case managarm::fs::Errors::BUSY: return Error::busy;
 		case managarm::fs::Errors::NO_MEMORY: return Error::noMemory;
 		case managarm::fs::Errors::READONLY_FILESYSTEM: return Error::readOnlyFilesystem;
+	}
+}
+
+inline Error operator|(ServerIpcError e, ToFsProtoError) {
+	switch(e) {
+		case ServerIpcError::serverGone: return Error::ioError;
+		case ServerIpcError::notSupported: return Error::notSupported;
+		case ServerIpcError::cancelled: return Error::interrupted;
+		case ServerIpcError::protocolViolation: return Error::ioError;
 	}
 }
 

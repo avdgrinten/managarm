@@ -230,15 +230,24 @@ async::result<protocols::svrctl::Error> doBindPci(mbus_ng::Entity baseEntity) {
 
 async::result<protocols::svrctl::Error> doBindUsb(mbus_ng::Entity baseEntity) {
 	auto dev = protocols::usb::connect((co_await baseEntity.getRemoteLane()).unwrap());
-	auto raw_desc = (co_await dev.deviceDescriptor()).value();
-	auto dev_desc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(raw_desc.data());
+	auto raw_desc = co_await dev.deviceDescriptor();
+	if(!raw_desc) {
+		std::cout << "netserver: failed to get USB device descriptor" << std::endl;
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
+	auto dev_desc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(raw_desc->data());
 
 	std::optional<nic::usb_net::ConfigurationInfo> matched_usb_info;
 
 	for(size_t configuration = 0; configuration < dev_desc->numConfigs; configuration++) {
 		nic::usb_net::ConfigurationInfo usb_info{};
 
-		auto raw_descs = (co_await dev.configurationDescriptor(configuration)).value();
+		auto raw_descs_or_error = co_await dev.configurationDescriptor(configuration);
+		if(!raw_descs_or_error) {
+			std::cout << "netserver: failed to get USB configuration descriptor" << std::endl;
+			co_return protocols::svrctl::Error::deviceNotSupported;
+		}
+		auto &raw_descs = raw_descs_or_error.value();
 		for(auto [intf, body] : protocols::usb::groupByInterface(protocols::usb::configurationRange(raw_descs))) {
 			if(intf.interfaceClass == protocols::usb::usb_class::cdc) {
 				switch(intf.interfaceSubClass) {
@@ -383,8 +392,14 @@ async::result<protocols::svrctl::Error> doBindUsb(mbus_ng::Entity baseEntity) {
 
 	std::string str = "000000000000";
 
-	if(matched_usb_info->iMACAddress)
-		str = (co_await dev.getString(*matched_usb_info->iMACAddress)).value();
+	if(matched_usb_info->iMACAddress) {
+		auto mac_or_error = co_await dev.getString(*matched_usb_info->iMACAddress);
+		if(!mac_or_error) {
+			std::cout << "netserver: failed to get MAC address of USB NIC" << std::endl;
+			co_return protocols::svrctl::Error::deviceNotSupported;
+		}
+		str = mac_or_error.value();
+	}
 
 	auto decodeHexString = [](char c) -> uint8_t {
 		if(c >= 'A' && c <= 'F')
@@ -406,8 +421,12 @@ async::result<protocols::svrctl::Error> doBindUsb(mbus_ng::Entity baseEntity) {
 	}};
 
 	auto device = co_await nic::usb_net::makeShared(baseEntity.id(), std::move(dev), mac, *matched_usb_info);
+	if(!device) {
+		std::cout << "netserver: failed to initialize USB NIC" << std::endl;
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
 
-	baseDeviceMap.insert({baseEntity.id(), device});
+	baseDeviceMap.insert({baseEntity.id(), device.value()});
 
 	co_return protocols::svrctl::Error::success;
 }

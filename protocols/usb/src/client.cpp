@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <async/result.hpp>
+#include <core/ipc-errors.hpp>
 #include <helix/ipc.hpp>
 
 #include <bragi/helpers-std.hpp>
@@ -85,11 +86,21 @@ frg::expected<UsbError> transformProtocolError(managarm::usb::Errors error) {
 		case TIMEOUT: return timeout;
 		case UNSUPPORTED: return unsupported;
 		case OTHER: return other;
-		case ILLEGAL_REQUEST: assert(!"Illegal request in USB client"); break;
-		default: assert(!"Invalid error code in protocolErrorIntoApiError");
+		case ILLEGAL_REQUEST: break;
+		default: break;
 	}
 
+	std::cout << "usb: Unexpected error code in response" << std::endl;
 	return UsbError::other;
+}
+
+UsbError toUsbError(ServerIpcError error) {
+	switch (error) {
+		case ServerIpcError::serverGone: return UsbError::disconnected;
+		case ServerIpcError::notSupported: return UsbError::unsupported;
+		case ServerIpcError::cancelled: return UsbError::other;
+		case ServerIpcError::protocolViolation: return UsbError::other;
+	}
 }
 
 async::result<frg::expected<UsbError, std::string>> DeviceState::deviceDescriptor() {
@@ -104,16 +115,18 @@ async::result<frg::expected<UsbError, std::string>> DeviceState::deviceDescripto
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return toUsbError(e.error());
 
 	auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 	recvResp.reset();
+	if(!resp)
+		co_return UsbError::other;
 
 	FRG_CO_TRY(transformProtocolError(resp->error()));
 
-	HEL_CHECK(recvData.error());
+	if(auto e = checkServerIpc(recvData.error()); !e)
+		co_return toUsbError(e.error());
 
 	std::string data(recvData.length(), 0);
 	memcpy(&data[0], recvData.data(), recvData.length());
@@ -134,12 +147,13 @@ async::result<frg::expected<UsbError, std::string>> DeviceState::configurationDe
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return toUsbError(e.error());
 
 	auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 	recvResp.reset();
+	if(!resp)
+		co_return UsbError::other;
 
 	std::string recvBuffer(resp->size(), 0);
 	auto [recvData] = co_await helix_ng::exchangeMsgs(
@@ -149,7 +163,8 @@ async::result<frg::expected<UsbError, std::string>> DeviceState::configurationDe
 
 	FRG_CO_TRY(transformProtocolError(resp->error()));
 
-	HEL_CHECK(recvData.error());
+	if(auto e = checkServerIpc(recvData.error()); !e)
+		co_return toUsbError(e.error());
 
 	co_return recvBuffer;
 }
@@ -168,16 +183,18 @@ async::result<frg::expected<UsbError, Configuration>> DeviceState::useConfigurat
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return toUsbError(e.error());
 
 	auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 	recvResp.reset();
+	if(!resp)
+		co_return UsbError::other;
 
 	FRG_CO_TRY(transformProtocolError(resp->error()));
 
-	HEL_CHECK(pullLane.error());
+	if(auto e = checkServerIpc(pullLane.error()); !e)
+		co_return toUsbError(e.error());
 
 	auto state = std::make_shared<ConfigurationState>(pullLane.descriptor());
 	co_return Configuration(std::move(state));
@@ -205,14 +222,14 @@ doControlTransfer(auto &lane, ControlTransfer info) {
 			)
 		);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(sendSetup.error());
-		HEL_CHECK(sendData.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), sendSetup.error(),
+				sendData.error(), recvResp.error()}); !e)
+			co_return toUsbError(e.error());
 
 		auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 		recvResp.reset();
+		if(!resp)
+			co_return UsbError::other;
 
 		FRG_CO_TRY(transformProtocolError(resp->error()));
 
@@ -228,17 +245,19 @@ doControlTransfer(auto &lane, ControlTransfer info) {
 			)
 		);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(sendSetup.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), sendSetup.error(),
+				recvResp.error()}); !e)
+			co_return toUsbError(e.error());
 
 		auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 		recvResp.reset();
+		if(!resp)
+			co_return UsbError::other;
 
 		FRG_CO_TRY(transformProtocolError(resp->error()));
 
-		HEL_CHECK(recvData.error());
+		if(auto e = checkServerIpc(recvData.error()); !e)
+			co_return toUsbError(e.error());
 
 		co_return resp->size();
 	}
@@ -264,16 +283,18 @@ ConfigurationState::useInterface(int number, int alternative) {
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return toUsbError(e.error());
 
 	auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 	recvResp.reset();
+	if(!resp)
+		co_return UsbError::other;
 
 	FRG_CO_TRY(transformProtocolError(resp->error()));
 
-	HEL_CHECK(pullLane.error());
+	if(auto e = checkServerIpc(pullLane.error()); !e)
+		co_return toUsbError(e.error());
 
 	auto state = std::make_shared<InterfaceState>(number, pullLane.descriptor());
 	co_return Interface(std::move(state));
@@ -295,16 +316,18 @@ InterfaceState::getEndpoint(PipeType type, int number) {
 		)
 	);
 
-	HEL_CHECK(offer.error());
-	HEL_CHECK(sendReq.error());
-	HEL_CHECK(recvResp.error());
+	if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+		co_return toUsbError(e.error());
 
 	auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 	recvResp.reset();
+	if(!resp)
+		co_return UsbError::other;
 
 	FRG_CO_TRY(transformProtocolError(resp->error()));
 
-	HEL_CHECK(pullLane.error());
+	if(auto e = checkServerIpc(pullLane.error()); !e)
+		co_return toUsbError(e.error());
 
 	auto state = std::make_shared<EndpointState>(pullLane.descriptor());
 	co_return Endpoint(std::move(state));
@@ -335,13 +358,14 @@ doTransferOfType(auto &lane, managarm::usb::XferType type, XferInfo info) {
 				)
 			);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(sendData.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), sendData.error(),
+				recvResp.error()}); !e)
+			co_return toUsbError(e.error());
 
 		auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 		recvResp.reset();
+		if(!resp)
+			co_return UsbError::other;
 
 		FRG_CO_TRY(transformProtocolError(resp->error()));
 
@@ -356,16 +380,18 @@ doTransferOfType(auto &lane, managarm::usb::XferType type, XferInfo info) {
 			)
 		);
 
-		HEL_CHECK(offer.error());
-		HEL_CHECK(sendReq.error());
-		HEL_CHECK(recvResp.error());
+		if(auto e = checkServerIpc({offer.error(), sendReq.error(), recvResp.error()}); !e)
+			co_return toUsbError(e.error());
 
 		auto resp = bragi::parse_head_only<managarm::usb::SvrResponse>(recvResp);
 		recvResp.reset();
+		if(!resp)
+			co_return UsbError::other;
 
 		FRG_CO_TRY(transformProtocolError(resp->error()));
 
-		HEL_CHECK(recvData.error());
+		if(auto e = checkServerIpc(recvData.error()); !e)
+			co_return toUsbError(e.error());
 
 		co_return recvData.actualLength();
 	}

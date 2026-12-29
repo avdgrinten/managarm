@@ -8,9 +8,9 @@
 struct Cp2102 : Controller {
 	Cp2102(protocols::usb::Device hw) : Controller{std::move(hw)} {};
 
-	virtual async::result<void> initialize() override;
+	virtual async::result<frg::expected<protocols::usb::UsbError>> initialize() override;
 	virtual async::result<protocols::usb::UsbError> send(protocols::usb::BulkTransfer transfer) override;
-	virtual async::result<void> setConfiguration(struct termios &new_config) override;
+	virtual async::result<frg::expected<protocols::usb::UsbError>> setConfiguration(struct termios &new_config) override;
 
 	virtual size_t sendFifoSize() override;
 

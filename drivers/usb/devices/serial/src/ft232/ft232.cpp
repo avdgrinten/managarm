@@ -12,9 +12,11 @@ bool Ft232::valid(std::string vendor, std::string product) {
 	return devices.contains({vendor, product});
 }
 
-async::result<void> Ft232::initialize() {
+async::result<frg::expected<protocols::usb::UsbError>>
+Ft232::initialize() {
 	auto deviceDescriptor = co_await hw().deviceDescriptor();
-	assert(deviceDescriptor);
+	if(!deviceDescriptor)
+		co_return deviceDescriptor.error();
 	auto desc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(deviceDescriptor.value().data());
 
 	switch(desc->bcdDevice) {
@@ -30,14 +32,15 @@ async::result<void> Ft232::initialize() {
 	}
 
 	auto descriptorOrError = co_await hw().configurationDescriptor(0);
-	assert(descriptorOrError);
+	if(!descriptorOrError)
+		co_return descriptorOrError.error();
 
 	auto cfg = protocols::usb::configurationRange(descriptorOrError.value());
 
 	auto configDesc = protocols::usb::configDescriptorFrom(cfg);
 	if(!configDesc) {
 		printf("usb-serial: Missing configuration descriptor\n");
-		co_return;
+		co_return protocols::usb::UsbError::other;
 	}
 	auto config_number = configDesc->configValue;
 
@@ -61,12 +64,13 @@ async::result<void> Ft232::initialize() {
 		break;
 	}
 
-	auto config = (co_await hw().useConfiguration(0, config_number)).unwrap();
-	if_ = (co_await config.useInterface(intfNumber_.value(), 0)).unwrap();
-	in_ = (co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value())).unwrap();
-	out_ = (co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value())).unwrap();
+	auto config = FRG_CO_TRY(co_await hw().useConfiguration(0, config_number));
+	if_ = FRG_CO_TRY(co_await config.useInterface(intfNumber_.value(), 0));
+	in_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::in, in_endp_number.value()));
+	out_ = FRG_CO_TRY(co_await if_->getEndpoint(protocols::usb::PipeType::out, out_endp_number.value()));
 
-	co_await setConfiguration(activeSettings);
+	FRG_CO_TRY(co_await setConfiguration(activeSettings));
+	co_return frg::success;
 }
 
 std::optional<uint32_t> Ft232::encodeBaud(size_t baud) {
@@ -98,7 +102,8 @@ std::optional<uint32_t> Ft232::encodeBaud(size_t baud) {
 	return (encoded_fraction.at(frac) << 14) | divisor;
 }
 
-async::result<void> Ft232::setConfiguration(struct termios &new_config) {
+async::result<frg::expected<protocols::usb::UsbError>>
+Ft232::setConfiguration(struct termios &new_config) {
 	size_t termios_baud = ttyConvertSpeed(cfgetospeed(&new_config));
 	auto baud_setting = *encodeBaud(termios_baud);
 
@@ -150,13 +155,13 @@ async::result<void> Ft232::setConfiguration(struct termios &new_config) {
 		v_flow = uint8_t(ft232::FlowControl::Disable);
 	}
 
-	(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetBaudRate), baud_setting & 0xFFFF, baud_setting >> 16, {})).unwrap();
-	(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetData), lcr, 0, {})).unwrap();
-	(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetFlowControl), v_stop | (v_start << 8), v_flow, {})).unwrap();
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetBaudRate), baud_setting & 0xFFFF, baud_setting >> 16, {}));
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetData), lcr, 0, {}));
+	FRG_CO_TRY(co_await transferControl(hw_, pool_, false, uint8_t(ft232::Request::SetFlowControl), v_stop | (v_start << 8), v_flow, {}));
 
 	ttyCopyTermios(new_config, activeSettings);
 
-	co_return;
+	co_return frg::success;
 }
 
 async::result<protocols::usb::UsbError> Ft232::send(protocols::usb::BulkTransfer transfer) {

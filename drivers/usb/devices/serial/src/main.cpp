@@ -49,6 +49,8 @@ arch::dma_realm dmaRealm;
 arch::contiguous_pool pool{&dmaRealm, {.addressBits = 64}};
 
 WriteQueue sendRequests;
+// Whether a flushSends() is draining sendRequests; it also picks up requests that are added meanwhile.
+bool flushingSends = false;
 
 helix::UniqueDescriptor kerncfgLane = {};
 
@@ -64,6 +66,10 @@ async::result<void> dumpKernelMessages(smarter::shared_ptr<Controller> c) {
 
 		c->flushSends();
 		co_await req.event.wait();
+		if(req.error != protocols::usb::UsbError::none) {
+			std::cout << "usb-serial: Failed to write kernel messages, giving up" << std::endl;
+			co_return;
+		}
 	}
 }
 
@@ -81,6 +87,8 @@ write(void *object, helix_ng::CredentialsView, const void *buffer, size_t length
 
 	self->flushSends();
 	co_await req.event.wait();
+	if(req.error != protocols::usb::UsbError::none)
+		co_return protocols::fs::Error::ioError;
 
 	co_return length;
 }
@@ -127,9 +135,10 @@ struct Controller::HandleIoctl {
 				);
 				FRG_CO_TRY(checkClientIpc(recv_attrs.error()));
 
-				co_await self->setConfiguration(attrs);
-
-				resp.set_error(managarm::fs::Errors::SUCCESS);
+				if(co_await self->setConfiguration(attrs))
+					resp.set_error(managarm::fs::Errors::SUCCESS);
+				else
+					resp.set_error(managarm::fs::Errors::IO_ERROR);
 
 				auto ser = resp.SerializeAsString();
 				auto [send_resp] = co_await helix_ng::exchangeMsgs(
@@ -221,6 +230,10 @@ Controller::Controller(protocols::usb::Device hw)
 async::detached Controller::flushSends() {
 	assert(!sendRequests.empty());
 
+	if(flushingSends)
+		co_return;
+	flushingSends = true;
+
 	WriteQueue pending;
 
 	while(!sendRequests.empty()) {
@@ -237,14 +250,17 @@ async::detached Controller::flushSends() {
 
 		if(err == protocols::usb::UsbError::none)
 			req->progress += chunk;
+		else
+			req->error = err;
 
-		// We only complete writes once we have written all bytes;
+		// We only complete writes once we have written all bytes (or failed);
 		// this avoids unnecessary round trips between the UART driver and the application.
-		if(req->progress == req->buffer.size_bytes()) {
+		if(req->error != protocols::usb::UsbError::none || req->progress == req->buffer.size_bytes()) {
 			sendRequests.pop_front();
 			pending.push_back(req);
 		}
 	}
+	flushingSends = false;
 
 	while(!pending.empty()) {
 		auto req = pending.front();
@@ -337,21 +353,30 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 	switch(type) {
 		case ControllerType::Cp2102: {
 			auto cp2102 = smarter::make_shared<Cp2102>(std::move(device));
-			co_await cp2102->initialize();
+			if(!co_await cp2102->initialize()) {
+				std::cout << "usb-serial: Failed to initialize device" << std::endl;
+				co_return protocols::svrctl::Error::deviceNotSupported;
+			}
 
 			controller = std::move(cp2102);
 			break;
 		}
 		case ControllerType::Ft232: {
 			auto ft232 = smarter::make_shared<Ft232>(std::move(device));
-			co_await ft232->initialize();
+			if(!co_await ft232->initialize()) {
+				std::cout << "usb-serial: Failed to initialize device" << std::endl;
+				co_return protocols::svrctl::Error::deviceNotSupported;
+			}
 
 			controller = std::move(ft232);
 			break;
 		}
 		case ControllerType::Ch341: {
 			auto ch341 = smarter::make_shared<Ch341>(std::move(device));
-			co_await ch341->initialize();
+			if(!co_await ch341->initialize()) {
+				std::cout << "usb-serial: Failed to initialize device" << std::endl;
+				co_return protocols::svrctl::Error::deviceNotSupported;
+			}
 
 			controller = std::move(ch341);
 			break;
@@ -368,7 +393,8 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 		memcpy(&t, &controller->get()->activeSettings, sizeof(t));
 		// 115200 baud should be universally supported
 		cfsetospeed(&t, B115200);
-		co_await controller->get()->setConfiguration(t);
+		if(!co_await controller->get()->setConfiguration(t))
+			co_return protocols::svrctl::Error::deviceNotSupported;
 
 		async::detach(dumpKernelMessages(*controller));
 	} else {
