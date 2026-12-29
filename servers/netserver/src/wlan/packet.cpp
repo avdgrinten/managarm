@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <array>
+#include <linux/if_ether.h>
 #include <netserver/wlan.hpp>
 #include <utility>
 #include <vector>
@@ -17,6 +19,8 @@ namespace {
 		packet[off] = v & 0xff;
 		packet[off + 1] = v >> 8;
 	}
+
+	constexpr std::array<uint8_t, 6> snapHeader{0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00};
 
 	enum class ElementId : uint8_t {
 		ssid = 0,
@@ -49,8 +53,82 @@ namespace {
 
 namespace nic::wlan {
 
-void Link::processDataPacket_(Header &) {
-	return;
+void Link::processDataPacket_(Header &header) {
+	// TODO: Validate sequence.
+
+	if((header.frameControl & Header::fcDataSubtype) != Header::Subtype::Data::data)
+		return;
+
+	if((header.frameControl & Header::fcToDs) || !(header.frameControl & Header::fcFromDs))
+		return;
+
+	auto bss = bss_.load();
+	if(!bss || bss->address != header.addresses[1])
+		return;
+
+	// TODO: Encryption.
+	if(header.frameControl & Header::fcProtectedFrame)
+		return;
+
+	// TODO: Support reassembly.
+	if((header.frameControl & Header::fcMoreFragments) || (header.sequenceControl & Header::scFragment))
+		return;
+
+	auto destination = header.addresses[0];
+	auto source = header.addresses[2];
+
+	// Packets that got echoed back.
+	if(isGroupMac(destination) && source == mac_)
+		return;
+
+	if(header.data.size() < snapHeader.size() + 2)
+		return;
+
+	if(!std::ranges::equal(header.data.first(snapHeader.size()), snapHeader))
+		return;
+
+	// The ethertype is already in place.
+	auto ethernetFrame = header.data.data() - 6;
+	memcpy(ethernetFrame, destination.data(), sizeof(MacAddress));
+	memcpy(ethernetFrame + sizeof(MacAddress), source.data(), sizeof(MacAddress));
+
+	feedPacket(arch::dma_buffer_view{nullptr, ethernetFrame, header.data.size() + 6});
+}
+
+async::result<void> Link::send(PacketBuffer packet) {
+	auto bss = bss_.load();
+	if(!bss)
+		co_return;
+
+	auto ethernetHeader = static_cast<uint8_t *>(packet.view().data());
+	uint16_t ethertype = ethernetHeader[12] << 8 | ethernetHeader[13];
+
+	Header header;
+	header.frameControl = Header::fcType(Header::Type::data)
+		| Header::fcDataSubtype(Header::Subtype::Data::data)
+		| Header::fcToDs(true);
+	header.addresses[0] = bss->address;
+	memcpy(header.addresses[1].data(), ethernetHeader + 6, sizeof(MacAddress));
+	memcpy(header.addresses[2].data(), ethernetHeader, sizeof(MacAddress));
+	// TODO handle sequences
+
+	if(ethertype >= ETH_P_802_3_MIN) {
+		auto headroom = packet.allocateHead(18);
+		assert(headroom.size() == 18);
+
+		std::ranges::copy(snapHeader, ethernetHeader + 6);
+	}else {
+		auto headroom = packet.allocateHead(10);
+		assert(headroom.size() == 10);
+	}
+
+	auto view = packet.view();
+	std::span<uint8_t> frame{static_cast<uint8_t *>(view.data()), view.size()};
+
+	auto serializeResult = header.serialize(frame);
+	assert(serializeResult);
+
+	(void)co_await sendWlanPacket(std::move(packet));
 }
 
 void Link::processManagementPacket_(Header &header, std::span<uint8_t> packet) {

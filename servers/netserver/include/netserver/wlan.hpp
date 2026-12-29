@@ -71,6 +71,8 @@ public:
 	static constexpr arch::field<uint16_t, bool> fcProtectedFrame{14, 1};
 	static constexpr arch::field<uint16_t, bool> fcOrder{15, 1};
 
+	static constexpr arch::field<uint16_t, unsigned int> scFragment{0, 4};
+
 	arch::bit_value<uint16_t> frameControl{0};
 	arch::bit_value<uint16_t> durationId{0};
 	MacAddress addresses[4];
@@ -200,9 +202,11 @@ struct AssociationData {
 class Link : public nic::Link {
 public:
 	Link(unsigned int mtu, arch::dma_pool *dmaPool, LinkCapabilities capabilities)
-	: nic::Link{mtu, dmaPool}, capabilities_{capabilities} {
+	: nic::Link{mtu, dmaPool, 32}, capabilities_{capabilities} {
 		configureName("wlan");
 	}
+
+	async::result<void> send(PacketBuffer packet) override;
 
 	async::result<std::expected<void, Error>> scan();
 	async::result<std::expected<void, Error>> authenticate(std::shared_ptr<Bss> bss, AuthenticationData &authData);
