@@ -183,7 +183,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 
 		auto crtc = std::make_shared<Crtc>(this, lil_crtc, plane.get());
 		crtc->setupWeakPtr(crtc);
-		crtc->setupState(crtc);
+		crtc->setDrmState(std::make_shared<Crtc::CrtcState>(crtc));
 		registerObject(crtc.get());
 
 		assignments.push_back(drm_core::Assignment::withInt(crtc, activeProperty(), 0));
@@ -382,7 +382,8 @@ bool GfxDevice::Configuration::capture(
 	for (auto &crtc : _device->crtcs_) {
 		auto it = state->crtc_states().find(crtc->id());
 		bool touched = it != state->crtc_states().end();
-		auto crtc_state = touched ? it->second : crtc->drmState();
+		auto crtc_state =
+		    std::static_pointer_cast<Crtc::CrtcState>(touched ? it->second : crtc->drmState());
 
 		if (bool(crtc_state->mode) != crtc_state->active)
 			return false;
@@ -391,8 +392,6 @@ bool GfxDevice::Configuration::capture(
 
 		auto drm_mode = reinterpret_cast<const drm_mode_modeinfo *>(crtc_state->mode->data());
 
-		// CRTCs whose mode stays keep lil's mode from their last modeset.
-		auto lil_mode = crtc->_lil->current_mode;
 		// Only modes that the connector reported can be set.
 		if (touched && (crtc_state->modeChanged || crtc_state->activeChanged)) {
 			auto con = _device->connectorOf(crtc->_lil);
@@ -407,11 +406,11 @@ bool GfxDevice::Configuration::capture(
 				);
 				return false;
 			}
-			lil_mode = *new_mode;
+			crtc_state->lilMode = *new_mode;
 		}
 
 		lil_crtcs.push_back(crtc->_lil);
-		lil_modes.push_back(lil_mode);
+		lil_modes.push_back(crtc_state->lilMode);
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
@@ -506,18 +505,7 @@ async::detached GfxDevice::Configuration::_doCommit(
 				continue;
 			}
 
-			auto mode = con->lilModeOf(*drm_mode);
-			if (!mode) {
-				std::println(
-				    "gfx/intel-lil: Connector ID {} no longer supports {}x{} at {} kHz",
-				    con->_lil->id,
-				    drm_mode->hdisplay,
-				    drm_mode->vdisplay,
-				    drm_mode->clock
-				);
-				continue;
-			}
-			lil_crtc->current_mode = *mode;
+			lil_crtc->current_mode = std::static_pointer_cast<Crtc::CrtcState>(crtc_state)->lilMode;
 
 			lil_plane->enabled = true;
 			if (fb)

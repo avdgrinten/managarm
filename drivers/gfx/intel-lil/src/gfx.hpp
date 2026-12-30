@@ -125,6 +125,18 @@ public:
 
 		LilCrtc *_lil;
 
+		struct CrtcState final : drm_core::CrtcState {
+			CrtcState(std::weak_ptr<Crtc> crtc) : drm_core::CrtcState(crtc) {}
+
+			std::shared_ptr<drm_core::CrtcState> clone() const override {
+				return std::make_shared<CrtcState>(*this);
+			}
+
+			// lil's mode for the DRM mode, only valid if the CRTC is active. The connector may no
+			// longer list it after a probe.
+			LilModeInfo lilMode{};
+		};
+
 		// Raised once the last commit that touches the CRTC, or sets a mode on any, is done. Commits
 		// wait for the event of the previous one: they apply in the order in which they were issued,
 		// each once the previous one's flips have taken effect.
