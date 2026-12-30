@@ -525,7 +525,7 @@ bool GfxDevice::Configuration::capture(std::vector<drm_core::Assignment> assignm
 			if (ps->crtc != crtc)
 				continue;
 
-			auto fb = static_cast<FrameBuffer *>(plane->getFrameBuffer());
+			auto fb = static_cast<FrameBuffer *>(ps->fb.get());
 			auto layerConfig = &crtcState->params.layerRequestedConfig[plane->layerIndex()];
 
 			if (!fb) {
