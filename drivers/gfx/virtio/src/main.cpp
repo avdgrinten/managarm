@@ -291,7 +291,9 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 		cs->crtc().lock()->setDrmState(cs);
 	}
 
+	std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates;
 	for(auto &[_, ps] : state->plane_states()) {
+		oldPlaneStates.push_back(ps->plane->drmState());
 		ps->plane->setDrmState(ps);
 	}
 
@@ -299,10 +301,14 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 		cs->connector->setDrmState(cs);
 	}
 
-	_dispatch(std::move(state));
+	_dispatch(std::move(state), std::move(oldPlaneStates));
 }
 
-async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::AtomicState> state) {
+async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::AtomicState> state,
+		std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates) {
+	co_await _device->_commitMutex.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, _device->_commitMutex};
+
 	auto crtc_states = state->crtc_states();
 
 	for(auto pair : crtc_states) {
@@ -359,6 +365,8 @@ async::detached GfxDevice::Configuration::_dispatch(std::unique_ptr<drm_core::At
 			co_await Cmd::resourceFlush(ps->src_w, ps->src_h, resourceId, _device);
 		}
 	}
+
+	oldPlaneStates.clear();
 
 	complete();
 }

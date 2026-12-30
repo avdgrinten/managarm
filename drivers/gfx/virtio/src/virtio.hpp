@@ -65,7 +65,9 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		void commit(std::unique_ptr<drm_core::AtomicState> state) override;
 
 	private:
-		async::detached _dispatch(std::unique_ptr<drm_core::AtomicState> state);
+		// Keeps the framebuffers of oldPlaneStates alive until the new ones are scanned out.
+		async::detached _dispatch(std::unique_ptr<drm_core::AtomicState> state,
+				std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates);
 
 		GfxDevice *_device;
 	};
@@ -289,6 +291,8 @@ private:
 	virtio_core::Queue *_controlQ;
 	virtio_core::Queue *_cursorQ;
 	bool _claimedDevice;
+	// Commits suspend between their commands, so without this, a later commit could overtake them.
+	async::mutex _commitMutex;
 	// Resource IDs are never reused (File::attachedResources relies on this).
 	uint32_t _nextResourceId = 1;
 
