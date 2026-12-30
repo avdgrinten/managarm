@@ -488,7 +488,7 @@ struct drm_core::File::HandleIoctl {
 			resp.set_crtc_id(0);
 		}
 
-		auto fb = plane->getFrameBuffer();
+		auto fb = plane->drmState()->fb;
 		if(fb != nullptr) {
 			resp.set_fb_id(fb->id());
 			if (logDrmRequests)
@@ -796,12 +796,11 @@ struct drm_core::File::HandleIoctl {
 			std::shared_ptr<ModeObject> fb;
 			if (req.fb_id() == UINT32_C(-1)) {
 				// Keep the current framebuffer of the primary plane.
-				auto current = crtc->primaryPlane()->getFrameBuffer();
-				if (!current) {
+				fb = crtc->primaryPlane()->drmState()->fb;
+				if (!fb) {
 					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 					co_return {};
 				}
-				fb = current->sharedModeObject();
 			} else {
 				fb = self->_device->findObject(req.fb_id());
 			}

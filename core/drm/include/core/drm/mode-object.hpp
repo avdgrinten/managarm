@@ -332,9 +332,6 @@ struct Plane : ModeObject {
 
 	PlaneType type();
 
-	void setCurrentFrameBuffer(drm_core::FrameBuffer *crtc);
-	drm_core::FrameBuffer *getFrameBuffer();
-
 	void setupPossibleCrtcs(std::vector<Crtc *> crtcs);
 	const std::vector<Crtc *> &getPossibleCrtcs();
 
@@ -350,7 +347,6 @@ struct Plane : ModeObject {
 
 private:
 	PlaneType _type;
-	drm_core::FrameBuffer *_fb = nullptr;
 	std::vector<Crtc *> _possibleCrtcs;
 	std::shared_ptr<PlaneState> _drmState;
 	std::vector<uint32_t> _formats = { DRM_FORMAT_XRGB8888 };
