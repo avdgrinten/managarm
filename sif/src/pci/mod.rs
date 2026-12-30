@@ -967,6 +967,7 @@ impl PciDevice {
             let mut msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
 
             let is_64_capable = msg_control & (1 << 7) != 0;
+            let pvm_capable = msg_control & (1 << 8) != 0;
             if !is_64_capable && msi.address >> 32 != 0 {
                 return Err(PciError::MsiAddressTooWide {
                     address: msi.address,
@@ -982,6 +983,13 @@ impl PciDevice {
                 unsafe { bus.write_config_half(slot, function, offset + 12, msi.data as u16) };
             } else {
                 unsafe { bus.write_config_half(slot, function, offset + 8, msi.data as u16) };
+            }
+
+            if pvm_capable {
+                let mask_offset = if is_64_capable { offset + 16 } else { offset + 12 };
+                let mut mask = unsafe { bus.read_config_word(slot, function, mask_offset) };
+                mask &= !(1 << index);
+                unsafe { bus.write_config_word(slot, function, mask_offset, mask) };
             }
 
             if self.msi_enabled.load(Ordering::Relaxed) {
@@ -1021,6 +1029,8 @@ impl PciDevice {
             let offset = self.entity.caps.lock().expect(EXPECT_LOCK)[msi_index as usize].offset;
 
             let mut msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
+            let is_64_capable = msg_control & (1 << 7) != 0;
+            let pvm_capable = msg_control & (1 << 8) != 0;
 
             if !self.msi_installed.load(Ordering::Relaxed) {
                 // Disable MSI by default, configure to only 1 message
@@ -1033,6 +1043,13 @@ impl PciDevice {
                 // without worrying about needing the MSI to be masked.
                 msg_control &= !0x0070; // Only one message
                 msg_control |= 0x0001; // Enable MSI
+
+                if pvm_capable {
+                    let mask_offset = if is_64_capable { offset + 16 } else { offset + 12 };
+                    let mut mask = unsafe { bus.read_config_word(slot, function, mask_offset) };
+                    mask &= !0x1;
+                    unsafe { bus.write_config_word(slot, function, mask_offset, mask) };
+                }
             }
 
             unsafe { bus.write_config_half(slot, function, offset + 2, msg_control) };
