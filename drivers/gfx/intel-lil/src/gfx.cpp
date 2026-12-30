@@ -432,12 +432,8 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 	_doCommit(std::move(state));
 }
 
-GfxDevice::Configuration::~Configuration() { *alive_ = false; }
-
 async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
-	// Only complete() may touch the configuration after the first suspension.
 	auto device = _device;
-	auto alive = alive_;
 	auto gpu = device->_gpu;
 
 	// crtcs_ is sorted by ID; the common order keeps commits from deadlocking.
@@ -579,8 +575,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		connector_state->connector->setDrmState(connector_state);
 	}
 
-	if (*alive)
-		complete();
+	complete();
 
 	co_return;
 }

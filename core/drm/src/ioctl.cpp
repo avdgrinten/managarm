@@ -59,6 +59,11 @@ async::detached drm_core::File::pageFlipEvent(std::unique_ptr<drm_core::Configur
 		self->_retirePageFlip(cookie, id);
 }
 
+// Drivers use the configuration until the commit completes, even if no client waits for that.
+static async::detached keepUntilCompletion(std::unique_ptr<drm_core::Configuration> config) {
+	co_await config->waitForCompletion();
+}
+
 // Checks what clients pass for a framebuffer before the driver sees it. Linux: framebuffer_check() and
 // drm_gem_fb_init_with_funcs()
 static std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
@@ -905,6 +910,8 @@ struct drm_core::File::HandleIoctl {
 
 		if(req.flags() & DRM_MODE_PAGE_FLIP_EVENT)
 			self->pageFlipEvent(std::move(config), self, req.cookie(), crtc->id());
+		else
+			keepUntilCompletion(std::move(config));
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 
@@ -1621,6 +1628,8 @@ struct drm_core::File::HandleIoctl {
 
 		if(req.flags() & DRM_MODE_PAGE_FLIP_EVENT) {
 			self->pageFlipEvent(std::move(config), self, req.cookie(), std::move(crtc_ids));
+		} else if(!(req.flags() & DRM_MODE_ATOMIC_TEST_ONLY)) {
+			keepUntilCompletion(std::move(config));
 		}
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);

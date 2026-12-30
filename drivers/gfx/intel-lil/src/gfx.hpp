@@ -135,7 +135,6 @@ public:
 	struct Configuration : drm_core::Configuration {
 		Configuration(GfxDevice *device)
 		: _device(device) { };
-		~Configuration() override;
 
 		bool capture(std::vector<drm_core::Assignment> assignment, std::unique_ptr<drm_core::AtomicState> &state) override;
 		void dispose() override;
@@ -145,8 +144,6 @@ public:
 		async::detached _doCommit(std::unique_ptr<drm_core::AtomicState> state);
 
 		GfxDevice *_device;
-		// Cleared on destruction: a commit outlives its configuration unless a client waits for it.
-		std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	};
 
 private:
