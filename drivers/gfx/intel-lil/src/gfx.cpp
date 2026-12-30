@@ -373,6 +373,10 @@ bool GfxDevice::Configuration::capture(
 		assign.property->writeToState(assign, state);
 	}
 
+	// Commits program the primary planes of their CRTCs even if the client does not name them.
+	for (auto [_, crtc_state] : state->crtc_states())
+		state->plane(crtc_state->crtc().lock()->primaryPlane()->id());
+
 	auto gpu = _device->_gpu;
 
 	// Every CRTC that is active after this commit, with its mode. CRTCs that the commit does not
@@ -508,7 +512,7 @@ async::detached GfxDevice::Configuration::_doCommit(
 		LilCrtc *lil_crtc = crtc->_lil;
 		auto con = device->connectorOf(lil_crtc);
 		LilPlane *lil_plane = plane->_lil;
-		auto fb = static_cast<GfxDevice::FrameBuffer *>(plane->getFrameBuffer());
+		auto fb = static_cast<GfxDevice::FrameBuffer *>(state->plane(plane->id())->fb.get());
 
 		auto new_mode = crtc_state->mode;
 		auto drm_mode = new_mode
