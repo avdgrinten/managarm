@@ -69,6 +69,7 @@ enum class [[nodiscard]] Error {
 	busy = 38,
 	noMemory = 39,
 	readOnlyFilesystem = 40,
+	canceled = 41,
 };
 
 struct ToFsError {
@@ -119,6 +120,7 @@ inline managarm::fs::Errors operator|(Error e, ToFsError) {
 		case Error::busy: return managarm::fs::Errors::BUSY;
 		case Error::noMemory: return managarm::fs::Errors::NO_MEMORY;
 		case Error::readOnlyFilesystem: return managarm::fs::Errors::READONLY_FILESYSTEM;
+		case Error::canceled: return managarm::fs::Errors::CANCELED;
 	}
 }
 
@@ -170,6 +172,7 @@ inline Error operator|(managarm::fs::Errors e, ToFsProtoError) {
 		case managarm::fs::Errors::BUSY: return Error::busy;
 		case managarm::fs::Errors::NO_MEMORY: return Error::noMemory;
 		case managarm::fs::Errors::READONLY_FILESYSTEM: return Error::readOnlyFilesystem;
+		case managarm::fs::Errors::CANCELED: return Error::canceled;
 	}
 }
 
