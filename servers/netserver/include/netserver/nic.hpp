@@ -6,9 +6,11 @@
 #include <frg/logging.hpp>
 #include <frg/formatting.hpp>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <format>
+#include <functional>
 #include <ostream>
 #include <print>
 #include <protocols/mbus/client.hpp>
@@ -186,5 +188,14 @@ struct std::formatter<nic::MacAddress, char> {
 	Ctx::iterator format(const nic::MacAddress &mac, Ctx &ctx) const {
 		return std::format_to(ctx.out(), "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
 				mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+	}
+};
+
+template<>
+struct std::hash<nic::MacAddress> {
+	size_t operator()(const nic::MacAddress &mac) const noexcept {
+		uint64_t v = 0;
+		memcpy(&v, mac.data(), 6);
+		return std::hash<uint64_t>{}(v);
 	}
 };
