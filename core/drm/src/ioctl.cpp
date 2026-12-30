@@ -59,6 +59,28 @@ async::detached drm_core::File::pageFlipEvent(std::unique_ptr<drm_core::Configur
 		self->_retirePageFlip(cookie, id);
 }
 
+// Drivers use the configuration until the commit completes, even if no client waits for that.
+static async::detached keepUntilCompletion(std::unique_ptr<drm_core::Configuration> config) {
+	co_await config->waitForCompletion();
+}
+
+// Checks what clients pass for a framebuffer before the driver sees it. Linux: framebuffer_check() and
+// drm_gem_fb_init_with_funcs()
+static std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
+createFrameBuffer(drm_core::Device *device, std::shared_ptr<drm_core::BufferObject> bo,
+		uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t modifier) {
+	auto info = drm_core::getFormatInfo(format);
+	// The requests only carry the buffer of the first plane.
+	if (!info || info->planes != 1 || !width || !height)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	if (pitch < uint64_t{width} * drm_core::getFormatBpp(*info, 0) / 8)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	// The size of other layouts is up to the driver.
+	if (modifier == DRM_FORMAT_MOD_LINEAR && bo->getSize() < uint64_t{pitch} * height)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
+	return device->createFrameBuffer(std::move(bo), width, height, format, pitch, modifier);
+}
+
 struct drm_core::File::HandleIoctl {
 	uint32_t id;
 	timespec requestTimestamp = {};
@@ -466,7 +488,7 @@ struct drm_core::File::HandleIoctl {
 			resp.set_crtc_id(0);
 		}
 
-		auto fb = plane->getFrameBuffer();
+		auto fb = plane->drmState()->fb;
 		if(fb != nullptr) {
 			resp.set_fb_id(fb->id());
 			if (logDrmRequests)
@@ -501,6 +523,10 @@ struct drm_core::File::HandleIoctl {
 		managarm::fs::DrmIoctlCreateDumbReply resp;
 
 		auto pair = self->_device->createDumb(req.width(), req.height(), req.bpp());
+		if (!pair.first) {
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCreateDumbReply>(conversation, managarm::fs::Errors::NO_MEMORY));
+			co_return {};
+		}
 		auto handle = self->createHandle(pair.first);
 		resp.set_handle(handle);
 
@@ -581,8 +607,13 @@ struct drm_core::File::HandleIoctl {
 		}
 		auto modifier = req.flags() & DRM_MODE_FB_MODIFIERS ? req.modifier() : DRM_FORMAT_MOD_LINEAR;
 
-		auto fb = self->_device->createFrameBuffer(buffer, req.width(), req.height(),
+		auto fbOrError = createFrameBuffer(self->_device.get(), buffer, req.width(), req.height(),
 				*fourcc, req.pitch(), modifier);
+		if (!fbOrError) {
+			FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlAddFbReply>(conversation, fbOrError.error()));
+			co_return {};
+		}
+		auto fb = std::move(*fbOrError);
 		self->attachFrameBuffer(fb);
 		resp.set_fb_id(fb->id());
 		resp.set_error(managarm::fs::Errors::SUCCESS);
@@ -765,12 +796,11 @@ struct drm_core::File::HandleIoctl {
 			std::shared_ptr<ModeObject> fb;
 			if (req.fb_id() == UINT32_C(-1)) {
 				// Keep the current framebuffer of the primary plane.
-				auto current = crtc->primaryPlane()->getFrameBuffer();
-				if (!current) {
+				fb = crtc->primaryPlane()->drmState()->fb;
+				if (!fb) {
 					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlSetCrtcReply>(conversation, managarm::fs::Errors::ILLEGAL_ARGUMENT));
 					co_return {};
 				}
-				fb = current->sharedModeObject();
 			} else {
 				fb = self->_device->findObject(req.fb_id());
 			}
@@ -879,6 +909,8 @@ struct drm_core::File::HandleIoctl {
 
 		if(req.flags() & DRM_MODE_PAGE_FLIP_EVENT)
 			self->pageFlipEvent(std::move(config), self, req.cookie(), crtc->id());
+		else
+			keepUntilCompletion(std::move(config));
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);
 
@@ -974,12 +1006,12 @@ struct drm_core::File::HandleIoctl {
 			assignments.push_back(Assignment::withInt(cursor_plane->sharedModeObject(), self->_device->srcHProperty(), height << 16));
 
 			if (bo) {
-				auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
+				auto fb = createFrameBuffer(self->_device.get(), bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 				if (!fb) {
-					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
+					FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursorReply>(conversation, fb.error()));
 					co_return {};
 				}
-				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
+				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), *fb));
 			} else {
 				assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), nullptr));
 			}
@@ -1059,12 +1091,12 @@ struct drm_core::File::HandleIoctl {
 		assignments.push_back(Assignment::withInt(cursor_plane->sharedModeObject(), self->_device->srcHProperty(), height << 16));
 
 		if(bo) {
-			auto fb = self->_device->createFrameBuffer(bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
+			auto fb = createFrameBuffer(self->_device.get(), bo->sharedBufferObject(), width, height, DRM_FORMAT_ARGB8888, width * 4, DRM_FORMAT_MOD_LINEAR);
 			if (!fb) {
-				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, managarm::fs::Errors::FILE_NOT_FOUND));
+				FRG_CO_TRY(co_await sendError<managarm::fs::DrmIoctlCursor2Reply>(conversation, fb.error()));
 				co_return {};
 			}
-			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), fb));
+			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), *fb));
 		} else {
 			assignments.push_back(Assignment::withModeObj(crtc->cursorPlane()->sharedModeObject(), self->_device->fbIdProperty(), nullptr));
 		}
@@ -1595,6 +1627,8 @@ struct drm_core::File::HandleIoctl {
 
 		if(req.flags() & DRM_MODE_PAGE_FLIP_EVENT) {
 			self->pageFlipEvent(std::move(config), self, req.cookie(), std::move(crtc_ids));
+		} else if(!(req.flags() & DRM_MODE_ATOMIC_TEST_ONLY)) {
+			keepUntilCompletion(std::move(config));
 		}
 
 		resp.set_error(managarm::fs::Errors::SUCCESS);

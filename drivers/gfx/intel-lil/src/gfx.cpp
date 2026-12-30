@@ -29,6 +29,24 @@ constexpr uint32_t connectorDisconnected = 2;
 constexpr uint64_t flipPollInterval = 500'000;
 constexpr uint64_t flipTimeout = 100'000'000;
 
+// The strides, in bytes, that primary planes can scan out. Only GPUs without an aperture take more
+// than 32 KiB.
+constexpr uint32_t pitchAlignment = 64;
+constexpr uint32_t maxPitchAperture = 32 * 1024;
+constexpr uint32_t maxPitch = 128 * 1024;
+
+// Primary planes ignore the alpha channel.
+constexpr uint32_t opaqueFormat(uint32_t format) {
+	switch (format) {
+		case DRM_FORMAT_ARGB8888:
+			return DRM_FORMAT_XRGB8888;
+		case DRM_FORMAT_ABGR8888:
+			return DRM_FORMAT_XBGR8888;
+		default:
+			return format;
+	}
+}
+
 // lil's sync polarities, as read from the EDID.
 constexpr int lilSyncUnspecified = 0;
 constexpr int lilSyncNegative = 1;
@@ -165,7 +183,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 
 		auto crtc = std::make_shared<Crtc>(this, lil_crtc, plane.get());
 		crtc->setupWeakPtr(crtc);
-		crtc->setupState(crtc);
+		crtc->setDrmState(std::make_shared<Crtc::CrtcState>(crtc));
 		registerObject(crtc.get());
 
 		assignments.push_back(drm_core::Assignment::withInt(crtc, activeProperty(), 0));
@@ -191,6 +209,7 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 
 		setupMinDimensions(0, 0);
 		setupMaxDimensions(16384, 16384);
+		fb2ModifiersSupport = true;
 
 		// Connectors are registered whether or not a display is connected, as probe() picks up
 		// displays connected later.
@@ -260,7 +279,10 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	size_t size = height * pitch;
 	size_t mappingSize = frg::align_up(size, kHelPageSize);
 
-	auto gpuVa = _vramAllocator.allocate(size);
+	auto freeVa = _vramAllocator.try_allocate(size);
+	if (!freeVa)
+		return {nullptr, 0};
+	auto gpuVa = *freeVa;
 
 	if (!_gpu->vram) {
 		HelHandle memoryHandle;
@@ -305,25 +327,22 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	return std::make_pair(std::move(buffer), pitch);
 }
 
-std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(
+std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors> GfxDevice::createFrameBuffer(
     std::shared_ptr<drm_core::BufferObject> base_bo,
     uint32_t width,
     uint32_t height,
     uint32_t format,
     uint32_t pitch,
-    uint32_t modifier
+    uint64_t modifier
 ) {
-	assert(modifier == DRM_FORMAT_MOD_LINEAR);
+	bool supported = std::ranges::any_of(planes_, [&](const auto &plane) {
+		return std::ranges::contains(plane->getFormats(), opaqueFormat(format));
+	});
+	if (!supported || modifier != DRM_FORMAT_MOD_LINEAR || pitch % pitchAlignment
+	    || pitch > (_gpu->vram ? maxPitchAperture : maxPitch))
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 
 	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
-	auto f = drm_core::getFormatInfo(format);
-	assert(f);
-	auto bpp = drm_core::getFormatBpp(*f, 0);
-
-	auto pixel_pitch = pitch / (bpp / 8);
-	assert(pixel_pitch >= width);
-
-	assert(bo->getSize() >= pitch * height);
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, width, height, pitch);
 	fb->setupWeakPtr(fb);
@@ -354,6 +373,10 @@ bool GfxDevice::Configuration::capture(
 		assign.property->writeToState(assign, state);
 	}
 
+	// Commits program the primary planes of their CRTCs even if the client does not name them.
+	for (auto [_, crtc_state] : state->crtc_states())
+		state->plane(crtc_state->crtc().lock()->primaryPlane()->id());
+
 	auto gpu = _device->_gpu;
 
 	// Every CRTC that is active after this commit, with its mode. CRTCs that the commit does not
@@ -363,7 +386,8 @@ bool GfxDevice::Configuration::capture(
 	for (auto &crtc : _device->crtcs_) {
 		auto it = state->crtc_states().find(crtc->id());
 		bool touched = it != state->crtc_states().end();
-		auto crtc_state = touched ? it->second : crtc->drmState();
+		auto crtc_state =
+		    std::static_pointer_cast<Crtc::CrtcState>(touched ? it->second : crtc->drmState());
 
 		if (bool(crtc_state->mode) != crtc_state->active)
 			return false;
@@ -372,8 +396,6 @@ bool GfxDevice::Configuration::capture(
 
 		auto drm_mode = reinterpret_cast<const drm_mode_modeinfo *>(crtc_state->mode->data());
 
-		// CRTCs whose mode stays keep lil's mode from their last modeset.
-		auto lil_mode = crtc->_lil->current_mode;
 		// Only modes that the connector reported can be set.
 		if (touched && (crtc_state->modeChanged || crtc_state->activeChanged)) {
 			auto con = _device->connectorOf(crtc->_lil);
@@ -388,11 +410,28 @@ bool GfxDevice::Configuration::capture(
 				);
 				return false;
 			}
-			lil_mode = *new_mode;
+			crtc_state->lilMode = *new_mode;
 		}
 
 		lil_crtcs.push_back(crtc->_lil);
-		lil_modes.push_back(lil_mode);
+		lil_modes.push_back(crtc_state->lilMode);
+
+		// lil's planes always show the start of the buffer on the entire CRTC. Compositors try
+		// buffers of clients in other ways and depend on the error.
+		auto plane = crtc->primaryPlane();
+		auto plane_it = state->plane_states().find(plane->id());
+		if (plane_it == state->plane_states().end())
+			continue;
+		auto plane_state = plane_it->second;
+		if (!plane_state->fb)
+			continue;
+		const uint32_t width = drm_mode->hdisplay;
+		const uint32_t height = drm_mode->vdisplay;
+		if (plane_state->src_x || plane_state->src_y || plane_state->crtc_x || plane_state->crtc_y
+		    || plane_state->src_w != width || plane_state->src_h != height
+		    || plane_state->crtc_w != width || plane_state->crtc_h != height
+		    || plane_state->fb->getWidth() < width || plane_state->fb->getHeight() < height)
+			return false;
 	}
 
 	// lil knows whether the hardware can drive all of the modes at once.
@@ -410,25 +449,50 @@ bool GfxDevice::Configuration::capture(
 void GfxDevice::Configuration::dispose() {}
 
 void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> state) {
-	_doCommit(std::move(state));
+	auto done = std::make_shared<async::oneshot_event>();
+	std::vector<std::shared_ptr<async::oneshot_event>> previous;
+	// Modesets need the pipes and PLLs that earlier commits give up on any CRTC.
+	bool modeset = std::ranges::any_of(state->crtc_states(), [](const auto &entry) {
+		return entry.second->modeChanged || entry.second->activeChanged;
+	});
+	for (auto &crtc : _device->crtcs_) {
+		if (!modeset && !_device->touchesCrtc(*state, crtc.get()))
+			continue;
+		if (auto last = std::exchange(crtc->lastCommit_, done))
+			previous.push_back(std::move(last));
+	}
+
+	// Later checks and commits build on this state, even if they are issued before the commit is done.
+	std::vector<std::shared_ptr<drm_core::PlaneState>> old_plane_states;
+	for (auto [_, plane_state] : state->plane_states()) {
+		old_plane_states.push_back(plane_state->plane->drmState());
+		plane_state->plane->setDrmState(plane_state);
+	}
+
+	for (auto [_, crtc_state] : state->crtc_states()) {
+		crtc_state->crtc().lock()->setDrmState(crtc_state);
+	}
+
+	for (auto [_, connector_state] : state->connector_states()) {
+		connector_state->connector->setDrmState(connector_state);
+	}
+
+	_doCommit(
+	    std::move(state), std::move(old_plane_states), std::move(previous), std::move(done)
+	);
 }
 
-GfxDevice::Configuration::~Configuration() { *alive_ = false; }
-
-async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
-	// Only complete() may touch the configuration after the first suspension.
+async::detached GfxDevice::Configuration::_doCommit(
+    std::unique_ptr<drm_core::AtomicState> state,
+    std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates,
+    std::vector<std::shared_ptr<async::oneshot_event>> previous,
+    std::shared_ptr<async::oneshot_event> done
+) {
 	auto device = _device;
-	auto alive = alive_;
 	auto gpu = device->_gpu;
 
-	// crtcs_ is sorted by ID; the common order keeps commits from deadlocking.
-	std::vector<frg::unique_lock<async::mutex>> commitLocks;
-	for (auto &crtc : device->crtcs_) {
-		if (!device->touchesCrtc(*state, crtc.get()))
-			continue;
-		co_await crtc->commitMutex_.async_lock();
-		commitLocks.emplace_back(frg::adopt_lock, crtc->commitMutex_);
-	}
+	for (auto &event : previous)
+		co_await event->wait();
 
 	co_await device->lilMutex_.async_lock();
 	frg::unique_lock lilLock{frg::adopt_lock, device->lilMutex_};
@@ -465,7 +529,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		LilCrtc *lil_crtc = crtc->_lil;
 		auto con = device->connectorOf(lil_crtc);
 		LilPlane *lil_plane = plane->_lil;
-		auto fb = static_cast<GfxDevice::FrameBuffer *>(plane->getFrameBuffer());
+		auto fb = static_cast<GfxDevice::FrameBuffer *>(state->plane(plane->id())->fb.get());
 
 		auto new_mode = crtc_state->mode;
 		auto drm_mode = new_mode
@@ -480,18 +544,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 				continue;
 			}
 
-			auto mode = con->lilModeOf(*drm_mode);
-			if (!mode) {
-				std::println(
-				    "gfx/intel-lil: Connector ID {} no longer supports {}x{} at {} kHz",
-				    con->_lil->id,
-				    drm_mode->hdisplay,
-				    drm_mode->vdisplay,
-				    drm_mode->clock
-				);
-				continue;
-			}
-			lil_crtc->current_mode = *mode;
+			lil_crtc->current_mode = std::static_pointer_cast<Crtc::CrtcState>(crtc_state)->lilMode;
 
 			lil_plane->enabled = true;
 			if (fb)
@@ -548,20 +601,10 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 		}
 	}
 
-	for (auto [_, plane_state] : state->plane_states()) {
-		plane_state->plane->setDrmState(plane_state);
-	}
+	oldPlaneStates.clear();
 
-	for (auto [_, crtc_state] : state->crtc_states()) {
-		crtc_state->crtc().lock()->setDrmState(crtc_state);
-	}
-
-	for (auto [_, connector_state] : state->connector_states()) {
-		connector_state->connector->setDrmState(connector_state);
-	}
-
-	if (*alive)
-		complete();
+	complete();
+	done->raise();
 
 	co_return;
 }
@@ -681,7 +724,7 @@ uint32_t GfxDevice::FrameBuffer::getWidth() { return _width; }
 
 uint32_t GfxDevice::FrameBuffer::getHeight() { return _height; }
 
-uint32_t GfxDevice::FrameBuffer::getModifier() { return DRM_FORMAT_MOD_LINEAR; }
+uint64_t GfxDevice::FrameBuffer::getModifier() { return DRM_FORMAT_MOD_LINEAR; }
 
 GfxDevice::BufferObject *GfxDevice::FrameBuffer::getBufferObject() { return _bo.get(); }
 

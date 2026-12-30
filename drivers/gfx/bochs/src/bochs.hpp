@@ -81,7 +81,7 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 		void notifyDirty() override;
 		uint32_t getWidth() override;
 		uint32_t getHeight() override;
-		uint32_t getModifier() override {
+		uint64_t getModifier() override {
 			return DRM_FORMAT_MOD_LINEAR;
 		}
 
@@ -97,9 +97,9 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 	std::unique_ptr<drm_core::Configuration> createConfiguration() override;
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> createDumb(uint32_t width,
 			uint32_t height, uint32_t bpp) override;
-	std::shared_ptr<drm_core::FrameBuffer>
+	std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
 			createFrameBuffer(std::shared_ptr<drm_core::BufferObject> bo,
-			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint32_t mod) override;
+			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t mod) override;
 
 	//returns major, minor, patchlvl
 	std::tuple<int, int, int> driverVersion() override;
@@ -120,6 +120,8 @@ private:
 	protocols::hw::Device _hwDevice;
 	range_allocator _vramAllocator;
 	arch::io_space _operational;
+	// Commits can suspend, so without this, a later commit could overtake them.
+	async::mutex _commitMutex;
 	bool _claimedDevice;
 	bool _enabled = false;
 	uint32_t _resX = 0;

@@ -129,14 +129,15 @@ GfxDevice::createDumb(uint32_t width, uint32_t height, uint32_t bpp) {
 	return {bo, alignedPitch};
 }
 
-std::shared_ptr<drm_core::FrameBuffer>
+std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
 GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> buff,
-		uint32_t width, uint32_t height, uint32_t fourcc, uint32_t pitch, uint32_t mod) {
+		uint32_t width, uint32_t height, uint32_t fourcc, uint32_t pitch, uint64_t mod) {
 	NvKmsKapiCreateSurfaceParams params = {};
 	auto bo = std::static_pointer_cast<BufferObject>(buff);
 
 	auto it = std::ranges::find(nvkmsToDrmFormat, fourcc, &FormatMapping::drm);
-    assert(it != nvkmsToDrmFormat.end());
+	if(it == nvkmsToDrmFormat.end())
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 	params.format = NvKmsSurfaceMemoryFormat(it->nvkms);
 
 	params.planes[0].memory = bo->memHandle();
@@ -157,14 +158,15 @@ GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> buff,
 		// 'c', the lossless compression field of the mod
 		if (params.layout == NvKmsSurfaceMemoryLayoutBlockLinear && (mod >> 23) & 0x7) {
 			std::println("core/drm: cannot create FB from compressible surface allocation");
-			return {};
+			return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 		}
 
 		params.log2GobsPerBlockY = mod & 0xf;
 	}
 
 	auto pSurface = nvKms->createSurface(kmsdev, &params);
-	assert(pSurface);
+	if(!pSurface)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, pitch, pSurface, mod);
 	fb->setupWeakPtr(fb);
@@ -428,7 +430,7 @@ std::pair<helix::BorrowedDescriptor, uint64_t> GfxDevice::BufferObject::getMemor
 // ----------------------------------------------------------------
 
 GfxDevice::FrameBuffer::FrameBuffer(GfxDevice *dev, std::shared_ptr<GfxDevice::BufferObject> bo,
-	uint32_t pixel_pitch, NvKmsKapiSurface *surface, uint32_t mod)
+	uint32_t pixel_pitch, NvKmsKapiSurface *surface, uint64_t mod)
 : drm_core::FrameBuffer { dev, dev->allocator.allocate() },
 _bo{std::move(bo)}, _pixelPitch{pixel_pitch}, _surface{surface}, _modifier{mod} {}
 
@@ -442,7 +444,7 @@ uint32_t GfxDevice::FrameBuffer::getWidth() { return _bo->getWidth(); }
 
 uint32_t GfxDevice::FrameBuffer::getHeight() { return _bo->getHeight(); }
 
-uint32_t GfxDevice::FrameBuffer::getModifier() { return _modifier; }
+uint64_t GfxDevice::FrameBuffer::getModifier() { return _modifier; }
 
 // ----------------------------------------------------------------
 // GfxDevice::Configuration
@@ -494,7 +496,6 @@ bool GfxDevice::Configuration::capture(std::vector<drm_core::Assignment> assignm
 				auto con = std::static_pointer_cast<Connector>(cs->connector);
 				auto encoder =
 				    std::static_pointer_cast<Encoder>(con->currentEncoder()->sharedModeObject());
-				encoder->setCurrentCrtc(crtc.get());
 
 				auto valid = nvKms->validateDisplayMode(
 				    _device->kmsdev, encoder->handle(), &crtcState->params.modeSetConfig.mode
@@ -523,7 +524,7 @@ bool GfxDevice::Configuration::capture(std::vector<drm_core::Assignment> assignm
 			if (ps->crtc != crtc)
 				continue;
 
-			auto fb = static_cast<FrameBuffer *>(plane->getFrameBuffer());
+			auto fb = static_cast<FrameBuffer *>(ps->fb.get());
 			auto layerConfig = &crtcState->params.layerRequestedConfig[plane->layerIndex()];
 
 			if (!fb) {
@@ -623,6 +624,8 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 		auto baseConnector = obj->asConnector();
 		assert(baseConnector);
 		baseConnector->setDrmState(cs);
+		if (cs->crtc)
+			baseConnector->currentEncoder()->setCurrentCrtc(cs->crtc.get());
 	}
 
 	for (auto [id, cs] : state->plane_states()) {

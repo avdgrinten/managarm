@@ -180,9 +180,13 @@ async::result<std::unique_ptr<drm_core::Configuration>> GfxDevice::initialize() 
 	co_return std::move(config);
 }
 
-std::shared_ptr<drm_core::FrameBuffer> GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> base_bo,
-		uint32_t w, uint32_t, uint32_t, uint32_t, uint32_t) {
+std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
+GfxDevice::createFrameBuffer(std::shared_ptr<drm_core::BufferObject> base_bo,
+		uint32_t w, uint32_t, uint32_t, uint32_t pitch, uint64_t mod) {
 	auto bo = std::static_pointer_cast<GfxDevice::BufferObject>(base_bo);
+
+	if(mod != DRM_FORMAT_MOD_LINEAR || pitch / 4 != w || pitch % 4)
+		return std::unexpected{managarm::fs::Errors::ILLEGAL_ARGUMENT};
 
 	auto fb = std::make_shared<FrameBuffer>(this, bo, w * 4);
 	fb->setupWeakPtr(fb);
@@ -557,6 +561,9 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 }
 
 async::detached GfxDevice::Configuration::commitConfiguration(std::unique_ptr<drm_core::AtomicState> state) {
+	co_await _device->_commitMutex.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, _device->_commitMutex};
+
 	auto primary_plane_state = state->plane(_device->_primaryPlane->id());
 	auto cursor_plane_state = state->plane(_device->_cursorPlane->id());
 	auto crtc_state = state->crtc(_device->_crtc->id());

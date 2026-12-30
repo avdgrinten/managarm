@@ -280,14 +280,6 @@ drm_core::Plane::PlaneType drm_core::Plane::type() {
 	return _type;
 }
 
-void drm_core::Plane::setCurrentFrameBuffer(drm_core::FrameBuffer *fb) {
-	_fb = fb;
-}
-
-drm_core::FrameBuffer *drm_core::Plane::getFrameBuffer() {
-	return _fb;
-}
-
 void drm_core::Plane::setupPossibleCrtcs(std::vector<drm_core::Crtc *> crtcs) {
 	_possibleCrtcs = crtcs;
 }

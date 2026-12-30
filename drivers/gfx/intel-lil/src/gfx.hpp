@@ -6,6 +6,7 @@
 
 #include <arch/dma_pool.hpp>
 #include <async/mutex.hpp>
+#include <async/oneshot-event.hpp>
 #include <core/drm/core.hpp>
 #include <protocols/hw/client.hpp>
 
@@ -15,9 +16,9 @@ struct GfxDevice final : drm_core::Device, std::enable_shared_from_this<GfxDevic
 	std::unique_ptr<drm_core::Configuration> createConfiguration() override;
 	std::pair<std::shared_ptr<drm_core::BufferObject>, uint32_t> createDumb(uint32_t width,
 			uint32_t height, uint32_t bpp) override;
-	std::shared_ptr<drm_core::FrameBuffer>
+	std::expected<std::shared_ptr<drm_core::FrameBuffer>, managarm::fs::Errors>
 			createFrameBuffer(std::shared_ptr<drm_core::BufferObject> bo,
-			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint32_t modifier) override;
+			uint32_t width, uint32_t height, uint32_t format, uint32_t pitch, uint64_t modifier) override;
 
 	//returns major, minor, patchlvl
 	std::tuple<int, int, int> driverVersion() override;
@@ -78,7 +79,7 @@ public:
 		void notifyDirty() override;
 		uint32_t getWidth() override;
 		uint32_t getHeight() override;
-		uint32_t getModifier() override;
+		uint64_t getModifier() override;
 
 		GfxDevice::BufferObject *getBufferObject();
 		uint32_t getPitch() { return _pitch; }
@@ -124,9 +125,25 @@ public:
 
 		LilCrtc *_lil;
 
-		// Commits that touch the CRTC apply one after the other, each once the previous one's flips
-		// have taken effect.
-		async::mutex commitMutex_;
+		struct CrtcState final : drm_core::CrtcState {
+			CrtcState(std::weak_ptr<Crtc> crtc) : drm_core::CrtcState(crtc) {}
+
+			std::shared_ptr<drm_core::CrtcState> clone() const override {
+				auto cs = std::make_shared<CrtcState>(*this);
+				cs->activeChanged = false;
+				cs->modeChanged = false;
+				return cs;
+			}
+
+			// lil's mode for the DRM mode, only valid if the CRTC is active. The connector may no
+			// longer list it after a probe.
+			LilModeInfo lilMode{};
+		};
+
+		// Raised once the last commit that touches the CRTC, or sets a mode on any, is done. Commits
+		// wait for the event of the previous one: they apply in the order in which they were issued,
+		// each once the previous one's flips have taken effect.
+		std::shared_ptr<async::oneshot_event> lastCommit_;
 	private:
 		GfxDevice *_device;
 		Plane *_primaryPlane;
@@ -135,18 +152,22 @@ public:
 	struct Configuration : drm_core::Configuration {
 		Configuration(GfxDevice *device)
 		: _device(device) { };
-		~Configuration() override;
 
 		bool capture(std::vector<drm_core::Assignment> assignment, std::unique_ptr<drm_core::AtomicState> &state) override;
 		void dispose() override;
 		void commit(std::unique_ptr<drm_core::AtomicState> state) override;
 
 	private:
-		async::detached _doCommit(std::unique_ptr<drm_core::AtomicState> state);
+		// Runs after the previous commits and raises done at the end. Keeps the framebuffers of
+		// oldPlaneStates alive until it has waited for the flips.
+		async::detached _doCommit(
+		    std::unique_ptr<drm_core::AtomicState> state,
+		    std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates,
+		    std::vector<std::shared_ptr<async::oneshot_event>> previous,
+		    std::shared_ptr<async::oneshot_event> done
+		);
 
 		GfxDevice *_device;
-		// Cleared on destruction: a commit outlives its configuration unless a client waits for it.
-		std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	};
 
 private:
@@ -157,7 +178,7 @@ private:
 	bool touchesCrtc(drm_core::AtomicState &state, Crtc *crtc);
 
 	// Held by probes and commits while they call into lil, which is not reentrant although its
-	// sleeps dispatch other coroutines. Taken after the mutexes of the CRTCs.
+	// sleeps dispatch other coroutines. Taken after waiting for the previous commits.
 	async::mutex lilMutex_;
 
 	std::vector<std::shared_ptr<Plane>> planes_;
