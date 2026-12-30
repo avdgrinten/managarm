@@ -612,6 +612,31 @@ fn setup_msis(device: &'static PciDevice) -> Result<(), PciError> {
 
     let msix_index = device.msix_index.load(Ordering::Relaxed);
     let msi_index = device.msi_index.load(Ordering::Relaxed);
+
+    // Firmware may leave MSI or MSI-X enabled.
+    if msix_index >= 0 {
+        let offset = entity.caps.lock().expect(EXPECT_LOCK)[msix_index as usize].offset;
+        let msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
+        if msg_control & 0x8000 != 0 {
+            println!(
+                "sif: Disabling MSI-X that firmware left enabled on PCI device {:04x}:{:02x}:{:02x}.{:x}",
+                entity.seg, entity.bus, slot, function
+            );
+            unsafe { bus.write_config_half(slot, function, offset + 2, msg_control & !0x8000) };
+        }
+    }
+    if msi_index >= 0 {
+        let offset = entity.caps.lock().expect(EXPECT_LOCK)[msi_index as usize].offset;
+        let msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
+        if msg_control & 0x0001 != 0 {
+            println!(
+                "sif: Disabling MSI that firmware left enabled on PCI device {:04x}:{:02x}:{:02x}.{:x}",
+                entity.seg, entity.bus, slot, function
+            );
+            unsafe { bus.write_config_half(slot, function, offset + 2, msg_control & !0x0001) };
+        }
+    }
+
     if msix_index >= 0 {
         let offset = entity.caps.lock().expect(EXPECT_LOCK)[msix_index as usize].offset;
 
