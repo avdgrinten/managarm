@@ -18,7 +18,7 @@ use crate::kernel_device::{self, KernelDevice};
 
 // Capability lists are walked with a bound since a device can make them loop; Linux uses the
 // same bounds.
-const MAX_CAPABILITIES: usize = 48;
+pub(super) const MAX_CAPABILITIES: usize = 48;
 const MAX_EXTENDED_CAPABILITIES: usize = (0x1000 - 0x100) / 8;
 
 static ALL_DEVICES: Mutex<Vec<&'static PciDevice>> = Mutex::new(Vec::new());
