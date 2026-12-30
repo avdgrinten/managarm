@@ -129,7 +129,10 @@ public:
 			CrtcState(std::weak_ptr<Crtc> crtc) : drm_core::CrtcState(crtc) {}
 
 			std::shared_ptr<drm_core::CrtcState> clone() const override {
-				return std::make_shared<CrtcState>(*this);
+				auto cs = std::make_shared<CrtcState>(*this);
+				cs->activeChanged = false;
+				cs->modeChanged = false;
+				return cs;
 			}
 
 			// lil's mode for the DRM mode, only valid if the CRTC is active. The connector may no
