@@ -120,6 +120,8 @@ private:
 	protocols::hw::Device _hwDevice;
 	range_allocator _vramAllocator;
 	arch::io_space _operational;
+	// Commits can suspend, so without this, a later commit could overtake them.
+	async::mutex _commitMutex;
 	bool _claimedDevice;
 	bool _enabled = false;
 	uint32_t _resX = 0;

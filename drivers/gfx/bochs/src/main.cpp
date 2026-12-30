@@ -243,6 +243,9 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 }
 
 async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
+	co_await _device->_commitMutex.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, _device->_commitMutex};
+
 	if(logCommits)
 		std::cout << "gfx-bochs: Committing configuration" << std::endl;
 

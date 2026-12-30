@@ -149,6 +149,8 @@ private:
 	arch::io_space _operational;
 	helix::Mapping _fbMapping;
 
+	// Commits can suspend, so without this, a later commit could overtake them.
+	async::mutex _commitMutex;
 	bool _isEnabled;
 	uint32_t _deviceVersion;
 	uint32_t _deviceCaps;

@@ -117,6 +117,8 @@ private:
 	std::shared_ptr<Encoder> _theEncoder;
 	std::shared_ptr<Connector> _theConnector;
 
+	// Commits can suspend, so without this, a later commit could overtake them.
+	async::mutex _commitMutex;
 	bool _claimedDevice = false;
 	bool _hardwareFbIsAligned = true;
 };

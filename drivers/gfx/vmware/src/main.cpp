@@ -561,6 +561,9 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 }
 
 async::detached GfxDevice::Configuration::commitConfiguration(std::unique_ptr<drm_core::AtomicState> state) {
+	co_await _device->_commitMutex.async_lock();
+	frg::unique_lock commitLock{frg::adopt_lock, _device->_commitMutex};
+
 	auto primary_plane_state = state->plane(_device->_primaryPlane->id());
 	auto cursor_plane_state = state->plane(_device->_cursorPlane->id());
 	auto crtc_state = state->crtc(_device->_crtc->id());
