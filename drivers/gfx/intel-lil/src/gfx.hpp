@@ -158,9 +158,11 @@ public:
 		void commit(std::unique_ptr<drm_core::AtomicState> state) override;
 
 	private:
-		// Runs after the previous commits and raises done at the end.
+		// Runs after the previous commits and raises done at the end. Keeps the framebuffers of
+		// oldPlaneStates alive until it has waited for the flips.
 		async::detached _doCommit(
 		    std::unique_ptr<drm_core::AtomicState> state,
+		    std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates,
 		    std::vector<std::shared_ptr<async::oneshot_event>> previous,
 		    std::shared_ptr<async::oneshot_event> done
 		);

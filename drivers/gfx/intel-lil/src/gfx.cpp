@@ -441,11 +441,29 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 			previous.push_back(std::move(last));
 	}
 
-	_doCommit(std::move(state), std::move(previous), std::move(done));
+	// Later checks and commits build on this state, even if they are issued before the commit is done.
+	std::vector<std::shared_ptr<drm_core::PlaneState>> old_plane_states;
+	for (auto [_, plane_state] : state->plane_states()) {
+		old_plane_states.push_back(plane_state->plane->drmState());
+		plane_state->plane->setDrmState(plane_state);
+	}
+
+	for (auto [_, crtc_state] : state->crtc_states()) {
+		crtc_state->crtc().lock()->setDrmState(crtc_state);
+	}
+
+	for (auto [_, connector_state] : state->connector_states()) {
+		connector_state->connector->setDrmState(connector_state);
+	}
+
+	_doCommit(
+	    std::move(state), std::move(old_plane_states), std::move(previous), std::move(done)
+	);
 }
 
 async::detached GfxDevice::Configuration::_doCommit(
     std::unique_ptr<drm_core::AtomicState> state,
+    std::vector<std::shared_ptr<drm_core::PlaneState>> oldPlaneStates,
     std::vector<std::shared_ptr<async::oneshot_event>> previous,
     std::shared_ptr<async::oneshot_event> done
 ) {
@@ -562,17 +580,7 @@ async::detached GfxDevice::Configuration::_doCommit(
 		}
 	}
 
-	for (auto [_, plane_state] : state->plane_states()) {
-		plane_state->plane->setDrmState(plane_state);
-	}
-
-	for (auto [_, crtc_state] : state->crtc_states()) {
-		crtc_state->crtc().lock()->setDrmState(crtc_state);
-	}
-
-	for (auto [_, connector_state] : state->connector_states()) {
-		connector_state->connector->setDrmState(connector_state);
-	}
+	oldPlaneStates.clear();
 
 	complete();
 	done->raise();
