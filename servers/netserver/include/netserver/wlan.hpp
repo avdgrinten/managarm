@@ -72,6 +72,7 @@ public:
 	static constexpr arch::field<uint16_t, bool> fcOrder{15, 1};
 
 	static constexpr arch::field<uint16_t, unsigned int> scFragment{0, 4};
+	static constexpr arch::field<uint16_t, unsigned int> scSequence{4, 12};
 
 	arch::bit_value<uint16_t> frameControl{0};
 	arch::bit_value<uint16_t> durationId{0};
@@ -244,6 +245,11 @@ private:
 		std::shared_ptr<Bss> bss;
 	};
 
+	struct RxSequenceControl {
+		MacAddress transmitter;
+		uint16_t sequenceControl;
+	};
+
 	std::shared_ptr<Link> self_() {
 		return std::static_pointer_cast<Link>(shared_from_this());
 	}
@@ -252,6 +258,9 @@ private:
 	bool cancelAuth_(MacAddress &address, State nextState = State::down);
 	bool cancelAssoc_(MacAddress &address, State nextState = State::down);
 	bool leaveBss_(MacAddress &address, State nextState = State::down);
+
+	arch::bit_value<uint16_t> nextTxSequence_();
+	bool isDuplicate_(Header &header);
 
 	async::result<void> scanNextChannel_(std::shared_ptr<Link> self, int channel, uint64_t nsWait);
 	void processScanResult_(Header &header, BssCapabilities &bssCapabilities);
@@ -277,6 +286,9 @@ private:
 	std::atomic<std::shared_ptr<AssocState>> assocState_;
 
 	std::atomic<std::shared_ptr<Bss>> bss_;
+
+	std::atomic<uint16_t> txSequence_{0};
+	std::atomic<RxSequenceControl> lastReceived_;
 };
 
 } // namespace nic::wlan

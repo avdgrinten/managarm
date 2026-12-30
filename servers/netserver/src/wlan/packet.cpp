@@ -53,9 +53,24 @@ namespace {
 
 namespace nic::wlan {
 
-void Link::processDataPacket_(Header &header) {
-	// TODO: Validate sequence.
+arch::bit_value<uint16_t> Link::nextTxSequence_() {
+	return Header::scSequence(txSequence_.fetch_add(1, std::memory_order_relaxed));
+}
 
+bool Link::isDuplicate_(Header &header) {
+	if(isGroupMac(header.addresses[0]))
+		return false;
+
+	RxSequenceControl frame{header.addresses[1], static_cast<uint16_t>(header.sequenceControl)};
+	auto last = lastReceived_.exchange(frame, std::memory_order_relaxed);
+
+	if (!(header.frameControl & Header::fcRetry))
+		return false;
+
+	return last.transmitter == frame.transmitter && last.sequenceControl == frame.sequenceControl;
+}
+
+void Link::processDataPacket_(Header &header) {
 	if((header.frameControl & Header::fcDataSubtype) != Header::Subtype::Data::data)
 		return;
 
@@ -110,7 +125,7 @@ async::result<void> Link::send(PacketBuffer packet) {
 	header.addresses[0] = bss->address;
 	memcpy(header.addresses[1].data(), ethernetHeader + 6, sizeof(MacAddress));
 	memcpy(header.addresses[2].data(), ethernetHeader, sizeof(MacAddress));
-	// TODO handle sequences
+	header.sequenceControl = nextTxSequence_();
 
 	if(ethertype >= ETH_P_802_3_MIN) {
 		auto headroom = packet.allocateHead(18);
@@ -177,6 +192,13 @@ void Link::processWlanPacket(std::span<uint8_t> packet) {
 	if(!addressedTo(header, mac_))
 		return;
 
+	auto bss = bss_.load();
+	if(bss && header.addresses[1] != bss->address)
+		return;
+
+	if(isDuplicate_(header))
+		return;
+
 	switch(header.frameControl & Header::fcType) {
 		case Header::Type::management:
 			processManagementPacket_(header, packet);
@@ -202,7 +224,7 @@ PacketBuffer Link::makeProbeRequest_(int channel) {
 	header.addresses[0] = broadcast;
 	header.addresses[1] = mac_;
 	header.addresses[2] = broadcast;
-	// TODO handle sequences
+	header.sequenceControl = nextTxSequence_();
 
 	auto headerSize = header.size().value();
 	auto packet = allocatePacket(headerSize + elements.size());
@@ -226,7 +248,7 @@ PacketBuffer Link::makeAuthRequest_(std::shared_ptr<Bss> bss, AuthenticationData
 	header.addresses[0] = bss->address;
 	header.addresses[1] = mac_;
 	header.addresses[2] = bss->address;
-	// TODO handle sequences
+	header.sequenceControl = nextTxSequence_();
 
 	auto headerSize = header.size().value();
 	auto packet = allocatePacket(headerSize + bodySize);
@@ -256,7 +278,7 @@ PacketBuffer Link::makeAssocRequest_(std::shared_ptr<Bss> bss, std::span<uint8_t
 	header.addresses[0] = bss->address;
 	header.addresses[1] = mac_;
 	header.addresses[2] = bss->address;
-	// TODO handle sequences
+	header.sequenceControl = nextTxSequence_();
 
 	auto bodySize = 4 + elements.size();
 	auto headerSize = header.size().value();
@@ -285,7 +307,7 @@ PacketBuffer Link::makeDeauthPacket_(std::shared_ptr<Bss> bss, uint16_t reason) 
 	header.addresses[0] = bss->address;
 	header.addresses[1] = mac_;
 	header.addresses[2] = bss->address;
-	// TODO handle sequences
+	header.sequenceControl = nextTxSequence_();
 
 	auto headerSize = header.size().value();
 	auto packet = allocatePacket(headerSize + 2);
