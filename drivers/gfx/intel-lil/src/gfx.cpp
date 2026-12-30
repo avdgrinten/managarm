@@ -429,21 +429,32 @@ bool GfxDevice::Configuration::capture(
 void GfxDevice::Configuration::dispose() {}
 
 void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> state) {
-	_doCommit(std::move(state));
+	auto done = std::make_shared<async::oneshot_event>();
+	std::vector<std::shared_ptr<async::oneshot_event>> previous;
+	// Modesets need the pipes and PLLs that earlier commits give up on any CRTC.
+	bool modeset = std::ranges::any_of(state->crtc_states(), [](const auto &entry) {
+		return entry.second->modeChanged || entry.second->activeChanged;
+	});
+	for (auto &crtc : _device->crtcs_) {
+		if (!modeset && !_device->touchesCrtc(*state, crtc.get()))
+			continue;
+		if (auto last = std::exchange(crtc->lastCommit_, done))
+			previous.push_back(std::move(last));
+	}
+
+	_doCommit(std::move(state), std::move(previous), std::move(done));
 }
 
-async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::AtomicState> state) {
+async::detached GfxDevice::Configuration::_doCommit(
+    std::unique_ptr<drm_core::AtomicState> state,
+    std::vector<std::shared_ptr<async::oneshot_event>> previous,
+    std::shared_ptr<async::oneshot_event> done
+) {
 	auto device = _device;
 	auto gpu = device->_gpu;
 
-	// crtcs_ is sorted by ID; the common order keeps commits from deadlocking.
-	std::vector<frg::unique_lock<async::mutex>> commitLocks;
-	for (auto &crtc : device->crtcs_) {
-		if (!device->touchesCrtc(*state, crtc.get()))
-			continue;
-		co_await crtc->commitMutex_.async_lock();
-		commitLocks.emplace_back(frg::adopt_lock, crtc->commitMutex_);
-	}
+	for (auto &event : previous)
+		co_await event->wait();
 
 	co_await device->lilMutex_.async_lock();
 	frg::unique_lock lilLock{frg::adopt_lock, device->lilMutex_};
@@ -576,6 +587,7 @@ async::detached GfxDevice::Configuration::_doCommit(std::unique_ptr<drm_core::At
 	}
 
 	complete();
+	done->raise();
 
 	co_return;
 }

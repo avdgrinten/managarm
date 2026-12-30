@@ -6,6 +6,7 @@
 
 #include <arch/dma_pool.hpp>
 #include <async/mutex.hpp>
+#include <async/oneshot-event.hpp>
 #include <core/drm/core.hpp>
 #include <protocols/hw/client.hpp>
 
@@ -124,9 +125,10 @@ public:
 
 		LilCrtc *_lil;
 
-		// Commits that touch the CRTC apply one after the other, each once the previous one's flips
-		// have taken effect.
-		async::mutex commitMutex_;
+		// Raised once the last commit that touches the CRTC, or sets a mode on any, is done. Commits
+		// wait for the event of the previous one: they apply in the order in which they were issued,
+		// each once the previous one's flips have taken effect.
+		std::shared_ptr<async::oneshot_event> lastCommit_;
 	private:
 		GfxDevice *_device;
 		Plane *_primaryPlane;
@@ -141,7 +143,12 @@ public:
 		void commit(std::unique_ptr<drm_core::AtomicState> state) override;
 
 	private:
-		async::detached _doCommit(std::unique_ptr<drm_core::AtomicState> state);
+		// Runs after the previous commits and raises done at the end.
+		async::detached _doCommit(
+		    std::unique_ptr<drm_core::AtomicState> state,
+		    std::vector<std::shared_ptr<async::oneshot_event>> previous,
+		    std::shared_ptr<async::oneshot_event> done
+		);
 
 		GfxDevice *_device;
 	};
@@ -154,7 +161,7 @@ private:
 	bool touchesCrtc(drm_core::AtomicState &state, Crtc *crtc);
 
 	// Held by probes and commits while they call into lil, which is not reentrant although its
-	// sleeps dispatch other coroutines. Taken after the mutexes of the CRTCs.
+	// sleeps dispatch other coroutines. Taken after waiting for the previous commits.
 	async::mutex lilMutex_;
 
 	std::vector<std::shared_ptr<Plane>> planes_;
