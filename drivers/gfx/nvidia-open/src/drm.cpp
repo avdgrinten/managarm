@@ -496,7 +496,6 @@ bool GfxDevice::Configuration::capture(std::vector<drm_core::Assignment> assignm
 				auto con = std::static_pointer_cast<Connector>(cs->connector);
 				auto encoder =
 				    std::static_pointer_cast<Encoder>(con->currentEncoder()->sharedModeObject());
-				encoder->setCurrentCrtc(crtc.get());
 
 				auto valid = nvKms->validateDisplayMode(
 				    _device->kmsdev, encoder->handle(), &crtcState->params.modeSetConfig.mode
@@ -625,6 +624,8 @@ void GfxDevice::Configuration::commit(std::unique_ptr<drm_core::AtomicState> sta
 		auto baseConnector = obj->asConnector();
 		assert(baseConnector);
 		baseConnector->setDrmState(cs);
+		if (cs->crtc)
+			baseConnector->currentEncoder()->setCurrentCrtc(cs->crtc.get());
 	}
 
 	for (auto [id, cs] : state->plane_states()) {
