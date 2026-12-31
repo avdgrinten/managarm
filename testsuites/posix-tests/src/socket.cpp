@@ -614,3 +614,41 @@ DEFINE_TEST(socket_packet_validation, ([] {
 
 	close(s);
 }));
+
+DEFINE_TEST(socket_peer_info_after_close, ([] {
+	int fds[2];
+	int ret = socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+	assert(!ret);
+	ssize_t n = write(fds[1], "abc", 3);
+	assert(n == 3);
+	close(fds[1]);
+
+	struct ucred creds;
+	socklen_t credsSize = sizeof(creds);
+	ret = getsockopt(fds[0], SOL_SOCKET, SO_PEERCRED, &creds, &credsSize);
+	assert(!ret);
+	assert(creds.pid == getpid());
+	assert(creds.uid == getuid());
+	assert(creds.gid == getgid());
+
+	struct sockaddr_un addr;
+	socklen_t addrSize = sizeof(addr);
+	ret = getpeername(fds[0], reinterpret_cast<struct sockaddr *>(&addr), &addrSize);
+	assert(!ret);
+	assert(addr.sun_family == AF_UNIX);
+
+	int available;
+	ret = ioctl(fds[0], FIONREAD, &available);
+	assert(!ret);
+	assert(available == 3);
+
+	ret = shutdown(fds[0], SHUT_WR);
+	assert(!ret);
+
+	char buf[8];
+	n = read(fds[0], buf, sizeof(buf));
+	assert(n == 3);
+	n = read(fds[0], buf, sizeof(buf));
+	assert(!n);
+	close(fds[0]);
+}));
