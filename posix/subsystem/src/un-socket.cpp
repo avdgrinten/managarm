@@ -641,8 +641,11 @@ public:
 					co_return protocols::fs::Error::connectionRefused;
 
 				// The receiver can only enable SO_PASSCRED after accept(), so always attach credentials before that.
-				protocols::fs::utils::handleSoPasscred(remote->_passCreds || remote->_awaitsAccept,
+				auto attached = protocols::fs::utils::handleSoPasscred(remote->_passCreds || remote->_awaitsAccept,
 						ucreds, senderPid, senderUid, senderGid);
+				// Like Linux, report the overflow IDs instead of root if the receiver enables SO_PASSCRED too late.
+				if(!attached && !ucreds.pid && !ucreds.uid && !ucreds.gid)
+					ucreds = {.pid = 0, .uid = 65534, .gid = 65534};
 
 				// We ignore MSG_DONTWAIT here as we never block anyway.
 
