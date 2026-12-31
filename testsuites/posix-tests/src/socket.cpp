@@ -851,3 +851,184 @@ DEFINE_TEST(socket_credentials_before_accept, ([] {
 	close(s);
 	unlink(addr.sun_path);
 }));
+
+// A blocked reader must be woken up if the listener is closed without accepting the connection.
+DEFINE_TEST(socket_close_listener_wakes_reader, ([] {
+	const int allTypes[] = {SOCK_STREAM, SOCK_SEQPACKET};
+	for(int type : allTypes) {
+		struct sockaddr_un addr{AF_UNIX, "/tmp/close-listener-wakes-reader"};
+		unlink(addr.sun_path);
+		int s = socket(AF_UNIX, type, 0);
+		assert(s >= 0);
+		int ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+		assert(!ret);
+		ret = listen(s, 1);
+		assert(!ret);
+
+		pid_t child = fork();
+		assert(child >= 0);
+		if(!child) {
+			close(s);
+			int c = socket(AF_UNIX, type, 0);
+			assert(c >= 0);
+			ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+			assert(!ret);
+			alarm(10);
+			char buf;
+			ssize_t n = recv(c, &buf, 1, 0);
+			assert(!n || (n == -1 && errno == ECONNRESET));
+			// This holds for reads that start afterwards, too.
+			n = recv(c, &buf, 1, MSG_DONTWAIT);
+			assert(!n);
+			_exit(0);
+		}
+
+		// Give the child time to block.
+		usleep(200'000);
+		close(s);
+
+		int status;
+		pid_t pid = waitpid(child, &status, 0);
+		assert(pid == child);
+		assert(WIFEXITED(status) && !WEXITSTATUS(status));
+		unlink(addr.sun_path);
+	}
+}));
+
+DEFINE_TEST(socket_shutdown_wakes_reader, ([] {
+	int fds[2];
+	int ret = socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+	assert(!ret);
+	pid_t child = fork();
+	assert(child >= 0);
+	if(!child) {
+		close(fds[1]);
+		alarm(10);
+		char buf;
+		ssize_t n = recv(fds[0], &buf, 1, 0);
+		assert(!n);
+		n = recv(fds[0], &buf, 1, MSG_DONTWAIT);
+		assert(!n);
+		_exit(0);
+	}
+
+	// Give the child time to block.
+	usleep(200'000);
+	ret = shutdown(fds[1], SHUT_WR);
+	assert(!ret);
+
+	int status;
+	pid_t pid = waitpid(child, &status, 0);
+	assert(pid == child);
+	assert(WIFEXITED(status) && !WEXITSTATUS(status));
+	close(fds[0]);
+	close(fds[1]);
+}));
+
+DEFINE_TEST(socket_connect_unspec, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/connect-unspec"};
+	int s = listenOn(addr, 1);
+	int c = connectTo(addr);
+
+	struct sockaddr_un unspec{};
+	unspec.sun_family = AF_UNSPEC;
+	int ret = connect(c, reinterpret_cast<const struct sockaddr *>(&unspec), sizeof(unspec));
+	assert(ret == -1 && errno == EINVAL);
+
+	// The connection is unaffected.
+	ssize_t n = write(c, "x", 1);
+	assert(n == 1);
+	int a = accept(s, nullptr, nullptr);
+	assert(a >= 0);
+	char buf;
+	n = read(a, &buf, 1);
+	assert(n == 1 && buf == 'x');
+
+	close(a);
+	close(c);
+	close(s);
+	unlink(addr.sun_path);
+}));
+
+// Uses two processes with different credentials to detect if they are mixed up.
+DEFINE_TEST(socket_peercred_connect, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/peercred-connect"};
+	int s = listenOn(addr, 1);
+	int ret = chmod(addr.sun_path, 0777);
+	assert(!ret);
+	pid_t parent = getpid();
+	uid_t parentUid = getuid();
+
+	pid_t child = fork();
+	assert(child >= 0);
+	if(!child) {
+		if(!getuid()) {
+			ret = setgid(2000);
+			assert(!ret);
+			ret = setuid(1000);
+			assert(!ret);
+		}
+
+		// A failing connect() on the listener must not change what its peers see.
+		ret = connect(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+		assert(ret == -1 && errno == EINVAL);
+
+		int c = connectTo(addr);
+		struct ucred creds;
+		socklen_t credsSize = sizeof(creds);
+		ret = getsockopt(c, SOL_SOCKET, SO_PEERCRED, &creds, &credsSize);
+		assert(!ret);
+		assert(creds.pid == parent);
+		assert(creds.uid == parentUid);
+		_exit(0);
+	}
+
+	int status;
+	pid_t pid = waitpid(child, &status, 0);
+	assert(pid == child);
+	assert(WIFEXITED(status) && !WEXITSTATUS(status));
+
+	// The client has exited already.
+	int a = accept(s, nullptr, nullptr);
+	assert(a >= 0);
+	struct ucred creds;
+	socklen_t credsSize = sizeof(creds);
+	ret = getsockopt(a, SOL_SOCKET, SO_PEERCRED, &creds, &credsSize);
+	assert(!ret);
+	assert(creds.pid == child);
+	assert(creds.uid == (parentUid ? parentUid : 1000));
+	close(a);
+	close(s);
+	unlink(addr.sun_path);
+}));
+
+DEFINE_TEST(socket_credentials_not_attached, ([] {
+	int fds[2];
+	int ret = socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+	assert(!ret);
+	ssize_t n = send(fds[0], "x", 1, 0);
+	assert(n == 1);
+	int on = 1;
+	ret = setsockopt(fds[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
+	assert(!ret);
+
+	char buf;
+	struct iovec iov{&buf, 1};
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(struct ucred))];
+	struct msghdr msg{};
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	n = recvmsg(fds[1], &msg, 0);
+	assert(n == 1);
+	auto cmsg = CMSG_FIRSTHDR(&msg);
+	assert(cmsg && cmsg->cmsg_type == SCM_CREDENTIALS);
+	struct ucred creds;
+	memcpy(&creds, CMSG_DATA(cmsg), sizeof(creds));
+	assert(!creds.pid);
+	assert(creds.uid == 65534);
+	assert(creds.gid == 65534);
+	close(fds[0]);
+	close(fds[1]);
+}));
