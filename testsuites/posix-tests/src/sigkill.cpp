@@ -266,14 +266,22 @@ DEFINE_TEST(sigkill_during_blocking_connect, ([] {
 		ret = listen(server, 1);
 		assert(!ret);
 
-		// Nobody accepts the connection. Where connect() waits for accept(), it blocks forever.
+		// Nobody accepts connections. Hence, connect() blocks forever once the backlog is full.
+		while(true) {
+			int client = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+			assert(client >= 0);
+			ret = connect(client, reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
+			close(client);
+			if(ret)
+				break;
+		}
 		int client = socket(AF_UNIX, SOCK_STREAM, 0);
 		assert(client >= 0);
 		(void)connect(client, reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
 	});
 
-	// Give the child time to block.
-	usleep(100'000);
+	// Give the child time to fill the backlog and to block.
+	usleep(2'000'000);
 	int ret = kill(pid, SIGKILL);
 	assert(!ret);
 	expectKilled(pid);
