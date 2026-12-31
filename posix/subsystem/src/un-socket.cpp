@@ -912,6 +912,9 @@ public:
 		if (sa.sun_family == AF_UNSPEC) {
 			// POSIX 1003.1-2024: If the sa_family member of address is AF_UNSPEC,
 			// the socket's peer address shall be reset.
+			// Like on Linux, this only works for datagram sockets.
+			if(socktype_ != SOCK_DGRAM)
+				co_return protocols::fs::Error::illegalArguments;
 			std::lock_guard lock{unSocketMutex};
 			// A concurrent close wins; closed sockets must stay closed.
 			if(_currentState == State::closed)
