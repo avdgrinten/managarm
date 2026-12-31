@@ -652,3 +652,202 @@ DEFINE_TEST(socket_peer_info_after_close, ([] {
 	assert(!n);
 	close(fds[0]);
 }));
+
+namespace {
+
+int listenOn(const struct sockaddr_un &addr, int backlog) {
+	unlink(addr.sun_path);
+	int s = socket(AF_UNIX, SOCK_STREAM, 0);
+	assert(s >= 0);
+	int ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+	ret = listen(s, backlog);
+	assert(!ret);
+	return s;
+}
+
+int connectTo(const struct sockaddr_un &addr, int flags = 0) {
+	int s = socket(AF_UNIX, SOCK_STREAM | flags, 0);
+	assert(s >= 0);
+	int ret = connect(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+	return s;
+}
+
+} // namespace
+
+// connect() must not wait for accept(); otherwise, this test hangs since it only has a single thread.
+DEFINE_TEST(socket_connect_before_accept, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/connect-before-accept"};
+	int s = listenOn(addr, 2);
+
+	const int allFlags[] = {0, SOCK_NONBLOCK};
+	for(int flags : allFlags) {
+		int c = connectTo(addr, flags);
+		int ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+		assert(ret == -1 && errno == EISCONN);
+
+		struct ucred creds;
+		socklen_t credsSize = sizeof(creds);
+		ret = getsockopt(c, SOL_SOCKET, SO_PEERCRED, &creds, &credsSize);
+		assert(!ret);
+		assert(creds.pid == getpid());
+		assert(creds.uid == getuid());
+
+		struct pollfd pfd{s, POLLIN, 0};
+		ret = poll(&pfd, 1, 0);
+		assert(ret == 1 && pfd.revents == POLLIN);
+
+		ssize_t n = send(c, "ping", 4, 0);
+		assert(n == 4);
+
+		int a = accept(s, nullptr, nullptr);
+		assert(a >= 0);
+		char buf[8];
+		n = read(a, buf, sizeof(buf));
+		assert(n == 4 && !memcmp(buf, "ping", 4));
+		n = write(a, "pong", 4);
+		assert(n == 4);
+		n = read(c, buf, sizeof(buf));
+		assert(n == 4 && !memcmp(buf, "pong", 4));
+
+		close(a);
+		n = read(c, buf, sizeof(buf));
+		assert(!n);
+		close(c);
+	}
+
+	close(s);
+	unlink(addr.sun_path);
+}));
+
+DEFINE_TEST(socket_accept_order, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/accept-order"};
+	int s = listenOn(addr, 4);
+
+	int clients[3];
+	for(int i = 0; i < 3; i++) {
+		clients[i] = connectTo(addr);
+		ssize_t n = write(clients[i], &i, sizeof(i));
+		assert(n == sizeof(i));
+	}
+	// accept() still returns connections that the client has closed.
+	close(clients[1]);
+
+	for(int i = 0; i < 3; i++) {
+		struct sockaddr_un peer;
+		socklen_t peerSize = sizeof(peer);
+		int a = accept(s, reinterpret_cast<struct sockaddr *>(&peer), &peerSize);
+		assert(a >= 0);
+		assert(peer.sun_family == AF_UNIX);
+
+		struct ucred creds;
+		socklen_t credsSize = sizeof(creds);
+		int ret = getsockopt(a, SOL_SOCKET, SO_PEERCRED, &creds, &credsSize);
+		assert(!ret);
+		assert(creds.pid == getpid());
+		assert(creds.uid == getuid());
+
+		int v;
+		ssize_t n = read(a, &v, sizeof(v));
+		assert(n == sizeof(v) && v == i);
+		if(i == 1) {
+			n = read(a, &v, sizeof(v));
+			assert(!n);
+		}
+		close(a);
+	}
+
+	close(clients[0]);
+	close(clients[2]);
+	close(s);
+	unlink(addr.sun_path);
+}));
+
+DEFINE_TEST(socket_close_listener_before_accept, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/close-listener"};
+	int s = listenOn(addr, 2);
+	int c = connectTo(addr);
+	close(s);
+
+	struct pollfd pfd{c, POLLIN, 0};
+	int ret = poll(&pfd, 1, 5000);
+	assert(ret == 1 && (pfd.revents & POLLHUP));
+
+	// Linux returns ECONNRESET, Managarm reports the end of the stream.
+	char buf;
+	ssize_t n = read(c, &buf, 1);
+	assert(!n || (n == -1 && errno == ECONNRESET));
+	close(c);
+
+	c = socket(AF_UNIX, SOCK_STREAM, 0);
+	assert(c >= 0);
+	ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(ret == -1 && errno == ECONNREFUSED);
+	close(c);
+	unlink(addr.sun_path);
+}));
+
+DEFINE_TEST(socket_connect_errors, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/connect-errors"};
+	unlink(addr.sun_path);
+	int s = socket(AF_UNIX, SOCK_STREAM, 0);
+	assert(s >= 0);
+	int ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+
+	// The socket is bound but it does not listen yet.
+	int c = socket(AF_UNIX, SOCK_STREAM, 0);
+	assert(c >= 0);
+	ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(ret == -1 && errno == ECONNREFUSED);
+
+	ret = listen(s, 1);
+	assert(!ret);
+	ret = connect(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(ret == -1 && errno == EINVAL);
+
+	// A failed connect() can be retried.
+	ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+
+	close(c);
+	close(s);
+	unlink(addr.sun_path);
+}));
+
+DEFINE_TEST(socket_credentials_before_accept, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/credentials-before-accept"};
+	int s = listenOn(addr, 1);
+	int c = connectTo(addr);
+	ssize_t n = send(c, "x", 1, 0);
+	assert(n == 1);
+
+	int a = accept(s, nullptr, nullptr);
+	assert(a >= 0);
+	int on = 1;
+	int ret = setsockopt(a, SOL_SOCKET, SO_PASSCRED, &on, sizeof(on));
+	assert(!ret);
+
+	char buf;
+	struct iovec iov{&buf, 1};
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(struct ucred))];
+	struct msghdr msg{};
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	n = recvmsg(a, &msg, 0);
+	assert(n == 1);
+	auto cmsg = CMSG_FIRSTHDR(&msg);
+	assert(cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_CREDENTIALS);
+	struct ucred creds;
+	memcpy(&creds, CMSG_DATA(cmsg), sizeof(creds));
+	assert(creds.pid == getpid());
+	assert(creds.uid == getuid());
+
+	close(a);
+	close(c);
+	close(s);
+	unlink(addr.sun_path);
+}));
