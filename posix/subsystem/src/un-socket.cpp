@@ -112,6 +112,15 @@ public:
 		b->_remote = a->weakFile();
 		a->_currentState = State::connected;
 		b->_currentState = State::connected;
+
+		// Like Linux, SO_PEERCRED reports the credentials at the time of connect(), even after the peer is closed.
+		a->_peerCreds = b->_ownerCreds();
+		b->_peerCreds = a->_ownerCreds();
+	}
+
+	// Must be called with unSocketMutex held.
+	struct ucred _ownerCreds() {
+		return {.pid = _ownerPid, .uid = static_cast<uid_t>(_ownerUid), .gid = static_cast<gid_t>(_ownerGid)};
 	}
 
 	static void serve(smarter::shared_ptr<OpenFile> file) {
@@ -170,6 +179,9 @@ public:
 						std::cout << "posix: Remote \e[1;34m" << rf->structName() << "\e[0m" << std::endl;
 					rf->_currentState = State::remoteShutDown;
 					rf->_remote = {};
+					// getpeername() still works after we are closed.
+					rf->_closedPeerNameType = _nameType;
+					rf->_closedPeerSockpath = _sockpath;
 					if(socktype_ == SOCK_STREAM) {
 						rf->_hupSeq = ++rf->_currentSeq;
 						wake.push_back(std::move(rf));
@@ -1049,7 +1061,7 @@ public:
 	async::result<protocols::fs::Error> shutdown(int how) override {
 		{
 			std::lock_guard lock{unSocketMutex};
-			if(_currentState != State::connected)
+			if(_currentState != State::connected && _currentState != State::remoteShutDown)
 				co_return protocols::fs::Error::notConnected;
 
 			if(how == SHUT_RD) {
@@ -1113,11 +1125,8 @@ public:
 			// and for AF_UNIX stream and datagram socket pairs created using socketpair(2)."
 			{
 				std::lock_guard lock{unSocketMutex};
-				auto rf = remote();
-				if(rf && ((_currentState == State::connected && socktype_ == SOCK_STREAM) || socketpair_)) {
-					creds.pid = rf->_ownerPid;
-					creds.uid = rf->_ownerUid;
-					creds.gid = rf->_ownerGid;
+				if(socktype_ != SOCK_DGRAM || socketpair_) {
+					creds = _peerCreds;
 				} else {
 					creds.pid = 0;
 					creds.uid = -1;
@@ -1140,8 +1149,7 @@ public:
 			pid_t pid;
 			{
 				std::lock_guard lock{unSocketMutex};
-				auto rf = remote();
-				pid = rf ? rf->_ownerPid : 0;
+				pid = _peerCreds.pid;
 			}
 			int result = 0;
 
@@ -1218,7 +1226,7 @@ public:
 					resp.set_error(managarm::fs::Errors::SUCCESS);
 
 					std::lock_guard lock{unSocketMutex};
-					if(self->_currentState != State::connected) {
+					if(self->_currentState != State::connected && self->_currentState != State::remoteShutDown) {
 						resp.set_error(managarm::fs::Errors::NOT_CONNECTED);
 					} else if(self->_recvQueue.empty()) {
 						resp.set_fionread_count(0);
@@ -1268,24 +1276,24 @@ public:
 
 private:
 	// Must be called with unSocketMutex held.
-	static size_t getNameFor(OpenFile *sock, void *addrPtr, size_t maxAddrLength) {
+	static size_t getNameFor(NameType nameType, const std::string &sockpath, void *addrPtr, size_t maxAddrLength) {
 		sockaddr_un sa;
-		size_t outSize = offsetof(sockaddr_un, sun_path) + sock->_sockpath.size() + 1;
+		size_t outSize = offsetof(sockaddr_un, sun_path) + sockpath.size() + 1;
 
 		memset(&sa, 0, sizeof(struct sockaddr_un));
 		sa.sun_family = AF_UNIX;
 
-		switch (sock->_nameType) {
+		switch (nameType) {
 			case NameType::unnamed:
 				outSize = sizeof(sa_family_t);
 				break;
 			case NameType::abstract:
 				sa.sun_path[0] = '\0';
-				memcpy(sa.sun_path + 1, sock->_sockpath.data(),
-						std::min(sizeof(sa.sun_path) - 1, sock->_sockpath.size()));
+				memcpy(sa.sun_path + 1, sockpath.data(),
+						std::min(sizeof(sa.sun_path) - 1, sockpath.size()));
 				break;
 			case NameType::path:
-				strncpy(sa.sun_path, sock->_sockpath.data(), sizeof(sa.sun_path));
+				strncpy(sa.sun_path, sockpath.data(), sizeof(sa.sun_path));
 				break;
 		}
 
@@ -1299,6 +1307,8 @@ public:
 	async::result<frg::expected<protocols::fs::Error, size_t>>
 	peername(void *addrPtr, size_t maxAddrLength) override {
 		std::lock_guard lock{unSocketMutex};
+		if (_currentState == State::remoteShutDown)
+			co_return getNameFor(_closedPeerNameType, _closedPeerSockpath, addrPtr, maxAddrLength);
 		if (_currentState != State::connected) {
 			co_return protocols::fs::Error::notConnected;
 		}
@@ -1306,12 +1316,12 @@ public:
 		auto rf = remote();
 		if (!rf)
 			co_return protocols::fs::Error::notConnected;
-		co_return getNameFor(rf.get(), addrPtr, maxAddrLength);
+		co_return getNameFor(rf->_nameType, rf->_sockpath, addrPtr, maxAddrLength);
 	}
 
 	async::result<frg::expected<protocols::fs::Error, size_t>> sockname(void *addrPtr, size_t maxAddrLength) override {
 		std::lock_guard lock{unSocketMutex};
-		co_return getNameFor(this, addrPtr, maxAddrLength);
+		co_return getNameFor(_nameType, _sockpath, addrPtr, maxAddrLength);
 	}
 
 private:
@@ -1345,6 +1355,16 @@ private:
 	int _ownerUid;
 	// Protected by unSocketMutex.
 	int _ownerGid;
+
+	// Credentials of the peer at the time of connect().
+	// Protected by unSocketMutex.
+	struct ucred _peerCreds{.pid = 0, .uid = static_cast<uid_t>(-1), .gid = static_cast<gid_t>(-1)};
+
+	// Name of the peer if it is already closed.
+	// Protected by unSocketMutex.
+	NameType _closedPeerNameType = NameType::unnamed;
+	// Protected by unSocketMutex.
+	std::string _closedPeerSockpath;
 
 	// For connected sockets, this is the socket we are connected to.
 	// Protected by unSocketMutex.
