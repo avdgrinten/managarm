@@ -671,6 +671,8 @@ public:
 	}
 
 	async::result<protocols::fs::Error> listen() override {
+		if(socktype_ == SOCK_DGRAM)
+			co_return protocols::fs::Error::notSupported;
 		std::lock_guard lock{unSocketMutex};
 		if(_currentState == State::connected || _currentState == State::remoteShutDown)
 			co_return protocols::fs::Error::illegalArguments;
