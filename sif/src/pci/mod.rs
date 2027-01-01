@@ -174,7 +174,8 @@ pub struct PciBusResource {
     size: u64,
     host_base: u64,
     flags: u32,
-    alloc_offset: u64,
+    /// Ranges of bus addresses (base and end) that are in use, sorted and disjoint.
+    used: Vec<(u64, u64)>,
     is_host_mmio: bool,
 }
 
@@ -195,7 +196,7 @@ impl PciBusResource {
             size,
             host_base,
             flags,
-            alloc_offset: 0,
+            used: Vec::new(),
             is_host_mmio,
         }
     }
@@ -221,33 +222,68 @@ impl PciBusResource {
     }
 
     pub fn remaining(&self) -> u64 {
-        self.size - self.alloc_offset
+        let used: u64 = self.used.iter().map(|&(base, end)| end - base).sum();
+        self.size - used
+    }
+
+    /// Marks a range of bus addresses as used. The range may exceed the resource.
+    pub fn reserve(&mut self, base: u64, size: u64) {
+        let mut end = base_end(base, size).min(self.base + self.size);
+        let mut base = base.max(self.base);
+        if base >= end {
+            return;
+        }
+
+        self.used.retain(|&(used_base, used_end)| {
+            let is_disjoint = used_end < base || end < used_base;
+            if !is_disjoint {
+                base = base.min(used_base);
+                end = end.max(used_end);
+            }
+            is_disjoint
+        });
+        let i = self
+            .used
+            .partition_point(|&(used_base, _)| used_base < base);
+        self.used.insert(i, (base, end));
+    }
+
+    /// Finds the smallest free range that fits, such that we do not split up large ones.
+    /// The range is naturally aligned and ends at or below limit.
+    fn find_free(&self, size: u64, limit: u64) -> Option<u64> {
+        let align = size.next_power_of_two();
+        let window_end = (self.base + self.size).min(limit);
+
+        let mut best: Option<(u64, u64)> = None;
+        let mut free_base = self.base;
+        for &(used_base, used_end) in self.used.iter().chain(&[(window_end, window_end)]) {
+            let free_end = used_base.min(window_end);
+            let fit = free_base.checked_next_multiple_of(align);
+            if let Some(address) = fit.filter(|&a| base_end(a, size) <= free_end) {
+                let free_size = free_end - free_base;
+                if best.is_none_or(|(_, best_size)| free_size < best_size) {
+                    best = Some((address, free_size));
+                }
+            }
+            free_base = used_end;
+        }
+        best.map(|(address, _)| address)
     }
 
     // Returns the offset from base on success.
-    pub fn allocate(&mut self, size: u64) -> Option<u64> {
-        // Size must be a power of 2.
-        assert!(size & (size - 1) == 0);
-
-        let tmp = (self.alloc_offset + size - 1) & !(size - 1);
-
-        if tmp + size > self.size {
-            return None;
-        }
-
-        self.alloc_offset = tmp + size;
-
-        Some(tmp)
+    pub fn allocate(&mut self, size: u64, limit: u64) -> Option<u64> {
+        let address = self.find_free(size, limit)?;
+        self.reserve(address, size);
+        Some(address - self.base)
     }
 
-    pub fn can_fit(&self, size: u64) -> bool {
-        // Size must be a power of 2.
-        assert!(size & (size - 1) == 0);
-
-        let tmp = (self.alloc_offset + size - 1) & !(size - 1);
-
-        tmp + size <= self.size
+    pub fn can_fit(&self, size: u64, limit: u64) -> bool {
+        self.find_free(size, limit).is_some()
     }
+}
+
+fn base_end(base: u64, size: u64) -> u64 {
+    base.saturating_add(size)
 }
 
 pub struct PciBus {
@@ -662,6 +698,7 @@ pub struct PciBar {
     pub address: u64,
     pub length: u64,
     pub prefetchable: bool,
+    pub is_64bit: bool,
 
     pub allocated: bool,
     pub host_type: BarType,
