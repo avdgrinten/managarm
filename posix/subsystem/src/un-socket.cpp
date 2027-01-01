@@ -1017,7 +1017,7 @@ private:
 
 		// Like Linux, create the socket that accept() returns now, such that connect() does not wait for accept().
 		// Declared outside of the critical section since dropping the handle takes unSocketMutex.
-		auto peer = smarter::make_shared<OpenFile>(server->creationOwnership_, nullptr);
+		auto peer = smarter::make_shared<OpenFile>(server->creationOwnership_, nullptr, false, server->socktype_);
 		peer->setupWeakFile(peer);
 		auto peerFile = peer.get();
 		auto peerHandle = File::constructHandle(std::move(peer));
