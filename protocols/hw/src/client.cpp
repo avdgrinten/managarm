@@ -25,6 +25,16 @@ Error translateError(managarm::hw::Errors error) {
 	}
 }
 
+managarm::hw::PowerState encodePowerState(PowerState state) {
+	switch(state) {
+		case PowerState::d0: return managarm::hw::PowerState::D0;
+		case PowerState::d1: return managarm::hw::PowerState::D1;
+		case PowerState::d2: return managarm::hw::PowerState::D2;
+		case PowerState::d3Hot: return managarm::hw::PowerState::D3_HOT;
+	}
+	__builtin_unreachable();
+}
+
 } // namespace
 
 async::result<PciInfo> Device::getPciInfo() {
@@ -282,6 +292,50 @@ async::result<helix::UniqueDescriptor> Device::installMsi(int index) {
 	HEL_CHECK(pull_msi.error());
 
 	co_return pull_msi.descriptor();
+}
+
+async::result<std::expected<void, Error>> Device::setPowerState(PowerState state) {
+	managarm::hw::SetPowerStateRequest req;
+	req.set_state(encodePowerState(state));
+
+	auto [offer, send_req, recv_head] = co_await helix_ng::exchangeMsgs(
+			_lane,
+			helix_ng::offer(
+				helix_ng::want_lane,
+				helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+				helix_ng::recvInline()
+			)
+		);
+
+	HEL_CHECK(offer.error());
+	HEL_CHECK(send_req.error());
+	HEL_CHECK(recv_head.error());
+
+	auto preamble = bragi::read_preamble(recv_head);
+	assert(!preamble.error());
+
+	auto resp = *bragi::parse_head_only<managarm::hw::SvrResponse>(recv_head);
+	recv_head.reset();
+
+	std::vector<std::byte> tailBuffer(preamble.tail_size());
+	auto [recv_tail] = co_await helix_ng::exchangeMsgs(
+			offer.descriptor(),
+			helix_ng::recvBuffer(tailBuffer.data(), tailBuffer.size())
+		);
+
+	HEL_CHECK(recv_tail.error());
+
+	bragi::limited_reader reader{tailBuffer.data(), tailBuffer.size()};
+	auto ok = resp.decode_tail(reader);
+	assert(ok);
+
+	if(resp.error() != managarm::hw::Errors::SUCCESS)
+		co_return std::unexpected{translateError(resp.error())};
+	co_return {};
+}
+
+async::result<std::expected<void, Error>> Device::enterD0() {
+	return setPowerState(PowerState::d0);
 }
 
 async::result<void> Device::claimDevice() {

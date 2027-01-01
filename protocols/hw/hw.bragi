@@ -15,6 +15,14 @@ enum IoType {
 	MEMORY
 }
 
+// The D-states that the power management capability of a PCI device can select.
+enum PowerState {
+	D0 = 0,
+	D1,
+	D2,
+	D3_HOT
+}
+
 struct PciBar {
 	IoType io_type;
 	IoType host_type;
@@ -293,4 +301,11 @@ head(128):
 
 tail:
 	byte[] data;
+}
+
+// Drivers transition PCI devices to D0 before they send any other request that changes the device.
+// Fails with ILLEGAL_ARGUMENTS if the server does not support transitions to the state.
+message SetPowerStateRequest 40 {
+head(128):
+	PowerState state;
 }

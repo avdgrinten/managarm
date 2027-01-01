@@ -37,6 +37,13 @@ enum IoType {
 	kIoTypeMemory = 2
 };
 
+enum class PowerState {
+	d0,
+	d1,
+	d2,
+	d3Hot
+};
+
 struct BarInfo {
 	IoType ioType;
 	IoType hostType;
@@ -180,6 +187,9 @@ struct Device {
 	async::result<helix::UniqueDescriptor> accessDtRegister(uint32_t index);
 	async::result<helix::UniqueDescriptor> installDtIrq(uint32_t index);
 
+	async::result<std::expected<void, Error>> setPowerState(PowerState state);
+	// Drivers of PCI devices call this before any other function that changes the device.
+	async::result<std::expected<void, Error>> enterD0();
 	async::result<void> claimDevice();
 	// Like claimDevice() but promises to leave the device as the kernel set it up,
 	// such that the kernel can use the device again when it panics.
