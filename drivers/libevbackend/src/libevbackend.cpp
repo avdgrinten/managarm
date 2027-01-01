@@ -330,20 +330,17 @@ struct File::HandleIoctl {
 	async::result<std::expected<void, DispatchError>> operator() (managarm::fs::EvioGetMultitouchSlotsRequest &&req, helix::BorrowedDescriptor conversation, bragi::preamble, File *self) {
 		managarm::fs::EvioGetMultitouchSlotsReply resp;
 
-		for(auto &e : self->_device->_mtState) {
-			resp.add_values(e.second.abs.at(req.code() - ABS_MT_FIRST));
+		if(isMultitouchCode(req.code())) {
+			// The values are indexed by slot.
+			for(size_t i = 0; i < maxMultitouchSlots; i++) {
+				auto it = self->_device->_mtState.find(i);
+				auto state = it != self->_device->_mtState.end() ? it->second : EventDevice::multitouchInfo{};
+				resp.add_values(state.abs.at(req.code() - ABS_MT_FIRST));
+			}
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}else{
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
 		}
-
-		assert(resp.values_size() < maxMultitouchSlots);
-
-		for(size_t i = 0; i < (maxMultitouchSlots - resp.values_size()); i++) {
-			if(req.code() == ABS_MT_TRACKING_ID)
-				resp.add_values(-1);
-			else
-				resp.add_values(0);
-		}
-
-		resp.set_error(managarm::fs::Errors::SUCCESS);
 
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(
 			conversation,
@@ -557,16 +554,8 @@ void EventDevice::emitEvent(int type, int code, int value) {
 				_mtState.insert({currentMtSlot(), {}});
 			}
 
-			if(code == ABS_MT_TRACKING_ID && value == -1) {
-				auto removed_items = _mtState.erase(currentMtSlot());
-				assert(removed_items == 1);
-			} else {
-				if(code == ABS_MT_TRACKING_ID && value != -1)
-					_mtState.at(currentMtSlot()).userTrackingId = value;
-
-				assert(_mtState.contains(currentMtSlot()));
-				_mtState.at(currentMtSlot()).abs.at(code - ABS_MT_FIRST) = value;
-			}
+			// Userspace keeps the values of slots that are not in use, hence we have to do the same.
+			_mtState.at(currentMtSlot()).abs.at(code - ABS_MT_FIRST) = value;
 		} else {
 			_absoluteSlots[code].value = value;
 		}
