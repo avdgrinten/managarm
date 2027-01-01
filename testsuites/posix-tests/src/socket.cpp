@@ -1079,3 +1079,56 @@ DEFINE_TEST(socket_accept_seqpacket, ([] {
 	close(s);
 	unlink(addr.sun_path);
 }));
+
+DEFINE_TEST(socket_connect_type_mismatch, ([] {
+	struct sockaddr_un pathAddr{AF_UNIX, "/tmp/connect-type-mismatch"};
+	struct sockaddr_un abstractAddr{AF_UNIX, {}};
+	memcpy(abstractAddr.sun_path + 1, "connect-type-mismatch", 21);
+
+	const int allTypes[] = {SOCK_STREAM, SOCK_SEQPACKET, SOCK_DGRAM};
+	for(auto addr : {pathAddr, abstractAddr}) {
+		for(int serverType : allTypes) {
+			if(addr.sun_path[0])
+				unlink(addr.sun_path);
+			int s = socket(AF_UNIX, serverType, 0);
+			assert(s >= 0);
+			int ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+			assert(!ret);
+			if(serverType != SOCK_DGRAM) {
+				ret = listen(s, 1);
+				assert(!ret);
+			}
+
+			for(int clientType : allTypes) {
+				int c = socket(AF_UNIX, clientType | SOCK_NONBLOCK, 0);
+				assert(c >= 0);
+				ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+				if(clientType == serverType) {
+					assert(!ret);
+				} else {
+					assert(ret == -1);
+					// TODO: Managarm does not distinguish EPROTOTYPE yet.
+					assert(errno == ECONNREFUSED || (addr.sun_path[0] && errno == EPROTOTYPE));
+				}
+				close(c);
+			}
+			close(s);
+		}
+	}
+	unlink(pathAddr.sun_path);
+}));
+
+DEFINE_TEST(socket_listen_dgram, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/listen-dgram"};
+	unlink(addr.sun_path);
+	int s = socket(AF_UNIX, SOCK_DGRAM, 0);
+	assert(s >= 0);
+	int ret = listen(s, 1);
+	assert(ret == -1 && errno == EOPNOTSUPP);
+	ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+	ret = listen(s, 1);
+	assert(ret == -1 && errno == EOPNOTSUPP);
+	close(s);
+	unlink(addr.sun_path);
+}));
