@@ -384,19 +384,20 @@ fn build_routing(
     state.routing_model = RoutingModel::RootTable;
 }
 
-/// Searches the ACPI node of the bridge whose _ADR is bridge_adr.
-fn find_bridge_node(aml: Aml, parent: NamespaceNode, bridge_adr: u64) -> Option<NamespaceNode> {
+/// Searches the child of a PCI bus node that describes the function with the given _ADR.
+fn find_function_node(aml: Aml, parent: NamespaceNode, adr: u64) -> Option<NamespaceNode> {
     let mut node = None;
     let mut match_adr = |candidate: NamespaceNode| match candidate.eval_adr(aml) {
-        Ok(Some(adr)) if adr == bridge_adr => {
+        Ok(Some(candidate_adr)) if candidate_adr == adr => {
             node = Some(candidate);
             IterationDecision::Break
         }
-        _ => IterationDecision::Continue,
+        // The _ADR of a grandchild refers to another bus.
+        _ => IterationDecision::NextPeer,
     };
 
     if let Err(err) = parent.for_each_child_device(aml, &mut match_adr) {
-        println!("sif: Failed to search for the ACPI node of a PCI bridge: {err}");
+        println!("sif: Failed to search for the ACPI node of a PCI function: {err}");
     }
     node
 }
@@ -415,7 +416,7 @@ impl PciIrqRouter for AcpiPciIrqRouter {
         // Enumeration is synchronous, hence it has to block on AML.
         let acpi = self.acpi_node.and_then(|acpi_node| {
             runtime::run_blocking(move |aml| {
-                let node = find_bridge_node(aml, acpi_node, bridge_adr)?;
+                let node = find_function_node(aml, acpi_node, bridge_adr)?;
                 Some((node, evaluate_prt(aml, node)))
             })
         });
