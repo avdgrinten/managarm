@@ -211,6 +211,22 @@ struct File::HandleIoctl {
 			);
 			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			FRG_CO_TRY(checkClientIpc(send_data.error()));
+		}else if(req.command() == EVIOCGPROP(0)) {
+			if(logRequests)
+				std::cout << "EVIOCGPROP()" << std::endl;
+
+			managarm::fs::GenericIoctlReply resp;
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+
+			auto ser = resp.SerializeAsString();
+			auto chunk = std::min(size_t(req.size()), self->_device->_propertyBits.size());
+			auto [send_resp, send_data] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBuffer(ser.data(), ser.size()),
+				helix_ng::sendBuffer(self->_device->_propertyBits.data(), chunk)
+			);
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 		}else if(req.command() == EVIOCGBIT(1, 0)) {
 			assert(req.size());
 			if(logRequests)
@@ -472,6 +488,7 @@ EventDevice::EventDevice(std::string name, uint16_t bustype, uint16_t vendor, ui
 	memset(_keyBits.data(), 0, _keyBits.size());
 	memset(_relBits.data(), 0, _relBits.size());
 	memset(_absBits.data(), 0, _absBits.size());
+	memset(_propertyBits.data(), 0, _propertyBits.size());
 
 	// Linux advertises EV_SYN for every input device.
 	setBit(_typeBits, EV_SYN);
@@ -506,6 +523,10 @@ void EventDevice::enableEvent(int type, int code) {
 		throw std::runtime_error("Unexpected event type");
 	}
 	setBit(_typeBits, type);
+}
+
+void EventDevice::enableProperty(int property) {
+	setBit(_propertyBits, property);
 }
 
 void EventDevice::emitEvent(int type, int code, int value) {

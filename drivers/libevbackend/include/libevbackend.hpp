@@ -120,6 +120,9 @@ public:
 
 	void enableEvent(int type, int code);
 
+	// Takes INPUT_PROP_* constants.
+	void enableProperty(int property);
+
 	void emitEvent(int type, int code, int value);
 
 	void notify();
@@ -147,6 +150,7 @@ private:
 	std::array<uint8_t, 96> _keyBits;
 	std::array<uint8_t, 2> _relBits;
 	std::array<uint8_t, 8> _absBits;
+	std::array<uint8_t, 4> _propertyBits;
 
 	// Input details and current input state.
 	std::array<uint8_t, 96> _currentKeys;
