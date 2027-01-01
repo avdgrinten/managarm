@@ -4318,6 +4318,7 @@ HelError helRaiseEvent(HelHandle handle) {
 
 	smarter::shared_ptr<OneshotEvent> oneshotEvent;
 	smarter::shared_ptr<SequencedEvent, TwoPeerPolicy> sequencedEvent;
+	smarter::shared_ptr<IrqPin> irqPin;
 	auto resolveOutcome = this_universe->inspectDescriptor(handle,
 			[&](const DescriptorView &desc) -> std::expected<void, Error> {
 		if(desc.is<DescriptorType::oneshotEvent>()) {
@@ -4330,6 +4331,11 @@ HelError helRaiseEvent(HelHandle handle) {
 			if(!eventOutcome)
 				return std::unexpected{eventOutcome.error()};
 			sequencedEvent = std::move(*eventOutcome);
+		}else if(desc.is<DescriptorType::irqPin>()) {
+			auto pinOutcome = desc.resolveObject<DescriptorType::irqPin>(kHelRightSignal);
+			if(!pinOutcome)
+				return std::unexpected{pinOutcome.error()};
+			irqPin = std::move(*pinOutcome);
 		}else{
 			return std::unexpected{Error::badDescriptor};
 		}
@@ -4345,6 +4351,11 @@ HelError helRaiseEvent(HelHandle handle) {
 		auto outcome = sequencedEvent->raise();
 		if(!outcome)
 			return translateError(outcome.error());
+	}else if(irqPin) {
+		// Only software pins ever have kHelRightSignal.
+		auto *softwarePin = irqPin->asSoftwarePin();
+		assert(softwarePin);
+		softwarePin->raiseBySoftware();
 	}else{
 		assert(oneshotEvent);
 		auto outcome = oneshotEvent->trigger();
@@ -4369,6 +4380,18 @@ HelError helAccessIrq(
 	if (accessOutcome->get() != hardwareAccessToken().get())
 		return kHelErrIllegalObject;
 
+	char nameBuffer[kHelIrqNameSize];
+	if(mode == kHelAccessIrqAllocateMsi || mode == kHelAccessIrqAllocateSoftware) {
+		// These modes do not refer to an IRQ of an existing controller.
+		if (controller || index)
+			return kHelErrIllegalArgs;
+		if (!name)
+			return kHelErrIllegalArgs;
+		if(!readUserArray(name, nameBuffer, kHelIrqNameSize))
+			return kHelErrFault;
+	}
+
+	HelRights rights = kHelRightAssign | kHelRightManage;
 	smarter::shared_ptr<IrqPin> pin;
 	if(mode == kHelAccessIrqByGsi) {
 		// kHelAccessIrqByGsi does not take any controller argument.
@@ -4394,19 +4417,19 @@ HelError helAccessIrq(
 #endif
 	}else if(mode == kHelAccessIrqAllocateMsi) {
 		// kHelAccessIrqAllocateMsi allocates from the system's default MSI controller.
-		if (controller || index)
-			return kHelErrIllegalArgs;
-		if (!name)
-			return kHelErrIllegalArgs;
 #ifdef __x86_64__
-		char nameBuffer[kHelIrqNameSize];
-		if(!readUserArray(name, nameBuffer, kHelIrqNameSize))
-			return kHelErrFault;
 		pin = allocateApicMsi(frg::string<KernelAlloc>{*kernelAlloc, nameBuffer,
 				strnlen(nameBuffer, kHelIrqNameSize)});
 #else
 		return kHelErrUnsupportedOperation;
 #endif
+	}else if(mode == kHelAccessIrqAllocateSoftware) {
+		auto pinOutcome = SoftwareIrqPin::create(frg::string<KernelAlloc>{*kernelAlloc, nameBuffer,
+				strnlen(nameBuffer, kHelIrqNameSize)});
+		if(!pinOutcome)
+			return translateError(pinOutcome.error());
+		pin = std::move(*pinOutcome);
+		rights |= kHelRightSignal | kHelRightWait;
 	}else{
 		return kHelErrIllegalArgs;
 	}
@@ -4414,7 +4437,7 @@ HelError helAccessIrq(
 		return kHelErrOutOfBounds;
 
 	auto handleOutcome = this_universe->attachDescriptor(
-			AnyDescriptor::make<DescriptorType::irqPin>(std::move(pin), kHelRightAssign | kHelRightManage));
+			AnyDescriptor::make<DescriptorType::irqPin>(std::move(pin), rights));
 	if(!handleOutcome)
 		return translateError(handleOutcome.error());
 	*handle = *handleOutcome;
@@ -4575,6 +4598,7 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 	smarter::shared_ptr<OneshotEvent> oneshotEvent;
 	smarter::shared_ptr<BitsetEvent> bitsetEvent;
 	smarter::shared_ptr<SequencedEvent, TwoPeerPolicy> sequencedEvent;
+	smarter::shared_ptr<IrqPin> irqPin;
 	auto outcome = this_universe->inspectDescriptor(handle,
 			[&](const DescriptorView &desc) -> std::expected<void, Error> {
 		if(desc.is<DescriptorType::irq>()) {
@@ -4597,6 +4621,11 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			if(!eventOutcome)
 				return std::unexpected{eventOutcome.error()};
 			sequencedEvent = std::move(*eventOutcome);
+		}else if(desc.is<DescriptorType::irqPin>()) {
+			auto pinOutcome = desc.resolveObject<DescriptorType::irqPin>(kHelRightWait);
+			if(!pinOutcome)
+				return std::unexpected{pinOutcome.error()};
+			irqPin = std::move(*pinOutcome);
 		}else{
 			return std::unexpected{Error::badDescriptor};
 		}
@@ -4669,6 +4698,31 @@ HelError doSubmitAwaitEvent(HelHandle handle, smarter::shared_ptr<IpcQueue> queu
 			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
 			co_await queue->submit(&ipcSource, context);
 		}(std::move(sequencedEvent), sequence, queue, context,
+				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
+						queue, cancellationTag});
+	}else if(irqPin) {
+		// Only software pins ever have kHelRightWait.
+		assert(irqPin->asSoftwarePin());
+
+		[](smarter::shared_ptr<IrqPin> pin, uint64_t sequence,
+				smarter::shared_ptr<IpcQueue> queue, uintptr_t context,
+				enable_cancellable_coroutine) -> void {
+			auto token = co_await get_cancellation_token{};
+			auto result = co_await pin->asSoftwarePin()->awaitEndOfService(sequence, token);
+
+			HelEventResult helResult{
+				.error = kHelErrNone,
+				.bitset = 0,
+				.sequence = 0,
+			};
+			if(result) {
+				helResult.sequence = result.value();
+			} else {
+				helResult.error = translateError(result.error());
+			}
+			QueueSource ipcSource{&helResult, sizeof(HelEventResult), nullptr};
+			co_await queue->submit(&ipcSource, context);
+		}(std::move(irqPin), sequence, queue, context,
 				enable_cancellable_coroutine{this_thread->mainWorkQueue().lock(),
 						queue, cancellationTag});
 	}else{

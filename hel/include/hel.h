@@ -1453,6 +1453,7 @@ enum {
 	kHelAccessIrqByGsi = 1,
 	kHelAccessIrqByPhandle = 2,
 	kHelAccessIrqAllocateMsi = 3,
+	kHelAccessIrqAllocateSoftware = 4,
 };
 
 //! Size of the buffer that ::helAccessIrq reads an IRQ name from.
@@ -2172,27 +2173,38 @@ HEL_C_LINKAGE HelError helCreateSequencedEvent(HelHandle *waitHandle, HelHandle 
 //! Raise an event.
 //! @param[in] handle
 //!     Handle to the event that will be raised.
-//!     Either a oneshot event or the raise end of a sequenced event.
+//!     Either a oneshot event, the raise end of a sequenced event or an IRQ pin that was
+//!     allocated via ::kHelAccessIrqAllocateSoftware.
 HEL_C_LINKAGE HelError helRaiseEvent(HelHandle handle);
 
 //! Access the IRQ pin that an IRQ is attached to.
 //! For ::kHelAccessIrqAllocateMsi, allocate a fresh MSI pin from the system's
 //! MSI controller instead of accessing an existing IRQ.
+//!
+//! For ::kHelAccessIrqAllocateSoftware, allocate a pin that is raised by userspace.
+//! This allows drivers of interrupt controllers to hand out their interrupts as IRQ objects.
+//! In addition to the rights of other pins, the handle has ::kHelRightSignal and ::kHelRightWait:
+//! ::helRaiseEvent raises the pin, and waiting for an event of the pin waits until the pin leaves
+//! service. This usually happens once all IRQ objects have responded to the IRQ. It does not imply
+//! that the IRQ was handled: if a level-triggered line is still asserted, the pin must be raised again.
+//! Waiting yields the number of times that the pin left service so far. If the pin is raised while
+//! it is in service, it enters service once more afterwards. The pin does not need to be configured.
 //! @param[in] mode
 //!     Determines how the IRQ is identified (e.g., ::kHelAccessIrqByGsi).
 //! @param[in] controller
 //!     Identifies the interrupt controller that the IRQ belongs to.
-//!     Unused for ::kHelAccessIrqByGsi and ::kHelAccessIrqAllocateMsi.
+//!     Only used for ::kHelAccessIrqByPhandle.
 //!     For ::kHelAccessIrqByPhandle, this is the device tree phandle of the controller.
 //! @param[in] index
 //!     Identifies the IRQ within the interrupt controller.
 //!     For ::kHelAccessIrqByGsi, this is the global system interrupt number.
 //!     For ::kHelAccessIrqByPhandle, this is a controller-specific IRQ index.
-//!     Unused for ::kHelAccessIrqAllocateMsi.
+//!     Unused for ::kHelAccessIrqAllocateMsi and ::kHelAccessIrqAllocateSoftware.
 //! @param[in] name
 //!     Names the pin in kernel diagnostics. The kernel reads ::kHelIrqNameSize bytes from
 //!     this buffer and stops at the first null byte, if any.
-//!     Only used for ::kHelAccessIrqAllocateMsi, which requires it to be non-null.
+//!     Only used for ::kHelAccessIrqAllocateMsi and ::kHelAccessIrqAllocateSoftware,
+//!     which require it to be non-null.
 //! @param[out] handle
 //!     Handle to the IRQ pin.
 HEL_C_LINKAGE HelError helAccessIrq(

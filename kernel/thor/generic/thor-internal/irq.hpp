@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <concepts>
 #include <expected>
 
@@ -9,6 +10,7 @@
 #include <frg/list.hpp>
 #include <frg/string.hpp>
 #include <smarter.hpp>
+#include <thor-internal/coroutine.hpp>
 #include <thor-internal/error.hpp>
 #include <thor-internal/kernel-heap.hpp>
 #include <thor-internal/kernlet.hpp>
@@ -56,6 +58,7 @@ private:
 
 struct IrqPin;
 struct MsiPin;
+struct SoftwareIrqPin;
 
 // null is used for interrupt controllers that do not implement configurable trigger modes.
 enum class TriggerMode {
@@ -207,6 +210,9 @@ public:
 	// Non-null iff this pin is message-signaled.
 	virtual MsiPin *asMsiPin() { return nullptr; }
 
+	// Non-null iff this pin is raised by software.
+	virtual SoftwareIrqPin *asSoftwarePin() { return nullptr; }
+
 protected:
 	virtual std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) = 0;
 
@@ -281,6 +287,41 @@ struct MsiPin : IrqPin {
 
 protected:
 	~MsiPin() = default;
+};
+
+// Pin of an interrupt controller that is driven by userspace (e.g., a GPIO controller).
+// The driver of the controller raises the pin and waits until the pin leaves service,
+// e.g., to unmask a level-triggered line.
+struct SoftwareIrqPin final : IrqPin {
+private:
+	struct CtorToken {};
+
+public:
+	static std::expected<smarter::shared_ptr<SoftwareIrqPin>, Error> create(
+			frg::string<KernelAlloc> name);
+
+	SoftwareIrqPin(CtorToken, frg::string<KernelAlloc> name)
+	: IrqPin{std::move(name)} { }
+
+	SoftwareIrqPin *asSoftwarePin() override { return this; }
+
+	void raiseBySoftware();
+
+	// Completes with the number of times that the pin left service once it exceeds the given one.
+	coroutine<frg::expected<Error, uint64_t>> awaitEndOfService(uint64_t sequence,
+			async::cancellation_token cancelToken);
+
+protected:
+	std::expected<IrqStrategy, Error> program(TriggerMode mode, Polarity polarity) override;
+
+	void mask() override { }
+	void unmask() override { }
+
+	void endOfService() override;
+
+private:
+	std::atomic<uint64_t> serviceSequence_{0};
+	async::recurring_event serviceEvent_;
 };
 
 // Allocates an IrqPin and sets up its self-pointer.

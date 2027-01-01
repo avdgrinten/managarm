@@ -498,6 +498,63 @@ void IrqPin::_updateMask() {
 }
 
 // --------------------------------------------------------
+// SoftwareIrqPin
+// --------------------------------------------------------
+
+std::expected<smarter::shared_ptr<SoftwareIrqPin>, Error> SoftwareIrqPin::create(
+		frg::string<KernelAlloc> name) {
+	auto pin = createIrqPin<SoftwareIrqPin>(CtorToken{}, std::move(name));
+	if(auto e = pin->configure(IrqConfiguration{}); !e)
+		return std::unexpected{e.error()};
+
+	// Leak a reference until IrqPin teardown exists.
+	pin.policy().increment();
+
+	return pin;
+}
+
+void SoftwareIrqPin::raiseBySoftware() {
+	auto irqLock = frg::guard(&irqMutex());
+	raise();
+}
+
+coroutine<frg::expected<Error, uint64_t>> SoftwareIrqPin::awaitEndOfService(uint64_t sequence,
+		async::cancellation_token cancelToken) {
+	if(sequence > serviceSequence_.load(std::memory_order_relaxed))
+		co_return Error::illegalArgs;
+
+	// endOfService() increments before it wakes, so we can be woken by an increment that we already saw.
+	while(true) {
+		auto outcome = co_await serviceEvent_.async_wait_if([&] () -> bool {
+			return serviceSequence_.load(std::memory_order_relaxed) == sequence;
+		}, cancelToken);
+		if(!outcome)
+			co_return Error::cancelled;
+
+		auto current = serviceSequence_.load(std::memory_order_acquire);
+		if(current != sequence)
+			co_return current;
+	}
+}
+
+std::expected<IrqStrategy, Error> SoftwareIrqPin::program(TriggerMode mode, Polarity polarity) {
+	// How the underlying line works is up to the driver of the interrupt controller.
+	if(mode != TriggerMode::null || polarity != Polarity::null)
+		return std::unexpected{Error::illegalArgs};
+
+	// The driver does not raise the pin again before it leaves service, except to signal another
+	// edge (which is buffered). Hence, there is nothing to mask. We still need to declare the pin as
+	// maskable: this enables the logic that retries NACKed IRQs.
+	return irq_strategy::maskable | irq_strategy::suppressMaskInService | irq_strategy::endOfService;
+}
+
+// Called with irqMutex() and the mutex of the pin held.
+void SoftwareIrqPin::endOfService() {
+	serviceSequence_.fetch_add(1, std::memory_order_release);
+	serviceEvent_.raise();
+}
+
+// --------------------------------------------------------
 // IrqObject
 // --------------------------------------------------------
 
