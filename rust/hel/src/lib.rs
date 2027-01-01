@@ -137,7 +137,7 @@ pub fn create_sequenced_event() -> Result<(Handle, Handle)> {
     })
 }
 
-/// Raises a oneshot event or the raise end of a sequenced event.
+/// Raises a oneshot event, the raise end of a sequenced event or a software IRQ pin.
 pub fn raise_event(event: &Handle) -> Result<()> {
     result::hel_check(unsafe { hel_sys::helRaiseEvent(event.handle()) })
 }
@@ -492,9 +492,8 @@ pub fn access_irq_by_phandle(access_handle: &Handle, phandle: u64, index: u64) -
     Ok(unsafe { Handle::from_raw(handle) })
 }
 
-/// Allocates a fresh MSI pin from the system's MSI controller.
-/// The name identifies the pin in kernel diagnostics.
-pub fn allocate_msi(access_handle: &Handle, name: &str) -> Result<Handle> {
+/// Allocates a new IRQ pin that does not belong to an existing interrupt controller's line.
+fn allocate_irq_pin(access_handle: &Handle, mode: u32, name: &str) -> Result<Handle> {
     // The kernel reads the whole buffer, hence pass one of exactly that size.
     // Names that do not fit are truncated.
     let mut buffer = [0 as core::ffi::c_char; hel_sys::kHelIrqNameSize as usize];
@@ -506,7 +505,7 @@ pub fn allocate_msi(access_handle: &Handle, name: &str) -> Result<Handle> {
     result::hel_check(unsafe {
         hel_sys::helAccessIrq(
             access_handle.handle(),
-            hel_sys::kHelAccessIrqAllocateMsi as u32,
+            mode,
             0,
             0,
             buffer.as_ptr(),
@@ -514,6 +513,28 @@ pub fn allocate_msi(access_handle: &Handle, name: &str) -> Result<Handle> {
         )
     })?;
     Ok(unsafe { Handle::from_raw(handle) })
+}
+
+/// Allocates a fresh MSI pin from the system's MSI controller.
+/// The name identifies the pin in kernel diagnostics.
+pub fn allocate_msi(access_handle: &Handle, name: &str) -> Result<Handle> {
+    allocate_irq_pin(
+        access_handle,
+        hel_sys::kHelAccessIrqAllocateMsi as u32,
+        name,
+    )
+}
+
+/// Allocates an IRQ pin that is raised by [`raise_event`]. [`await_event`] on the pin waits until the
+/// pin leaves service. This does not imply that the IRQ was handled: if a level-triggered line is
+/// still asserted, the pin must be raised again.
+/// The name identifies the pin in kernel diagnostics.
+pub fn allocate_software_irq(access_handle: &Handle, name: &str) -> Result<Handle> {
+    allocate_irq_pin(
+        access_handle,
+        hel_sys::kHelAccessIrqAllocateSoftware as u32,
+        name,
+    )
 }
 
 /// Message address / data pair that raises an MSI.
