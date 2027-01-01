@@ -1,5 +1,6 @@
 #pragma once
 
+#include <expected>
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
@@ -88,6 +89,8 @@ struct Field {
 	int dataMax;
 	bool isSigned;
 	int arraySize;
+	// Number of usages that the indices of an array refer to.
+	int numUsages;
 };
 
 // -----------------------------------------------------
@@ -135,11 +138,17 @@ struct Handler {
 // HidDevice.
 // -----------------------------------------------------
 
+enum class [[nodiscard]] HidError {
+	malformedDescriptor,
+	unsupportedDescriptor,
+	malformedReport,
+};
+
 struct HidDevice {
 	HidDevice(uint16_t vendorId, uint16_t deviceId)
 	: _vendorId{vendorId}, _deviceId{deviceId} {}
 
-	void parseReportDescriptor(uint8_t* p, uint8_t* limit);
+	std::expected<void, HidError> parseReportDescriptor(const uint8_t *p, const uint8_t *limit);
 
 	// Creates the evdev device. All report descriptors must be parsed already.
 	void setupEventDevice(std::string name, uint16_t busType);
@@ -149,7 +158,7 @@ struct HidDevice {
 	}
 
 	// Translates a report (that starts with the report ID if the device uses them) to events.
-	void handleReport(uint8_t *data, size_t length);
+	std::expected<void, HidError> handleReport(const uint8_t *data, size_t length);
 
 	std::pair<uint16_t, uint16_t> getDeviceId() {
 		return {_vendorId, _deviceId};

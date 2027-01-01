@@ -5,10 +5,8 @@
 
 #include <assert.h>
 #include <linux/input.h>
-#include <stdlib.h>
 #include <stdio.h>
 
-#include <core/logging.hpp>
 #include <libevbackend.hpp>
 #include <libhid.hpp>
 
@@ -442,67 +440,83 @@ int32_t signExtend(uint32_t x, int bits) {
 	return (x ^ m) - m;
 }
 
-uint8_t interpret(const std::unordered_map<uint8_t, std::vector<Field>> &fields, uint8_t *report, size_t size,
-		std::vector<std::pair<bool, int32_t>> &values, bool usesReportIds) {
-	int k = 0; // Offset of the value that we're generating.
+std::unexpected<HidError> malformedDescriptor(const char *message) {
+	std::cout << "hid: Malformed report descriptor: " << message << std::endl;
+	return std::unexpected{HidError::malformedDescriptor};
+}
 
-	unsigned int bit_offset = 0;
+std::unexpected<HidError> unsupportedDescriptor(const char *message) {
+	std::cout << "hid: Unsupported report descriptor: " << message << std::endl;
+	return std::unexpected{HidError::unsupportedDescriptor};
+}
+
+// Larger fields only exist in vendor-defined reports.
+constexpr unsigned int maxFieldBits = 32;
+
+// The size of a report in bytes has to fit into 16 bits.
+constexpr uint64_t maxReportBits = 0xFFFF * 8;
+
+std::expected<uint8_t, HidError> interpret(const std::unordered_map<uint8_t, std::vector<Field>> &fields,
+		const uint8_t *report, size_t size, std::vector<std::pair<bool, int32_t>> &values,
+		bool usesReportIds) {
+	size_t k = 0; // Offset of the value that we're generating.
+
+	size_t bit_offset = 0;
 	auto fetch = [&] (unsigned int bit_size, bool is_signed) -> int32_t {
+		assert(bit_size && bit_size <= maxFieldBits);
 		assert(bit_offset + bit_size <= size * 8);
 
-		unsigned int b = bit_offset / 8;
-		assert(b < size);
-		uint32_t word = uint32_t(report[b]);
-		if(b + 1 < size)
-			word |= uint32_t(report[b + 1]) << 8;
-		if(b + 2 < size)
-			word |= uint32_t(report[b + 2]) << 16;
-		if(b + 3 < size)
-			word |= uint32_t(report[b + 3]) << 24;
+		uint64_t word = 0;
+		size_t b = bit_offset / 8;
+		for(size_t i = 0; i < 5 && b + i < size; i++)
+			word |= uint64_t(report[b + i]) << (i * 8);
 
-		uint32_t mask = (uint32_t(1) << bit_size) - 1;
+		uint64_t mask = (uint64_t(1) << bit_size) - 1;
 		uint32_t raw = (word >> (bit_offset % 8)) & mask;
-//			std::cout << "bit_offset: " << bit_offset << ", raw: " << raw << std::endl;
 		bit_offset += bit_size;
 
-		if(is_signed) {
+		if(is_signed)
 			return signExtend(raw, bit_size);
-		}else{
-			auto data = static_cast<int32_t>(raw);
-			assert(data >= 0);
-			return data;
-		}
+		return static_cast<int32_t>(raw);
 	};
 
 	uint8_t report_id = 0;
 
 	if(usesReportIds) {
+		if(!size)
+			return std::unexpected{HidError::malformedReport};
 		report_id = *report;
 		bit_offset += 8;
 	}
 
-	for(const Field &f : fields.at(report_id)) {
+	auto it = fields.find(report_id);
+	if(it == fields.end())
+		return std::unexpected{HidError::malformedReport};
+
+	for(const Field &f : it->second) {
+		if(bit_offset + size_t{f.bitSize} * f.arraySize > size * 8)
+			return std::unexpected{HidError::malformedReport};
+
 		if(f.type == FieldType::padding) {
-			for(int i = 0; i < f.arraySize; i++)
-				fetch(f.bitSize, false);
+			bit_offset += size_t{f.bitSize} * f.arraySize;
 			continue;
 		}
 
-		assert(f.bitSize <= 31);
-
 		if(f.type == FieldType::array) {
-			assert(!f.isSigned);
-			for(int i = 0; i < f.dataMax - f.dataMin + 1; i++)
+			for(int i = 0; i < f.numUsages; i++)
 				values[k + i] = {true, 0};
 
 			for(int i = 0; i < f.arraySize; i++) {
-				auto data = fetch(f.bitSize, false);
+				auto data = fetch(f.bitSize, f.isSigned);
 				if(!(data >= f.dataMin && data <= f.dataMax))
 					continue;
+				auto index = int64_t{data} - f.dataMin;
+				if(index >= f.numUsages)
+					continue;
 
-				values[k + data - f.dataMin] = {true, 1};
+				values[k + index] = {true, 1};
 			}
-			k += f.dataMax - f.dataMin + 1;
+			k += f.numUsages;
 		}else{
 			assert(f.type == FieldType::variable);
 			auto data = fetch(f.bitSize, f.isSigned);
@@ -511,8 +525,6 @@ uint8_t interpret(const std::unordered_map<uint8_t, std::vector<Field>> &fields,
 			k++;
 		}
 	}
-
-	assert(bit_offset == size * 8);
 
 	return report_id;
 }
@@ -534,7 +546,7 @@ struct GlobalState {
 	std::optional<int> physicalMax;
 };
 
-void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
+std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p, const uint8_t *limit) {
 	LocalState local;
 	GlobalState global;
 
@@ -546,28 +558,52 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 		context_root,
 	};
 
-	auto generateFields = [&] (bool array, bool relative) {
+	// Validates the state that both input and output reports depend on.
+	auto checkMainItem = [&] () -> std::expected<void, HidError> {
+		if(!global.reportSize || !global.reportCount)
+			return malformedDescriptor("Missing Report Size/Count");
+
+		if(uint64_t{*global.reportSize} * *global.reportCount > maxReportBits)
+			return malformedDescriptor("Report is too large");
+
+		if(!local.usageMin != !local.usageMax)
+			return malformedDescriptor("Usage Minimum without Usage Maximum or vice versa");
+
+		if(local.usageMin && *local.usageMin > *local.usageMax)
+			return malformedDescriptor("Usage Minimum exceeds Usage Maximum");
+
+		if(!local.usage.empty() && (local.usageMin || local.usageMax))
+			return malformedDescriptor("Usage and Usage Minimum/Maximum specified");
+
+		return {};
+	};
+
+	auto generateFields = [&] (bool array, bool relative) -> std::expected<void, HidError> {
 		auto addField = [&](uint16_t usagePage, uint16_t usageId, auto f) {
 			quirks::processField(this, usagePage, usageId, f);
 
 			fields.at(global.reportId.value_or(0)).push_back(f);
 		};
 
-		if(!global.reportSize || !global.reportCount)
-			throw std::runtime_error("Missing Report Size/Count");
+		if(auto e = checkMainItem(); !e)
+			return e;
 
-		if(!local.usageMin != !local.usageMax)
-			throw std::runtime_error("Usage Minimum without Usage Maximum or visa versa");
-
-		if(!local.usage.empty() && (local.usageMin || local.usageMax))
-			throw std::runtime_error("Usage and Usage Mnimum/Maximum specified");
+		// Such an item does not take up any space in the report.
+		if(!*global.reportSize || !*global.reportCount)
+			return {};
 
 		if(global.reportId) {
 			fields.insert({global.reportId.value(), {}});
 			elements.insert({global.reportId.value(), {}});
 		}
 
-		if(local.usage.empty() && !local.usageMin && !local.usageMax) {
+		// Nothing that we translate has fields that large.
+		bool isPadding = (local.usage.empty() && !local.usageMin && !local.usageMax)
+				|| *global.reportSize > maxFieldBits;
+		if(!isPadding && !global.usagePage)
+			return malformedDescriptor("Missing Usage Page");
+
+		if(isPadding) {
 			Field field;
 			field.type = FieldType::padding;
 			field.bitSize = global.reportSize.value();
@@ -588,11 +624,12 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 				}
 
 				if(!global.logicalMin || !global.logicalMax)
-					throw std::runtime_error("logicalMin or logicalMax not set");
+					return malformedDescriptor("Missing Logical Minimum/Maximum");
 
 				Field field;
 				field.type = FieldType::variable;
 				field.bitSize = global.reportSize.value();
+				field.arraySize = 1;
 				if(global.logicalMin.value().first < 0) {
 					field.isSigned = true;
 					field.dataMin = global.logicalMin.value().first;
@@ -623,21 +660,19 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 				elements.at(global.reportId.value_or(0)).push_back(element);
 			}
 		}else{
-			assert(!relative);
-
 			if(!global.logicalMin || !global.logicalMax)
-				throw std::runtime_error("logicalMin or logicalMax not set");
+				return malformedDescriptor("Missing Logical Minimum/Maximum");
 
 			if(global.logicalMin.value().first < 0) {
 				if(global.logicalMin.value().first > global.logicalMax.value().first)
-					throw std::runtime_error("signed: logicalMin > logicalMax");
+					return malformedDescriptor("Logical Minimum exceeds Logical Maximum");
 			}else{
 				if(global.logicalMin.value().second > global.logicalMax.value().second)
-					throw std::runtime_error("unsigned: logicalMin > logicalMax");
+					return malformedDescriptor("Logical Minimum exceeds Logical Maximum");
 			}
 
 			if(!local.usageMin)
-				throw std::runtime_error("usageMin not set");
+				return unsupportedDescriptor("Array without Usage Minimum/Maximum");
 
 			Field field;
 			field.type = FieldType::array;
@@ -652,6 +687,7 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 				field.dataMax = global.logicalMax.value().second;
 			}
 			field.arraySize = global.reportCount.value();
+			field.numUsages = local.usageMax.value() - local.usageMin.value() + 1;
 			addField(local.usageMin.value(), global.usagePage.value(), field);
 
 			for(uint32_t i = 0; i < local.usageMax.value() - local.usageMin.value() + 1; i++) {
@@ -675,16 +711,17 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 				elements.at(global.reportId.value_or(0)).push_back(element);
 			}
 		}
+
+		return {};
 	};
 
 	if(logDescriptorParser)
 		printf("usb-hid: Parsing report descriptor:\n");
 
 	auto fetch = [&] (int n) -> uint32_t {
-		assert(p + n <= limit);
 		uint32_t x = 0;
 		for(int i = 0; i < n; i++)
-			x |= (*p++ << (i * 8));
+			x |= uint32_t{*p++} << (i * 8);
 		return x;
 	};
 
@@ -693,6 +730,8 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 		int size = 0;
 		if(token & 0x03)
 			size = (1 << ((token & 0x03) - 1));
+		if(limit - p < size)
+			return malformedDescriptor("Truncated item");
 		uint32_t data = fetch(size);
 		switch(token & 0xFC) {
 		// Main items
@@ -710,6 +749,8 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 		}
 
 		case 0xA0: {
+			if(!global.usagePage)
+				return malformedDescriptor("Missing Usage Page");
 			uint32_t usage = (local.usage.empty() ? 0 : local.usage.back()) | (*global.usagePage << 16);
 			if(logDescriptorParser)
 				printf("usb-hid:     Collection: 0x%x (Usage 0x%04x)\n", data, usage);
@@ -728,21 +769,16 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 		case 0x80:
 			if(logDescriptorParser)
 				printf("usb-hid:     Input: 0x%x\n", data);
-			generateFields(!(data & item::variable), data & item::relative);
+			if(auto e = generateFields(!(data & item::variable), data & item::relative); !e)
+				return e;
 			local = LocalState();
 			break;
 
 		case 0x90:
 			if(logDescriptorParser)
 				printf("usb-hid:     Output: 0x%x\n", data);
-			if(!global.reportSize || !global.reportCount)
-				throw std::runtime_error("Missing Report Size/Count");
-
-			if(!local.usageMin != !local.usageMax)
-				throw std::runtime_error("Usage Minimum without Usage Maximum or visa versa");
-
-			if(!local.usage.empty() && (local.usageMin || local.usageMax))
-				throw std::runtime_error("Usage and Usage Mnimum/Maximum specified");
+			if(auto e = checkMainItem(); !e)
+				return e;
 
 			local = LocalState();
 			break;
@@ -773,8 +809,7 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 			break;
 
 		case 0x24:
-			assert(size > 0);
-			global.logicalMax = std::make_pair(signExtend(data, size * 8), data);
+			global.logicalMax = std::make_pair(size ? signExtend(data, size * 8) : 0, data);
 			if(logDescriptorParser)
 				printf("usb-hid:     Logical Maximum: signed: %d, unsigned: %d\n",
 						global.logicalMax.value().first,
@@ -782,8 +817,7 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 			break;
 
 		case 0x14:
-			assert(size > 0);
-			global.logicalMin = std::make_pair(signExtend(data, size * 8), data);
+			global.logicalMin = std::make_pair(size ? signExtend(data, size * 8) : 0, data);
 			if(logDescriptorParser)
 				printf("usb-hid:     Logical Minimum: signed: %d, unsigned: %d\n",
 						global.logicalMin.value().first,
@@ -800,8 +834,8 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 			if(logDescriptorParser)
 				printf("usb-hid:     Report ID: %u\n", data);
 			// HID 1.11 page 36: "Report ID zero is reserved and should not be used."
-			if(data == 0)
-				logPanic("usb-hid: invalid Report ID {} in descriptor!\n", data);
+			if(data == 0 || data > 0xFF)
+				return malformedDescriptor("Invalid Report ID");
 			global.reportId = data;
 			usesReportIds = true;
 			break;
@@ -820,29 +854,34 @@ void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 		case 0x28:
 			if(logDescriptorParser)
 				printf("usb-hid:     Usage Maximum: 0x%x\n", data);
-			assert(size < 4); // TODO: this would override the usage page
+			if(size == 4) // TODO: this would override the usage page
+				return unsupportedDescriptor("Usage with Usage Page");
 			local.usageMax = data;
 			break;
 
 		case 0x18:
 			if(logDescriptorParser)
 				printf("usb-hid:     Usage Minimum: 0x%x\n", data);
-			assert(size < 4); // TODO: this would override the usage page
+			if(size == 4) // TODO: this would override the usage page
+				return unsupportedDescriptor("Usage with Usage Page");
 			local.usageMin = data;
 			break;
 
 		case 0x08:
 			if(logDescriptorParser)
 				printf("usb-hid:     Usage: 0x%x\n", data);
-			assert(size < 4); // TODO: this would override the usage page
+			if(size == 4) // TODO: this would override the usage page
+				return unsupportedDescriptor("Usage with Usage Page");
 			local.usage.push_back(data);
 			break;
 
 		default:
 			printf("Unexpected token: 0x%x\n", token & 0xFC);
-			abort();
+			return unsupportedDescriptor("Unexpected item");
 		}
 	}
+
+	return {};
 }
 
 void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
@@ -882,9 +921,12 @@ void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
 		}));
 }
 
-void HidDevice::handleReport(uint8_t *data, size_t length) {
+std::expected<void, HidError> HidDevice::handleReport(const uint8_t *data, size_t length) {
 	std::fill(values_.begin(), values_.end(), std::pair<bool, int32_t>{false, 0});
-	auto report_id = interpret(fields, data, length, values_, usesReportIds);
+	auto report_id_or_error = interpret(fields, data, length, values_, usesReportIds);
+	if(!report_id_or_error)
+		return std::unexpected{report_id_or_error.error()};
+	auto report_id = report_id_or_error.value();
 
 	if(logFieldValues) {
 		for(size_t i = 0; i < elements.at(report_id).size(); i++)
@@ -932,6 +974,7 @@ void HidDevice::handleReport(uint8_t *data, size_t length) {
 	}
 	_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
 	_eventDev->notify();
+	return {};
 }
 
 Hierarchy::~Hierarchy() {

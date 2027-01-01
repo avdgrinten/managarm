@@ -139,7 +139,10 @@ UsbHidDevice::run(proto::Device device, int config_num, int intf_num) {
 
 		auto p = reinterpret_cast<uint8_t *>(buffer.data());
 		auto limit = reinterpret_cast<uint8_t *>(buffer.data()) + report_descs[i];
-		hid.parseReportDescriptor(p, limit);
+		if(!hid.parseReportDescriptor(p, limit)) {
+			std::cout << "usb-hid: Failed to parse report descriptor" << std::endl;
+			co_return proto::UsbError::other;
+		}
 	}
 	hid.setupEventDevice(name, BUS_USB);
 
@@ -216,7 +219,8 @@ UsbHidDevice::run(proto::Device device, int config_num, int intf_num) {
 			std::cout << std::endl;
 		}
 
-		hid.handleReport(reinterpret_cast<uint8_t *>(report.data()), length);
+		if(!hid.handleReport(reinterpret_cast<uint8_t *>(report.data()), length))
+			std::cout << "usb-hid: Ignoring malformed report" << std::endl;
 	}
 }
 
