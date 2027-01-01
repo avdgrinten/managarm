@@ -19,8 +19,8 @@ async fn install_tables(
     let table = hw.get_smbios_table().await?;
 
     let tables = model.firmware_dir.dir("dmi")?.dir("tables")?;
-    tables.create_attr("smbios_entry_point", StaticAttribute::new_sized(header))?;
-    tables.create_attr("DMI", StaticAttribute::new_sized(table))?;
+    tables.create_attr("smbios_entry_point", StaticAttribute::new_root_only(header))?;
+    tables.create_attr("DMI", StaticAttribute::new_root_only(table))?;
     // The tables are not a device.
     Ok(Vec::new())
 }

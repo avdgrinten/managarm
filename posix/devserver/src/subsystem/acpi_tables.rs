@@ -80,7 +80,7 @@ async fn install_tables(
         } else {
             &static_dir
         };
-        dir.create_attr(name, StaticAttribute::new_sized(table.data))?;
+        dir.create_attr(name, StaticAttribute::new_root_only(table.data))?;
     }
     // The tables are not a device.
     Ok(Vec::new())
