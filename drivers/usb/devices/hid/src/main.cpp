@@ -34,7 +34,9 @@ namespace {
 
 namespace proto = protocols::usb;
 
-std::vector<Handler *> handlers = {};
+std::vector<Handler *> handlers = {
+	new handler::multitouch::MultitouchHandler
+};
 
 void setupInputTranslation(std::shared_ptr<libevbackend::EventDevice> eventDev, Element *element) {
 	auto setInput = [&] (int type, int code) {
@@ -542,13 +544,7 @@ struct GlobalState {
 	std::optional<int> physicalMax;
 };
 
-struct EventDevice final : libevbackend::EventDevice {
-	EventDevice(std::string name, uint16_t vendor, uint16_t product)
-	: libevbackend::EventDevice(std::move(name), BUS_USB, vendor, product) {
-	}
-};
-
-void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit) {
+void HidDevice::parseReportDescriptor(uint8_t *p, uint8_t* limit) {
 	LocalState local;
 	GlobalState global;
 
@@ -859,15 +855,124 @@ void HidDevice::parseReportDescriptor(proto::Device, uint8_t *p, uint8_t* limit)
 	}
 }
 
+void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
+	_eventDev = std::make_shared<libevbackend::EventDevice>(std::move(name),
+		busType, _vendorId, _deviceId);
+
+	// Report supported input codes to the evdev core.
+	for(auto &[_, report] : elements) {
+		for(size_t i = 0; i < report.size(); i++) {
+			auto element = &report[i];
+			setupInputTranslation(_eventDev, element);
+			if(element->inputType < 0)
+				continue;
+			if(element->inputType == EV_ABS)
+				_eventDev->setAbsoluteDetails(element->inputCode,
+						element->logicalMin, element->logicalMax);
+			_eventDev->enableEvent(element->inputType, element->inputCode);
+		}
+	}
+
+	if(logFields)
+		for(auto [id, field_list] : fields) {
+			std::cout << std::format("Report ID {}\n", id);
+			for(size_t i = 0; i < field_list.size(); i++) {
+				auto &f = field_list.at(i);
+				std::cout << std::format("\tField {}: [{}]. Bit size: {}, signed: {}\n",
+					i, f.arraySize, f.bitSize, f.isSigned);
+			}
+		}
+
+	// resize values_ to the largest number of elements possible
+	values_.resize(std::transform_reduce(elements.cbegin(), elements.cend(),
+		0, [](size_t a, size_t b) {
+			return std::max(a, b);
+		}, [](auto m) {
+			return m.second.size();
+		}));
+}
+
+void HidDevice::handleReport(uint8_t *data, size_t length) {
+	std::fill(values_.begin(), values_.end(), std::pair<bool, int32_t>{false, 0});
+	auto report_id = interpret(fields, data, length, values_, usesReportIds);
+
+	if(logFieldValues) {
+		for(size_t i = 0; i < elements.at(report_id).size(); i++)
+			if(values_[i].first)
+				std::cout << "usagePage: " << elements.at(report_id)[i].usagePage
+						<< ", usageId: 0x" << std::hex << elements.at(report_id)[i].usageId << std::dec
+						<< ", value: " << values_[i].second << std::endl;
+		std::cout << std::endl;
+	}
+
+	for(auto &h : handlers) {
+		h->handleReport(_eventDev, elements.at(report_id), values_);
+	}
+
+	if(logInputCodes)
+		std::cout << "Reporting input event" << std::endl;
+	for(size_t i = 0; i < elements.at(report_id).size(); i++) {
+		auto element = &elements.at(report_id)[i];
+		if(element->inputType < 0)
+			continue;
+		if(!values_[i].first)
+			continue;
+		// Relative keys (e.g. Volume Increment) only report presses, so release them right away like Linux.
+		if(element->inputType == EV_KEY && element->isRelative) {
+			if(values_[i].second) {
+				_eventDev->emitEvent(EV_KEY, element->inputCode, 1);
+				_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
+				_eventDev->emitEvent(EV_KEY, element->inputCode, 0);
+			}
+			continue;
+		}
+		// Several usages can map to the same key, so only report a release if this usage was pressed.
+		if(element->inputType == EV_KEY) {
+			bool wasPressed = element->keyValue;
+			element->keyValue = values_[i].second;
+			if(!values_[i].second && !wasPressed)
+				continue;
+		}
+		if(logInputCodes)
+			std::cout << "    inputType: " << element->inputType
+					<< ", inputCode: " << element->inputCode
+					<< ", value: " << values_[i].second << std::endl;
+
+		_eventDev->emitEvent(element->inputType, element->inputCode, values_[i].second);
+	}
+	_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
+	_eventDev->notify();
+}
+
+struct HidDescriptor : public protocols::usb::DescriptorBase {
+	struct [[ gnu::packed ]] Entry {
+		uint8_t descriptorType;
+		uint16_t descriptorLength;
+	};
+
+	uint16_t hidClass;
+	uint8_t countryCode;
+	uint8_t numDescriptors;
+	Entry entries[];
+};
+
+struct UsbHidDevice {
+	UsbHidDevice(mbus_ng::EntityId parentId) : parentId_{parentId} {}
+
+	async::result<frg::expected<protocols::usb::UsbError>>
+	run(protocols::usb::Device device, int config_num, int intf_num);
+
+private:
+	mbus_ng::EntityId parentId_;
+	std::unordered_map<int, mbus_ng::EntityId> interfaceEntities_;
+};
+
 async::result<frg::expected<proto::UsbError>>
-HidDevice::run(proto::Device device, int config_num, int intf_num) {
+UsbHidDevice::run(proto::Device device, int config_num, int intf_num) {
 	auto devdesc_data = FRG_CO_TRY(co_await device.deviceDescriptor());
 	auto devdesc = reinterpret_cast<protocols::usb::DeviceDescriptor *>(devdesc_data.data());
 	auto manufacturer = co_await device.getString(devdesc->manufacturer);
 	auto product = co_await device.getString(devdesc->product);
-
-	_vendorId = devdesc->idVendor;
-	_deviceId = devdesc->idProduct;
 
 	// String descriptors are optional; fall back to the IDs if the device lacks them.
 	std::string name;
@@ -877,8 +982,7 @@ HidDevice::run(proto::Device device, int config_num, int intf_num) {
 		name = std::format("USB HID {:04x}:{:04x}", devdesc->idVendor, devdesc->idProduct);
 	}
 
-	_eventDev = std::make_shared<EventDevice>(name,
-		devdesc->idVendor, devdesc->idProduct);
+	HidDevice hid{devdesc->idVendor, devdesc->idProduct};
 
 	auto descriptor = FRG_CO_TRY(co_await device.configurationDescriptor(0));
 
@@ -957,32 +1061,9 @@ HidDevice::run(proto::Device device, int config_num, int intf_num) {
 
 		auto p = reinterpret_cast<uint8_t *>(buffer.data());
 		auto limit = reinterpret_cast<uint8_t *>(buffer.data()) + report_descs[i];
-		parseReportDescriptor(device, p, limit);
+		hid.parseReportDescriptor(p, limit);
 	}
-
-	// Report supported input codes to the evdev core.
-	for(auto &[_, report] : elements) {
-		for(size_t i = 0; i < report.size(); i++) {
-			auto element = &report[i];
-			setupInputTranslation(_eventDev, element);
-			if(element->inputType < 0)
-				continue;
-			if(element->inputType == EV_ABS)
-				_eventDev->setAbsoluteDetails(element->inputCode,
-						element->logicalMin, element->logicalMax);
-			_eventDev->enableEvent(element->inputType, element->inputCode);
-		}
-	}
-
-	if(logFields)
-		for(auto [id, field_list] : fields) {
-			std::cout << std::format("Report ID {}\n", id);
-			for(size_t i = 0; i < field_list.size(); i++) {
-				auto &f = field_list.at(i);
-				std::cout << std::format("\tField {}: [{}]. Bit size: {}, signed: {}\n",
-					i, f.arraySize, f.bitSize, f.isSigned);
-			}
-		}
+	hid.setupEventDevice(name, BUS_USB);
 
 	auto config = FRG_CO_TRY(co_await device.useConfiguration(0, config_num));
 	auto intf = FRG_CO_TRY(co_await config.useInterface(intf_num, 0));
@@ -1030,22 +1111,12 @@ HidDevice::run(proto::Device device, int config_num, int intf_num) {
 
 			libevbackend::serveDevice(evDev, std::move(localLane));
 		}
-	}(_eventDev, std::move(entity));
+	}(hid.eventDevice(), std::move(entity));
 
 	auto endp = FRG_CO_TRY(co_await intf.getEndpoint(proto::PipeType::in, in_endp_number.value()));
 
 	// Read reports from the USB device.
 	std::cout << "usb-hid: Entering report loop" << std::endl;
-
-	std::vector<std::pair<bool, int32_t>> values;
-
-	// resize values to the largest number of elements possible
-	values.resize(std::transform_reduce(elements.cbegin(), elements.cend(),
-		0, [](size_t a, size_t b) {
-			return std::max(a, b);
-		}, [](auto m) {
-			return m.second.size();
-		}));
 
 	while(true) {
 //		std::cout << "usb-hid: Requesting new report" << std::endl;
@@ -1067,56 +1138,7 @@ HidDevice::run(proto::Device device, int config_num, int intf_num) {
 			std::cout << std::endl;
 		}
 
-		std::fill(values.begin(), values.end(), std::pair<bool, int32_t>{false, 0});
-		auto report_id = interpret(fields, reinterpret_cast<uint8_t *>(report.data()),
-				length, values, usesReportIds);
-
-		if(logFieldValues) {
-			for(size_t i = 0; i < elements.at(report_id).size(); i++)
-				if(values[i].first)
-					std::cout << "usagePage: " << elements.at(report_id)[i].usagePage
-							<< ", usageId: 0x" << std::hex << elements.at(report_id)[i].usageId << std::dec
-							<< ", value: " << values[i].second << std::endl;
-			std::cout << std::endl;
-		}
-
-		for(auto &h : handlers) {
-			h->handleReport(_eventDev, elements.at(report_id), values);
-		}
-
-		if(logInputCodes)
-			std::cout << "Reporting input event" << std::endl;
-		for(size_t i = 0; i < elements.at(report_id).size(); i++) {
-			auto element = &elements.at(report_id)[i];
-			if(element->inputType < 0)
-				continue;
-			if(!values[i].first)
-				continue;
-			// Relative keys (e.g. Volume Increment) only report presses, so release them right away like Linux.
-			if(element->inputType == EV_KEY && element->isRelative) {
-				if(values[i].second) {
-					_eventDev->emitEvent(EV_KEY, element->inputCode, 1);
-					_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
-					_eventDev->emitEvent(EV_KEY, element->inputCode, 0);
-				}
-				continue;
-			}
-			// Several usages can map to the same key, so only report a release if this usage was pressed.
-			if(element->inputType == EV_KEY) {
-				bool wasPressed = element->keyValue;
-				element->keyValue = values[i].second;
-				if(!values[i].second && !wasPressed)
-					continue;
-			}
-			if(logInputCodes)
-				std::cout << "    inputType: " << element->inputType
-						<< ", inputCode: " << element->inputCode
-						<< ", value: " << values[i].second << std::endl;
-
-			_eventDev->emitEvent(element->inputType, element->inputCode, values[i].second);
-		}
-		_eventDev->emitEvent(EV_SYN, SYN_REPORT, 0);
-		_eventDev->notify();
+		hid.handleReport(reinterpret_cast<uint8_t *>(report.data()), length);
 	}
 }
 
@@ -1163,7 +1185,7 @@ async::detached bindDevice(mbus_ng::Entity entity) {
 			"Interface: " << intf_number.value()
 			<< ", alternative: " << intf_alternative.value() << std::endl;
 
-	HidDevice* hid_device = new HidDevice(entity.id());
+	auto hid_device = new UsbHidDevice(entity.id());
 	auto result = co_await hid_device->run(device, config_number, intf_number.value());
 	// We do not support removing devices yet; the evdev device remains but does not report events.
 	if(!result)
@@ -1207,8 +1229,6 @@ int main() {
 	printf("usb-hid: Starting driver\n");
 
 //	HEL_CHECK(helSetPriority(kHelThisThread, 2));
-
-	handlers.push_back(new handler::multitouch::MultitouchHandler);
 
 	// Create this thread's run queue before starting coroutines on it.
 	helix::Dispatcher::global();

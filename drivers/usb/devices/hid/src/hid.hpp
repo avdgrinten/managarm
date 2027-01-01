@@ -1,7 +1,10 @@
 #pragma once
 
-#include <async/result.hpp>
-#include <protocols/usb/client.hpp>
+#include <stdint.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include <libevbackend.hpp>
 
 enum class CollectionType {
@@ -133,10 +136,20 @@ struct Handler {
 // -----------------------------------------------------
 
 struct HidDevice {
-	HidDevice(mbus_ng::EntityId parentId) : parentId_{parentId} {}
-	void parseReportDescriptor(protocols::usb::Device device, uint8_t* p, uint8_t* limit);
-	async::result<frg::expected<protocols::usb::UsbError>>
-	run(protocols::usb::Device device, int intf_num, int config_num);
+	HidDevice(uint16_t vendorId, uint16_t deviceId)
+	: _vendorId{vendorId}, _deviceId{deviceId} {}
+
+	void parseReportDescriptor(uint8_t* p, uint8_t* limit);
+
+	// Creates the evdev device. All report descriptors must be parsed already.
+	void setupEventDevice(std::string name, uint16_t busType);
+
+	const std::shared_ptr<libevbackend::EventDevice> &eventDevice() {
+		return _eventDev;
+	}
+
+	// Translates a report (that starts with the report ID if the device uses them) to events.
+	void handleReport(uint8_t *data, size_t length);
 
 	std::pair<uint16_t, uint16_t> getDeviceId() {
 		return {_vendorId, _deviceId};
@@ -153,11 +166,11 @@ struct HidDevice {
 	bool usesReportIds = false;
 
 private:
-	mbus_ng::EntityId parentId_;
-
 	std::shared_ptr<libevbackend::EventDevice> _eventDev;
-	std::unordered_map<int, mbus_ng::EntityId> interfaceEntities_;
 
-	uint16_t _vendorId = 0xFFFF;
-	uint16_t _deviceId = 0xFFFF;
+	// Values of the elements of the current report.
+	std::vector<std::pair<bool, int32_t>> values_;
+
+	uint16_t _vendorId;
+	uint16_t _deviceId;
 };
