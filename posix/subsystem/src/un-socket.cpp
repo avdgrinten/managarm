@@ -999,6 +999,10 @@ public:
 private:
 	// Connects to a bound socket.
 	async::result<protocols::fs::Error> _connectTo(smarter::shared_ptr<OpenFile> server, struct ucred creds) {
+		// TODO: Linux returns EPROTOTYPE if the address is a path. The protocol has no error for that yet.
+		if(server->socktype_ != socktype_)
+			co_return protocols::fs::Error::connectionRefused;
+
 		if(socktype_ == SOCK_DGRAM) {
 			std::lock_guard lock{unSocketMutex};
 			// A concurrent close wins; closed sockets must stay closed.
