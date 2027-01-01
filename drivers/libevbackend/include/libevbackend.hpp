@@ -120,18 +120,22 @@ public:
 
 	void enableEvent(int type, int code);
 
+	// Takes INPUT_PROP_* constants.
+	void enableProperty(int property);
+
 	void emitEvent(int type, int code, int value);
 
 	void notify();
 
 	struct multitouchInfo {
-		// the multitouch tracking ID exposed to userspace
-		int userTrackingId = -1;
-
 		// the current values of multitouch codes
 		// only multitouch codes are stored, therefore indices are offset by the lowest code
 		// index 0 is ABS_MT_FIRST, 1 is (ABS_MT_FIRST + 1), ...
 		std::array<int, (ABS_MT_LAST - ABS_MT_FIRST + 1)> abs = {};
+
+		multitouchInfo() {
+			abs[ABS_MT_TRACKING_ID - ABS_MT_FIRST] = -1;
+		}
 	};
 
 	const std::map<int, multitouchInfo> &currentMultitouchState() {
@@ -146,6 +150,7 @@ private:
 	std::array<uint8_t, 96> _keyBits;
 	std::array<uint8_t, 2> _relBits;
 	std::array<uint8_t, 8> _absBits;
+	std::array<uint8_t, 4> _propertyBits;
 
 	// Input details and current input state.
 	std::array<uint8_t, 96> _currentKeys;

@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-#include "hid.hpp"
+#include <libhid.hpp>
 
 namespace quirks {
 

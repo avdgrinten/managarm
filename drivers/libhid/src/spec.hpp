@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <protocols/usb/client.hpp>
 
 namespace pages {
 	constexpr int genericDesktop = 0x01;
@@ -34,6 +33,7 @@ namespace genericDesktop {
 } // namespace genericDesktop
 
 namespace digitizers {
+	constexpr int touchpad = 0x05;
 	constexpr int finger = 0x22;
 	constexpr int tipSwitch = 0x42;
 	constexpr int touchValid = 0x47;
@@ -47,15 +47,3 @@ namespace item {
 	constexpr uint32_t variable = (1 << 1);
 	constexpr uint32_t relative = (1 << 2);
 } // namespace item
-
-struct HidDescriptor : public protocols::usb::DescriptorBase {
-	struct [[ gnu::packed ]] Entry {
-		uint8_t descriptorType;
-		uint16_t descriptorLength;
-	};
-
-	uint16_t hidClass;
-	uint8_t countryCode;
-	uint8_t numDescriptors;
-	Entry entries[];
-};

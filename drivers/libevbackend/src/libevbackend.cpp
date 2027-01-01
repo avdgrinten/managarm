@@ -211,6 +211,22 @@ struct File::HandleIoctl {
 			);
 			FRG_CO_TRY(checkClientIpc(send_resp.error()));
 			FRG_CO_TRY(checkClientIpc(send_data.error()));
+		}else if(req.command() == EVIOCGPROP(0)) {
+			if(logRequests)
+				std::cout << "EVIOCGPROP()" << std::endl;
+
+			managarm::fs::GenericIoctlReply resp;
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+
+			auto ser = resp.SerializeAsString();
+			auto chunk = std::min(size_t(req.size()), self->_device->_propertyBits.size());
+			auto [send_resp, send_data] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBuffer(ser.data(), ser.size()),
+				helix_ng::sendBuffer(self->_device->_propertyBits.data(), chunk)
+			);
+			FRG_CO_TRY(checkClientIpc(send_resp.error()));
+			FRG_CO_TRY(checkClientIpc(send_data.error()));
 		}else if(req.command() == EVIOCGBIT(1, 0)) {
 			assert(req.size());
 			if(logRequests)
@@ -330,20 +346,17 @@ struct File::HandleIoctl {
 	async::result<std::expected<void, DispatchError>> operator() (managarm::fs::EvioGetMultitouchSlotsRequest &&req, helix::BorrowedDescriptor conversation, bragi::preamble, File *self) {
 		managarm::fs::EvioGetMultitouchSlotsReply resp;
 
-		for(auto &e : self->_device->_mtState) {
-			resp.add_values(e.second.abs.at(req.code() - ABS_MT_FIRST));
+		if(isMultitouchCode(req.code())) {
+			// The values are indexed by slot.
+			for(size_t i = 0; i < maxMultitouchSlots; i++) {
+				auto it = self->_device->_mtState.find(i);
+				auto state = it != self->_device->_mtState.end() ? it->second : EventDevice::multitouchInfo{};
+				resp.add_values(state.abs.at(req.code() - ABS_MT_FIRST));
+			}
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		}else{
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
 		}
-
-		assert(resp.values_size() < maxMultitouchSlots);
-
-		for(size_t i = 0; i < (maxMultitouchSlots - resp.values_size()); i++) {
-			if(req.code() == ABS_MT_TRACKING_ID)
-				resp.add_values(-1);
-			else
-				resp.add_values(0);
-		}
-
-		resp.set_error(managarm::fs::Errors::SUCCESS);
 
 		auto [send_head, send_tail] = co_await helix_ng::exchangeMsgs(
 			conversation,
@@ -475,6 +488,7 @@ EventDevice::EventDevice(std::string name, uint16_t bustype, uint16_t vendor, ui
 	memset(_keyBits.data(), 0, _keyBits.size());
 	memset(_relBits.data(), 0, _relBits.size());
 	memset(_absBits.data(), 0, _absBits.size());
+	memset(_propertyBits.data(), 0, _propertyBits.size());
 
 	// Linux advertises EV_SYN for every input device.
 	setBit(_typeBits, EV_SYN);
@@ -511,6 +525,10 @@ void EventDevice::enableEvent(int type, int code) {
 	setBit(_typeBits, type);
 }
 
+void EventDevice::enableProperty(int property) {
+	setBit(_propertyBits, property);
+}
+
 void EventDevice::emitEvent(int type, int code, int value) {
 	auto getBit = [] (uint8_t *array, size_t length, unsigned int bit) -> bool {
 		assert(bit / 8 < length);
@@ -525,6 +543,10 @@ void EventDevice::emitEvent(int type, int code, int value) {
 	auto currentMtSlot = [this]() -> int & {
 		return _absoluteSlots[ABS_MT_SLOT].value;
 	};
+
+	// Like Linux, do not report frames without any changes.
+	if(type == EV_SYN && code == SYN_REPORT && _staged.empty())
+		return;
 
 	// Filter out events that do not update the device state.
 	if(type == EV_KEY && getBit(_currentKeys.data(), _currentKeys.size(), code) == value)
@@ -557,16 +579,8 @@ void EventDevice::emitEvent(int type, int code, int value) {
 				_mtState.insert({currentMtSlot(), {}});
 			}
 
-			if(code == ABS_MT_TRACKING_ID && value == -1) {
-				auto removed_items = _mtState.erase(currentMtSlot());
-				assert(removed_items == 1);
-			} else {
-				if(code == ABS_MT_TRACKING_ID && value != -1)
-					_mtState.at(currentMtSlot()).userTrackingId = value;
-
-				assert(_mtState.contains(currentMtSlot()));
-				_mtState.at(currentMtSlot()).abs.at(code - ABS_MT_FIRST) = value;
-			}
+			// Userspace keeps the values of slots that are not in use, hence we have to do the same.
+			_mtState.at(currentMtSlot()).abs.at(code - ABS_MT_FIRST) = value;
 		} else {
 			_absoluteSlots[code].value = value;
 		}

@@ -1,7 +1,12 @@
 #pragma once
 
-#include <async/result.hpp>
-#include <protocols/usb/client.hpp>
+#include <expected>
+#include <memory>
+#include <stdint.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include <libevbackend.hpp>
 
 enum class CollectionType {
@@ -85,6 +90,18 @@ struct Field {
 	int dataMax;
 	bool isSigned;
 	int arraySize;
+	// Number of usages that the indices of an array refer to.
+	int numUsages;
+};
+
+// A variable field of a feature report.
+struct FeatureField {
+	uint16_t usagePage;
+	uint16_t usageId;
+	uint8_t reportId;
+	// Offset into the data of the report, i.e., without the report ID.
+	size_t bitOffset;
+	unsigned int bitSize;
 };
 
 // -----------------------------------------------------
@@ -101,6 +118,8 @@ struct Element {
 	uint16_t usagePage;
 	int32_t logicalMin;
 	int32_t logicalMax;
+	// Logical units per millimeter, zero if unknown.
+	int resolution = 0;
 	uint8_t reportId;
 	bool isAbsolute;
 	// The main item's Relative flag; unlike isAbsolute, this is also set for array items.
@@ -132,11 +151,47 @@ struct Handler {
 // HidDevice.
 // -----------------------------------------------------
 
+enum class [[nodiscard]] HidError {
+	malformedDescriptor,
+	unsupportedDescriptor,
+	malformedReport,
+};
+
+namespace handler::touchpad {
+	struct TouchpadHandler;
+} // namespace handler::touchpad
+
 struct HidDevice {
-	HidDevice(mbus_ng::EntityId parentId) : parentId_{parentId} {}
-	void parseReportDescriptor(protocols::usb::Device device, uint8_t* p, uint8_t* limit);
-	async::result<frg::expected<protocols::usb::UsbError>>
-	run(protocols::usb::Device device, int intf_num, int config_num);
+	HidDevice(uint16_t vendorId, uint16_t deviceId);
+
+	~HidDevice();
+
+	std::expected<void, HidError> parseReportDescriptor(const uint8_t *p, const uint8_t *limit);
+
+	bool isTouchpad() const;
+
+	// Call this after switching a touchpad to touchpad mode, but before setupEventDevice().
+	// Touchpads usually also emulate a mouse; that emulation is ignored in touchpad mode.
+	void enableTouchpad();
+
+	// Creates the evdev device. All report descriptors must be parsed already.
+	void setupEventDevice(std::string name, uint16_t busType);
+
+	const std::shared_ptr<libevbackend::EventDevice> &eventDevice() {
+		return _eventDev;
+	}
+
+	// Translates a report (that starts with the report ID if the device uses them) to events.
+	std::expected<void, HidError> handleReport(const uint8_t *data, size_t length);
+
+	// Releases all contacts of a touchpad, e.g., if it stopped sending reports.
+	void releaseContacts();
+
+	// Returns nullptr if the device does not have the feature.
+	const FeatureField *findFeature(uint16_t usagePage, uint16_t usageId) const;
+
+	// Returns the size of a feature report in bytes, without the report ID.
+	size_t featureReportSize(uint8_t reportId) const;
 
 	std::pair<uint16_t, uint16_t> getDeviceId() {
 		return {_vendorId, _deviceId};
@@ -150,14 +205,23 @@ struct HidDevice {
 		{0, {}}
 	};
 
+	std::vector<FeatureField> featureFields;
+
+	std::unordered_map<uint8_t, size_t> featureReportBits;
+
 	bool usesReportIds = false;
 
 private:
-	mbus_ng::EntityId parentId_;
+	void setupElements_();
 
 	std::shared_ptr<libevbackend::EventDevice> _eventDev;
-	std::unordered_map<int, mbus_ng::EntityId> interfaceEntities_;
 
-	uint16_t _vendorId = 0xFFFF;
-	uint16_t _deviceId = 0xFFFF;
+	// Only set in touchpad mode.
+	std::unique_ptr<handler::touchpad::TouchpadHandler> touchpad_;
+
+	// Values of the elements of the current report.
+	std::vector<std::pair<bool, int32_t>> values_;
+
+	uint16_t _vendorId;
+	uint16_t _deviceId;
 };

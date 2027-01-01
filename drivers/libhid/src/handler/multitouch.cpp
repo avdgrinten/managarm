@@ -114,7 +114,6 @@ void MultitouchHandler::handleReport(std::shared_ptr<libevbackend::EventDevice> 
 		if(e.usagePage == pages::digitizers) {
 			if(e.usageId == usage::digitizers::contactIdentifier) {
 				v.first = false;
-				touch(c)->hidTrackingId = v.second;
 
 				if(v.second == 0) {
 					touch(c)->valid = false;
@@ -127,6 +126,12 @@ void MultitouchHandler::handleReport(std::shared_ptr<libevbackend::EventDevice> 
 					slotIdAllocators.insert({eventDev, {0, libevbackend::maxMultitouchSlots - 1}});
 
 				if(!hidIdSlotMaps.at(eventDev).contains(v.second)) {
+					// There is no slot left for this contact.
+					if(hidIdSlotMaps.at(eventDev).size() == libevbackend::maxMultitouchSlots) {
+						touch(c)->valid = false;
+						continue;
+					}
+
 					auto slot_id = slotIdAllocators.at(eventDev).allocate();
 					hidIdSlotMaps.at(eventDev).insert({v.second, slot_id});
 					touch(c)->slot = slot_id;
@@ -134,6 +139,7 @@ void MultitouchHandler::handleReport(std::shared_ptr<libevbackend::EventDevice> 
 					assert(hidIdSlotMaps.at(eventDev).contains(v.second));
 					touch(c)->slot = hidIdSlotMaps.at(eventDev).at(v.second);
 				}
+				touch(c)->hidTrackingId = v.second;
 			} else if(e.usageId == usage::digitizers::touchValid) {
 				touch(c)->valid = v.second;
 			}
@@ -184,8 +190,7 @@ void MultitouchHandler::handleReport(std::shared_ptr<libevbackend::EventDevice> 
 						.insert({*t->hidTrackingId, allocated_id});
 				}
 
-				if(t->touching) {
-					assert(t->hidTrackingId);
+				if(t->touching && t->hidTrackingId) {
 					assert(userTrackingIds.at(eventDev).contains(*t->hidTrackingId));
 
 					t->userTrackingId = userTrackingIds
@@ -247,11 +252,12 @@ void MultitouchHandler::handleReport(std::shared_ptr<libevbackend::EventDevice> 
 
 	/* free IDs and erase touch events where needed */
 	for(auto t : touches) {
-		if(t->valid && !t->touching) {
-			assert(userTrackingIds.contains(eventDev));
-			userTrackingIds
-				.at(eventDev)
-				.erase(*t->hidTrackingId);
+		if(t->valid && t->hidTrackingId && !t->touching) {
+			// Several contacts of a report can claim the same ID.
+			if(!hidIdSlotMaps.at(eventDev).contains(*t->hidTrackingId))
+				continue;
+
+			userTrackingIds[eventDev].erase(*t->hidTrackingId);
 
 			assert(slotIdAllocators.contains(eventDev));
 			slotIdAllocators.at(eventDev).free(t->slot);
