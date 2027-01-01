@@ -93,6 +93,16 @@ struct Field {
 	int numUsages;
 };
 
+// A variable field of a feature report.
+struct FeatureField {
+	uint16_t usagePage;
+	uint16_t usageId;
+	uint8_t reportId;
+	// Offset into the data of the report, i.e., without the report ID.
+	size_t bitOffset;
+	unsigned int bitSize;
+};
+
 // -----------------------------------------------------
 // Elements.
 // -----------------------------------------------------
@@ -162,6 +172,12 @@ struct HidDevice {
 	// Translates a report (that starts with the report ID if the device uses them) to events.
 	std::expected<void, HidError> handleReport(const uint8_t *data, size_t length);
 
+	// Returns nullptr if the device does not have the feature.
+	const FeatureField *findFeature(uint16_t usagePage, uint16_t usageId) const;
+
+	// Returns the size of a feature report in bytes, without the report ID.
+	size_t featureReportSize(uint8_t reportId) const;
+
 	std::pair<uint16_t, uint16_t> getDeviceId() {
 		return {_vendorId, _deviceId};
 	}
@@ -173,6 +189,10 @@ struct HidDevice {
 	std::unordered_map<uint8_t, std::vector<Element>> elements{
 		{0, {}}
 	};
+
+	std::vector<FeatureField> featureFields;
+
+	std::unordered_map<uint8_t, size_t> featureReportBits;
 
 	bool usesReportIds = false;
 

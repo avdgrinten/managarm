@@ -749,6 +749,42 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 		return {};
 	};
 
+	auto generateFeatures = [&] (bool variable) -> std::expected<void, HidError> {
+		if(!global.reportSize || !global.reportCount)
+			return malformedDescriptor("Missing Report Size/Count");
+
+		auto itemBits = uint64_t{*global.reportSize} * *global.reportCount;
+		if(!itemBits)
+			return {};
+
+		auto reportId = global.reportId.value_or(0);
+		auto &reportBits = featureReportBits[reportId];
+		if(reportBits + itemBits > maxReportBits)
+			return malformedDescriptor("Feature report is too large");
+
+		// We only look up specific features, hence unusual usages are no reason to reject the device.
+		bool hasRange = local.usageMin && local.usageMax && local.usage.empty();
+		bool hasList = !local.usageMin && !local.usageMax;
+		for(unsigned int i = 0; i < *global.reportCount; i++) {
+			std::optional<uint16_t> usageId;
+			if(hasRange && uint64_t{*local.usageMin} + i <= *local.usageMax)
+				usageId = *local.usageMin + i;
+			else if(hasList && i < local.usage.size())
+				usageId = local.usage[i];
+
+			if(variable && global.usagePage && usageId)
+				featureFields.push_back({
+					.usagePage = *global.usagePage,
+					.usageId = *usageId,
+					.reportId = reportId,
+					.bitOffset = reportBits + size_t{i} * *global.reportSize,
+					.bitSize = *global.reportSize,
+				});
+		}
+		reportBits += itemBits;
+		return {};
+	};
+
 	if(logDescriptorParser)
 		printf("usb-hid: Parsing report descriptor:\n");
 
@@ -798,6 +834,8 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 		case 0xB0:
 			if(logDescriptorParser)
 				printf("usb-hid:     Feature: 0x%x\n", data);
+			if(auto e = generateFeatures(data & item::variable); !e)
+				return e;
 			local = LocalState();
 			break;
 
@@ -920,6 +958,19 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 	}
 
 	return {};
+}
+
+const FeatureField *HidDevice::findFeature(uint16_t usagePage, uint16_t usageId) const {
+	for(auto &field : featureFields) {
+		if(field.usagePage == usagePage && field.usageId == usageId)
+			return &field;
+	}
+	return nullptr;
+}
+
+size_t HidDevice::featureReportSize(uint8_t reportId) const {
+	auto it = featureReportBits.find(reportId);
+	return it == featureReportBits.end() ? 0 : (it->second + 7) / 8;
 }
 
 void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
