@@ -1,12 +1,5 @@
-src = files(
-	'src/main.cpp',
-	'src/quirks.cpp',
-	'src/handler/multitouch.cpp',
-	'src/quirks/wacom.cpp',
-)
-
-executable('hid', src,
-	dependencies : [evbackend_dep, core_dep],
+executable('hid', 'src/main.cpp',
+	dependencies : [hid_dep, core_dep],
 	install : true
 )
 

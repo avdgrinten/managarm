@@ -211,7 +211,7 @@ if build_drivers or provide_deps
 	posix = [ 'subsystem', 'init' ]
 	drivers = [
 		# libraries
-		'libblockfs', 'libevbackend', 'libsound',
+		'libblockfs', 'libevbackend', 'libhid', 'libsound',
 		# storage
 		'block/ata', 'block/virtio-blk', 'block/ahci', 'block/nvme',
 		# net
