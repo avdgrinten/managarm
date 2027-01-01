@@ -1345,15 +1345,7 @@ fn get_required_space_for_bus(bus: &'static PciBus) -> Vec<SpaceRequirement> {
 }
 
 fn is_preferred(old: Option<&PciBusResource>, new: &PciBusResource) -> bool {
-    let Some(old) = old else {
-        return true;
-    };
-
-    if new.base() > old.base() {
-        return true;
-    }
-
-    new.remaining() < old.remaining()
+    old.is_none_or(|old| new.base() > old.base())
 }
 
 // On success, returns (child base, host base, resource flags, is host MMIO).
@@ -1399,13 +1391,21 @@ fn allocate_bar(
     let off = res
         .allocate(size, limit)
         .expect("resource must fit after can_fit");
-
-    Some((
-        res.base() + off,
+    let address = res.base() + off;
+    let allocation = (
+        address,
         res.host_base() + off,
         res.flags(),
         res.is_host_mmio(),
-    ))
+    );
+
+    // The windows that firmware describes may overlap.
+    for res in resources.iter_mut() {
+        if (res.flags() == PciBusResource::IO) == (req_flags == PciBusResource::IO) {
+            res.reserve(address, size);
+        }
+    }
+    Some(allocation)
 }
 
 fn flags_to_str(flags: u32) -> &'static str {

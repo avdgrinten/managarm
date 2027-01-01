@@ -68,6 +68,8 @@ fn collect_resources(aml: Aml, node: NamespaceNode) -> Option<AcpiResources> {
             Resource::FixedIo(io) => out
                 .fixed_io_ports
                 .extend((0..u16::from(io.length())).map(|i| io.address() + i)),
+            // TODO: Let clients access memory resources.
+            Resource::Memory(_) => (),
             Resource::Other(type_) => {
                 println!("sif: acpi: ignoring _CRS resource of type {type_}")
             }

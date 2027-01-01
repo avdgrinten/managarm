@@ -2,8 +2,10 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 use uacpi_sys::{
-    uacpi_resource, uacpi_resource_extended_irq, uacpi_resource_fixed_io, uacpi_resource_io,
-    uacpi_resource_irq, uacpi_resource_type, uacpi_resources,
+    uacpi_resource, uacpi_resource_address_common, uacpi_resource_address32,
+    uacpi_resource_address64, uacpi_resource_extended_irq, uacpi_resource_fixed_io,
+    uacpi_resource_fixed_memory32, uacpi_resource_io, uacpi_resource_irq, uacpi_resource_memory32,
+    uacpi_resource_type, uacpi_resources,
 };
 
 use super::namespace::NamespaceNode;
@@ -129,12 +131,53 @@ impl FixedIo<'_> {
     }
 }
 
+/// A memory range resource, i.e., a resource of type UACPI_RESOURCE_TYPE_FIXED_MEMORY32,
+/// UACPI_RESOURCE_TYPE_MEMORY32 or a memory UACPI_RESOURCE_TYPE_ADDRESS32/64.
+#[derive(Clone, Copy)]
+pub struct Memory {
+    address: u64,
+    length: u64,
+    translation_offset: u64,
+    is_produced: bool,
+}
+
+impl Memory {
+    /// Address on the secondary side of a bridge.
+    pub fn address(self) -> u64 {
+        self.address
+    }
+
+    /// Address on the primary side of a bridge, i.e., a CPU physical address.
+    pub fn host_address(self) -> u64 {
+        self.address.wrapping_add(self.translation_offset)
+    }
+
+    pub fn length(self) -> u64 {
+        self.length
+    }
+
+    /// Whether the device is a bridge that passes the range on to its children.
+    pub fn is_produced(self) -> bool {
+        self.is_produced
+    }
+}
+
+/// Whether an address space resource describes memory (and not IO ports or bus numbers).
+fn is_memory_range(common: &uacpi_resource_address_common) -> bool {
+    u32::from(common.type_) == uacpi_sys::UACPI_RANGE_MEMORY
+}
+
+fn is_produced(common: &uacpi_resource_address_common) -> bool {
+    u32::from(common.direction) == uacpi_sys::UACPI_PRODUCER
+}
+
 /// A single resource of a [`Resources`] list.
 pub enum Resource<'a> {
     Irq(Irq<'a>),
     ExtendedIrq(ExtendedIrq<'a>),
     Io(Io<'a>),
     FixedIo(FixedIo<'a>),
+    Memory(Memory),
     /// A resource of a type that we do not wrap yet, i.e., a UACPI_RESOURCE_TYPE_* value.
     Other(uacpi_resource_type),
 }
@@ -229,6 +272,50 @@ impl<'a> Iterator for ResourceIter<'a> {
                 uacpi_sys::UACPI_RESOURCE_TYPE_FIXED_IO => Resource::FixedIo(FixedIo {
                     io: &*payload.cast::<uacpi_resource_fixed_io>(),
                 }),
+                uacpi_sys::UACPI_RESOURCE_TYPE_FIXED_MEMORY32 => {
+                    let memory = &*payload.cast::<uacpi_resource_fixed_memory32>();
+                    Resource::Memory(Memory {
+                        address: memory.address.into(),
+                        length: memory.length.into(),
+                        translation_offset: 0,
+                        is_produced: false,
+                    })
+                }
+                uacpi_sys::UACPI_RESOURCE_TYPE_MEMORY32 => {
+                    let memory = &*payload.cast::<uacpi_resource_memory32>();
+                    Resource::Memory(Memory {
+                        address: memory.minimum.into(),
+                        length: memory.length.into(),
+                        translation_offset: 0,
+                        is_produced: false,
+                    })
+                }
+                uacpi_sys::UACPI_RESOURCE_TYPE_ADDRESS32 => {
+                    let range = &*payload.cast::<uacpi_resource_address32>();
+                    if is_memory_range(&range.common) {
+                        Resource::Memory(Memory {
+                            address: range.minimum.into(),
+                            length: range.address_length.into(),
+                            translation_offset: range.translation_offset.into(),
+                            is_produced: is_produced(&range.common),
+                        })
+                    } else {
+                        Resource::Other(type_)
+                    }
+                }
+                uacpi_sys::UACPI_RESOURCE_TYPE_ADDRESS64 => {
+                    let range = &*payload.cast::<uacpi_resource_address64>();
+                    if is_memory_range(&range.common) {
+                        Resource::Memory(Memory {
+                            address: range.minimum,
+                            length: range.address_length,
+                            translation_offset: range.translation_offset,
+                            is_produced: is_produced(&range.common),
+                        })
+                    } else {
+                        Resource::Other(type_)
+                    }
+                }
                 _ => Resource::Other(type_),
             }
         };

@@ -221,11 +221,6 @@ impl PciBusResource {
         self.is_host_mmio
     }
 
-    pub fn remaining(&self) -> u64 {
-        let used: u64 = self.used.iter().map(|&(base, end)| end - base).sum();
-        self.size - used
-    }
-
     /// Marks a range of bus addresses as used. The range may exceed the resource.
     pub fn reserve(&mut self, base: u64, size: u64) {
         let mut end = base_end(base, size).min(self.base + self.size);
