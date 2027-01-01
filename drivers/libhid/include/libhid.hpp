@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <memory>
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
@@ -156,11 +157,22 @@ enum class [[nodiscard]] HidError {
 	malformedReport,
 };
 
+namespace handler::touchpad {
+	struct TouchpadHandler;
+} // namespace handler::touchpad
+
 struct HidDevice {
-	HidDevice(uint16_t vendorId, uint16_t deviceId)
-	: _vendorId{vendorId}, _deviceId{deviceId} {}
+	HidDevice(uint16_t vendorId, uint16_t deviceId);
+
+	~HidDevice();
 
 	std::expected<void, HidError> parseReportDescriptor(const uint8_t *p, const uint8_t *limit);
+
+	bool isTouchpad() const;
+
+	// Call this after switching a touchpad to touchpad mode, but before setupEventDevice().
+	// Touchpads usually also emulate a mouse; that emulation is ignored in touchpad mode.
+	void enableTouchpad();
 
 	// Creates the evdev device. All report descriptors must be parsed already.
 	void setupEventDevice(std::string name, uint16_t busType);
@@ -171,6 +183,9 @@ struct HidDevice {
 
 	// Translates a report (that starts with the report ID if the device uses them) to events.
 	std::expected<void, HidError> handleReport(const uint8_t *data, size_t length);
+
+	// Releases all contacts of a touchpad, e.g., if it stopped sending reports.
+	void releaseContacts();
 
 	// Returns nullptr if the device does not have the feature.
 	const FeatureField *findFeature(uint16_t usagePage, uint16_t usageId) const;
@@ -197,7 +212,12 @@ struct HidDevice {
 	bool usesReportIds = false;
 
 private:
+	void setupElements_();
+
 	std::shared_ptr<libevbackend::EventDevice> _eventDev;
+
+	// Only set in touchpad mode.
+	std::unique_ptr<handler::touchpad::TouchpadHandler> touchpad_;
 
 	// Values of the elements of the current report.
 	std::vector<std::pair<bool, int32_t>> values_;

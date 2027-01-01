@@ -13,6 +13,7 @@
 #include <libhid.hpp>
 
 #include "handler/multitouch.hpp"
+#include "handler/touchpad.hpp"
 #include "quirks.hpp"
 #include "spec.hpp"
 
@@ -973,22 +974,32 @@ size_t HidDevice::featureReportSize(uint8_t reportId) const {
 	return it == featureReportBits.end() ? 0 : (it->second + 7) / 8;
 }
 
+HidDevice::HidDevice(uint16_t vendorId, uint16_t deviceId)
+: _vendorId{vendorId}, _deviceId{deviceId} {}
+
+HidDevice::~HidDevice() = default;
+
+bool HidDevice::isTouchpad() const {
+	return handler::touchpad::TouchpadHandler::create(elements) != nullptr;
+}
+
+void HidDevice::enableTouchpad() {
+	touchpad_ = handler::touchpad::TouchpadHandler::create(elements);
+}
+
+void HidDevice::releaseContacts() {
+	if(touchpad_)
+		touchpad_->releaseContacts(*_eventDev);
+}
+
 void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
 	_eventDev = std::make_shared<libevbackend::EventDevice>(std::move(name),
 		busType, _vendorId, _deviceId);
 
-	// Report supported input codes to the evdev core.
-	for(auto &[_, report] : elements) {
-		for(size_t i = 0; i < report.size(); i++) {
-			auto element = &report[i];
-			setupInputTranslation(_eventDev, element);
-			if(element->inputType < 0)
-				continue;
-			if(element->inputType == EV_ABS)
-				_eventDev->setAbsoluteDetails(element->inputCode,
-						element->logicalMin, element->logicalMax);
-			_eventDev->enableEvent(element->inputType, element->inputCode);
-		}
+	if(touchpad_) {
+		touchpad_->setup(*_eventDev);
+	}else{
+		setupElements_();
 	}
 
 	if(logFields)
@@ -1010,6 +1021,22 @@ void HidDevice::setupEventDevice(std::string name, uint16_t busType) {
 		}));
 }
 
+void HidDevice::setupElements_() {
+	// Report supported input codes to the evdev core.
+	for(auto &[_, report] : elements) {
+		for(size_t i = 0; i < report.size(); i++) {
+			auto element = &report[i];
+			setupInputTranslation(_eventDev, element);
+			if(element->inputType < 0)
+				continue;
+			if(element->inputType == EV_ABS)
+				_eventDev->setAbsoluteDetails(element->inputCode,
+						element->logicalMin, element->logicalMax);
+			_eventDev->enableEvent(element->inputType, element->inputCode);
+		}
+	}
+}
+
 std::expected<void, HidError> HidDevice::handleReport(const uint8_t *data, size_t length) {
 	std::fill(values_.begin(), values_.end(), std::pair<bool, int32_t>{false, 0});
 	auto report_id_or_error = interpret(fields, data, length, values_, usesReportIds);
@@ -1024,6 +1051,11 @@ std::expected<void, HidError> HidDevice::handleReport(const uint8_t *data, size_
 						<< ", usageId: 0x" << std::hex << elements.at(report_id)[i].usageId << std::dec
 						<< ", value: " << values_[i].second << std::endl;
 		std::cout << std::endl;
+	}
+
+	if(touchpad_) {
+		touchpad_->handleReport(*_eventDev, report_id, values_);
+		return {};
 	}
 
 	for(auto &h : handlers) {

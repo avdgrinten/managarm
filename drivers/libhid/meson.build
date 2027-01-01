@@ -4,6 +4,7 @@ src = files(
 	'src/hid.cpp',
 	'src/quirks.cpp',
 	'src/handler/multitouch.cpp',
+	'src/handler/touchpad.cpp',
 	'src/quirks/wacom.cpp',
 )
 

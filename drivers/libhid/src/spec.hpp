@@ -33,6 +33,7 @@ namespace genericDesktop {
 } // namespace genericDesktop
 
 namespace digitizers {
+	constexpr int touchpad = 0x05;
 	constexpr int finger = 0x22;
 	constexpr int tipSwitch = 0x42;
 	constexpr int touchValid = 0x47;
