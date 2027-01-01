@@ -21,6 +21,10 @@ pub trait Attribute: Send + Sync {
         false
     }
 
+    fn mode(&self) -> i32 {
+        if self.writable() { 0o644 } else { 0o444 }
+    }
+
     fn size(&self) -> u64 {
         // Some files report actual sizes but most files default to page size.
         4096
@@ -41,6 +45,7 @@ pub trait Attribute: Send + Sync {
 pub struct StaticAttribute {
     data: Vec<u8>,
     size: u64,
+    mode: i32,
 }
 
 impl StaticAttribute {
@@ -48,6 +53,7 @@ impl StaticAttribute {
         Arc::new(Self {
             data: data.into(),
             size: 4096,
+            mode: 0o444,
         })
     }
 
@@ -57,12 +63,27 @@ impl StaticAttribute {
         Arc::new(Self {
             size: data.len() as u64,
             data,
+            mode: 0o444,
+        })
+    }
+
+    /// Like [`Self::new_sized`], but only root may read the attribute.
+    pub fn new_root_only(data: impl Into<Vec<u8>>) -> Arc<Self> {
+        let data = data.into();
+        Arc::new(Self {
+            size: data.len() as u64,
+            data,
+            mode: 0o400,
         })
     }
 }
 
 #[async_trait(?Send)]
 impl Attribute for StaticAttribute {
+    fn mode(&self) -> i32 {
+        self.mode
+    }
+
     fn size(&self) -> u64 {
         self.size
     }
@@ -318,7 +339,7 @@ impl fs::server::Node for SysfsNode {
             },
             NodeKind::Attribute { attr } => fs::server::NodeStats {
                 num_links: 1,
-                mode: if attr.writable() { 0o644 } else { 0o444 },
+                mode: attr.mode(),
                 file_size: attr.size(),
                 ..Default::default()
             },

@@ -6,6 +6,7 @@
 //! rest of the subsystem. Each loop owns what its entities installed.
 
 pub mod acpi;
+pub mod acpi_tables;
 pub mod block;
 pub mod dmi;
 pub mod drm;

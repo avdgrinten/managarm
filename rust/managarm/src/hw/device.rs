@@ -20,6 +20,15 @@ pub struct BatteryState {
     pub voltage_min_design: Option<u64>,
 }
 
+/// An installed ACPI table.
+#[derive(Debug, Clone)]
+pub struct AcpiTable {
+    /// Whether AML loaded the table, as opposed to the firmware providing it at boot.
+    pub dynamic: bool,
+    /// The bytes of the table, header included.
+    pub data: Vec<u8>,
+}
+
 /// A device tree property: its name and raw value.
 #[derive(Debug, Clone)]
 pub struct DtProperty {
@@ -247,6 +256,22 @@ impl Device {
                 data: property.data().to_vec(),
             })
             .collect())
+    }
+
+    /// Returns the index-th installed ACPI table, or OutOfBounds past the last one.
+    pub async fn get_acpi_table(&self, index: usize) -> Result<AcpiTable> {
+        let response: bindings::GetAcpiTableResponse = self
+            .request_tailed(&bindings::GetAcpiTableRequest::new(index as u64))
+            .await?;
+
+        if response.error() == bindings::Errors::Success {
+            Ok(AcpiTable {
+                dynamic: response.dynamic() != 0,
+                data: response.data().to_vec(),
+            })
+        } else {
+            Err(Error::from(response.error()))
+        }
     }
 
     pub async fn enable_busmaster(&self) -> Result<()> {

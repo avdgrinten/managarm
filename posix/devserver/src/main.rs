@@ -65,6 +65,7 @@ fn start_discovery(model: Arc<Model>) {
     spawn_subsystem!("tty", subsystem::tty::run);
     spawn_subsystem!("generic", subsystem::generic::run);
     spawn_subsystem!("dmi", subsystem::dmi::run);
+    spawn_subsystem!("acpi_tables", subsystem::acpi_tables::run);
     #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
     spawn_subsystem!("dt", subsystem::dt::run);
 }

@@ -6,6 +6,13 @@ use zerocopy::FromBytes;
 
 use super::{Error, Result};
 
+/// Wraps uacpi_table_count(). AML may install further tables at any time.
+pub fn table_count() -> usize {
+    // SAFETY: uACPI only reads the size of its table array. It does so without taking the table
+    // lock, but the array never shrinks and its entries are only accessed with the lock held.
+    unsafe { uacpi_sys::uacpi_table_count() }
+}
+
 /// A reference to an ACPI table, i.e., a table that uACPI keeps mapped for us.
 pub struct Table {
     table: uacpi_sys::uacpi_table,
@@ -33,6 +40,26 @@ impl Table {
         Ok(Some(table))
     }
 
+    /// Wraps uacpi_table_get_by_index().
+    pub fn get_by_index(index: usize) -> Result<Table> {
+        let mut table = uacpi_sys::uacpi_table::default();
+        // SAFETY: uACPI only writes to the table.
+        let status = unsafe { uacpi_sys::uacpi_table_get_by_index(index, &mut table) };
+        super::check("uacpi_table_get_by_index", status)?;
+        Ok(Table { table })
+    }
+
+    /// Returns whether AML loaded the table, as opposed to the firmware providing it at
+    /// boot. Wraps uacpi_table_info_get_by_index().
+    pub fn is_dynamic(&self) -> Result<bool> {
+        let mut info = uacpi_sys::uacpi_table_info::default();
+        // SAFETY: uACPI only writes to the info.
+        let status =
+            unsafe { uacpi_sys::uacpi_table_info_get_by_index(self.table.index, &mut info) };
+        super::check("uacpi_table_info_get_by_index", status)?;
+        Ok(u32::from(info.origin) == uacpi_sys::UACPI_TABLE_ORIGIN_FIRMWARE_VIRTUAL)
+    }
+
     fn hdr(&self) -> *const acpi_sdt_hdr {
         // SAFETY: the union only holds different representations of the same pointer.
         unsafe { self.table.__bindgen_anon_1.hdr }
@@ -46,7 +73,8 @@ impl Table {
         let (hdr, _) = acpi_sdt_hdr::read_from_prefix(header)
             .expect("sif: slice of an ACPI table header is too small");
 
-        // SAFETY: the table stays mapped for as long as we hold our reference to it.
+        // SAFETY: the table stays mapped for as long as we hold our reference to it. Only the FACS
+        // may change meanwhile (global lock, waking vectors); callers have to tolerate stale values.
         unsafe { slice::from_raw_parts(self.hdr().cast::<u8>(), hdr.length as usize) }
     }
 
@@ -62,7 +90,7 @@ impl Table {
 impl Drop for Table {
     /// Wraps uacpi_table_unref().
     fn drop(&mut self) {
-        // SAFETY: we drop the only reference that we took in find_by_signature().
+        // SAFETY: we drop the only reference that we took when looking up the table.
         unsafe { uacpi_sys::uacpi_table_unref(&mut self.table) };
     }
 }

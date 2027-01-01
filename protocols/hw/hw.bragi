@@ -279,3 +279,18 @@ head(128):
 	int8 iommu_active;
 	int8 dma_coherent;
 }
+
+message GetAcpiTableRequest 38 {
+head(128):
+	uint64 index;
+}
+
+message GetAcpiTableResponse 39 {
+head(128):
+	Errors error;
+	// Whether AML loaded the table, as opposed to the firmware providing it at boot.
+	int8 dynamic;
+
+tail:
+	byte[] data;
+}
