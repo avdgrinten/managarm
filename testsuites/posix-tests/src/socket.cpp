@@ -1032,3 +1032,50 @@ DEFINE_TEST(socket_credentials_not_attached, ([] {
 	close(fds[0]);
 	close(fds[1]);
 }));
+
+DEFINE_TEST(socket_accept_seqpacket, ([] {
+	struct sockaddr_un addr{AF_UNIX, "/tmp/accept-seqpacket"};
+	unlink(addr.sun_path);
+	int s = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	assert(s >= 0);
+	int ret = bind(s, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+	ret = listen(s, 1);
+	assert(!ret);
+
+	int c = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+	assert(c >= 0);
+	ret = connect(c, reinterpret_cast<const struct sockaddr *>(&addr), sizeof(addr));
+	assert(!ret);
+	int a = accept(s, nullptr, nullptr);
+	assert(a >= 0);
+
+	int type;
+	socklen_t typeSize = sizeof(type);
+	ret = getsockopt(a, SOL_SOCKET, SO_TYPE, &type, &typeSize);
+	assert(!ret);
+	assert(type == SOCK_SEQPACKET);
+
+	// Both ends preserve message boundaries and discard the part of a packet that does not fit.
+	const int allDirections[][2] = {{c, a}, {a, c}};
+	for(auto [from, to] : allDirections) {
+		ssize_t n = send(from, "abcd", 4, 0);
+		assert(n == 4);
+		n = send(from, "ef", 2, 0);
+		assert(n == 2);
+
+		char buf[8];
+		n = recv(to, buf, 3, 0);
+		assert(n == 3 && !memcmp(buf, "abc", 3));
+		n = recv(to, buf, sizeof(buf), 0);
+		assert(n == 2 && !memcmp(buf, "ef", 2));
+	}
+
+	close(c);
+	char buf;
+	ssize_t n = recv(a, &buf, 1, 0);
+	assert(!n);
+	close(a);
+	close(s);
+	unlink(addr.sun_path);
+}));
