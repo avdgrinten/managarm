@@ -764,6 +764,7 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 		case 0xB0:
 			if(logDescriptorParser)
 				printf("usb-hid:     Feature: 0x%x\n", data);
+			local = LocalState();
 			break;
 
 		case 0x80:
