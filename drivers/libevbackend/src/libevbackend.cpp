@@ -523,6 +523,10 @@ void EventDevice::emitEvent(int type, int code, int value) {
 		return _absoluteSlots[ABS_MT_SLOT].value;
 	};
 
+	// Like Linux, do not report frames without any changes.
+	if(type == EV_SYN && code == SYN_REPORT && _staged.empty())
+		return;
+
 	// Filter out events that do not update the device state.
 	if(type == EV_KEY && getBit(_currentKeys.data(), _currentKeys.size(), code) == value)
 		return;
