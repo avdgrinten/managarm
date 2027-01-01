@@ -16,8 +16,8 @@ use crate::{EXPECT_LOCK, leak};
 
 use super::discover::add_root_bus;
 use super::{
-    IrqIndex, IrqPin, PciBus, PciBusResource, PciError, PciIrqRouter, RouterState, RoutingEntry,
-    RoutingModel, config, system_irq,
+    IrqIndex, IrqPin, PciBus, PciBusResource, PciEntity, PciError, PciIrqRouter, RouterState,
+    RoutingEntry, RoutingModel, config, system_irq,
 };
 
 /// The ACPI node of a host bridge, which is published next to its root bus.
@@ -382,6 +382,20 @@ fn build_routing(
     }
 
     state.routing_model = RoutingModel::RootTable;
+}
+
+fn adr_of(entity: &PciEntity) -> u64 {
+    (u64::from(entity.slot) << 16) | u64::from(entity.function)
+}
+
+/// Returns the ACPI node that describes a PCI function.
+pub fn find_node_of_entity(aml: Aml, entity: &PciEntity) -> Option<NamespaceNode> {
+    let bus = entity.parent_bus;
+    let bus_node = match bus.associated_bridge {
+        Some(bridge) => find_node_of_entity(aml, &bridge.entity)?,
+        None => bus.host_bridge.get()?.node,
+    };
+    find_function_node(aml, bus_node, adr_of(entity))
 }
 
 /// Searches the child of a PCI bus node that describes the function with the given _ADR.

@@ -4,6 +4,7 @@ pub mod discover;
 pub mod dtb;
 pub mod error;
 pub mod iommu;
+pub mod power;
 pub mod quirks;
 pub mod quirks_rpi4;
 pub mod serve;
@@ -931,6 +932,9 @@ pub struct PciDevice {
     pub msi_index: AtomicI32,
     pub msi_enabled: AtomicBool,
     pub msi_installed: AtomicBool,
+
+    /// Held while the device transitions to another power state.
+    pub power_transition: async_lock::Mutex<()>,
 }
 
 impl PciDevice {
@@ -964,6 +968,7 @@ impl PciDevice {
             msi_index: AtomicI32::new(-1),
             msi_enabled: AtomicBool::new(false),
             msi_installed: AtomicBool::new(false),
+            power_transition: async_lock::Mutex::new(()),
         })
     }
 

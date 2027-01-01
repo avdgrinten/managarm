@@ -43,6 +43,9 @@ pub enum PciError {
         source: hel::Error,
     },
 
+    #[error("the device remains in D{state} instead of D0")]
+    PowerTransition { state: u16 },
+
     #[error("the host bridge is not supported")]
     UnsupportedHostBridge,
 
