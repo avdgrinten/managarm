@@ -107,6 +107,8 @@ struct Element {
 	uint16_t usagePage;
 	int32_t logicalMin;
 	int32_t logicalMax;
+	// Logical units per millimeter, zero if unknown.
+	int resolution = 0;
 	uint8_t reportId;
 	bool isAbsolute;
 	// The main item's Relative flag; unlike isAbsolute, this is also set for array items.

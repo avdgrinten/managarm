@@ -1,3 +1,5 @@
+#include <climits>
+#include <cmath>
 #include <format>
 #include <iostream>
 #include <numeric>
@@ -542,9 +544,40 @@ struct GlobalState {
 	std::optional<unsigned int> reportSize;
 	std::optional<uint8_t> reportId;
 	std::optional<unsigned int> reportCount;
-	std::optional<int> physicalMin;
-	std::optional<int> physicalMax;
+	std::optional<std::pair<int32_t, uint32_t>> physicalMin;
+	std::optional<std::pair<int32_t, uint32_t>> physicalMax;
+	uint32_t unit = 0;
+	int unitExponent = 0;
 };
+
+// Returns the number of logical units per millimeter, or zero if the device does not report it.
+int computeResolution(const GlobalState &global, int64_t logicalMin, int64_t logicalMax) {
+	// Only handle lengths, i.e., units that solely consist of a system and a length exponent of one.
+	constexpr uint32_t centimeters = 0x11;
+	constexpr uint32_t inches = 0x13;
+	double unitInMm;
+	if(global.unit == centimeters) {
+		unitInMm = 10.0;
+	}else if(global.unit == inches) {
+		unitInMm = 25.4;
+	}else{
+		return 0;
+	}
+
+	if(!global.physicalMin || !global.physicalMax)
+		return 0;
+	int64_t physicalMin = global.physicalMin->first;
+	int64_t physicalMax = physicalMin < 0
+			? int64_t{global.physicalMax->first} : int64_t{global.physicalMax->second};
+	if(physicalMax <= physicalMin || logicalMax <= logicalMin)
+		return 0;
+
+	auto size = (physicalMax - physicalMin) * std::pow(10.0, global.unitExponent) * unitInMm;
+	auto resolution = (logicalMax - logicalMin) / size;
+	if(resolution > INT_MAX)
+		return 0;
+	return std::lround(resolution);
+}
 
 std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p, const uint8_t *limit) {
 	LocalState local;
@@ -647,6 +680,7 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 				element.usagePage = global.usagePage.value();
 				element.logicalMin = field.dataMin;
 				element.logicalMax = field.dataMax;
+				element.resolution = computeResolution(global, field.dataMin, field.dataMax);
 				element.isAbsolute = !relative;
 				element.isRelative = relative;
 				// track the number of elements previously encountered with the usage (page+ID)
@@ -800,13 +834,13 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 		case 0x44:
 			if(logDescriptorParser)
 				printf("usb-hid:     Physical Maximum: 0x%x\n", data);
-			global.physicalMax = data;
+			global.physicalMax = std::make_pair(size ? signExtend(data, size * 8) : 0, data);
 			break;
 
 		case 0x34:
 			if(logDescriptorParser)
 				printf("usb-hid:     Physical Minimum: 0x%x\n", data);
-			global.physicalMin = data;
+			global.physicalMin = std::make_pair(size ? signExtend(data, size * 8) : 0, data);
 			break;
 
 		case 0x24:
@@ -844,11 +878,14 @@ std::expected<void, HidError> HidDevice::parseReportDescriptor(const uint8_t *p,
 		case 0x54:
 			if(logDescriptorParser)
 				printf("usb-hid:     Unit exponent: %d\n", data);
+			// The exponent is a signed nibble.
+			global.unitExponent = signExtend(data & 0xF, 4);
 			break;
 
 		case 0x64:
 			if(logDescriptorParser)
 				printf("usb-hid:     Units: 0x%02x\n", data);
+			global.unit = data;
 			break;
 
 		// Local items
