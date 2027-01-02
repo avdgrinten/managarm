@@ -198,7 +198,8 @@ async::result<void> serveRequests(std::shared_ptr<Process> self,
 			managarm::posix::TimerCreateRequest,
 			managarm::posix::TimerSetRequest,
 			managarm::posix::TimerGetRequest,
-			managarm::posix::TimerDeleteRequest
+			managarm::posix::TimerDeleteRequest,
+			managarm::posix::ClockSetRequest
 		>(self->posixLane(), HandleThreadRequest{}, self, generation);
 
 		if(!res) {

@@ -289,4 +289,47 @@ HandleRequest::operator()(managarm::posix::TimerDeleteRequest &&req,
 	co_return {};
 }
 
+async::result<std::expected<void, DispatchError>>
+HandleRequest::operator()(managarm::posix::ClockSetRequest &&req,
+		helix::BorrowedDescriptor conversation, bragi::preamble preamble,
+		std::shared_ptr<Process> self, std::shared_ptr<Generation>) {
+	id = preamble.id();
+	logBragiRequest(req);
+
+	logRequest(logRequests, self, "CLOCK_SET", "clockid={} value={}.{:09d}s",
+		req.clockid(), req.secs(), req.nanos());
+
+	int64_t realtime;
+	if(req.clockid() != CLOCK_REALTIME
+			|| req.nanos() < 0 || req.nanos() >= 1'000'000'000
+			|| __builtin_mul_overflow(req.secs(), int64_t{1'000'000'000}, &realtime)
+			|| __builtin_add_overflow(realtime, req.nanos(), &realtime)) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ClockSetResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
+		co_return {};
+	}
+
+	if(!self->threadGroup()->isRoot()) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ClockSetResponse>(conversation, managarm::posix::Errors::INSUFFICIENT_PERMISSION));
+		co_return {};
+	}
+
+	if(!(co_await clk::setRealtimeNanos(realtime))) {
+		FRG_CO_TRY(co_await sendErrorResponse<managarm::posix::ClockSetResponse>(conversation, managarm::posix::Errors::ILLEGAL_ARGUMENTS));
+		co_return {};
+	}
+	posix::notifyRealtimeSet();
+
+	managarm::posix::ClockSetResponse resp;
+	resp.set_error(managarm::posix::Errors::SUCCESS);
+
+	auto [send_resp] = co_await helix_ng::exchangeMsgs(
+		conversation,
+		helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+	);
+
+	FRG_CO_TRY(checkClientIpc(send_resp.error()));
+	logBragiReply(resp);
+	co_return {};
+}
+
 } // namespace requests
