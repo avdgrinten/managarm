@@ -712,6 +712,10 @@ async::result<void> setupDevice(mbus_ng::Entity hwEntity) {
 	std::cout << "gfx/vmware: setting up the device" << std::endl;
 
 	protocols::hw::Device pci_device((co_await hwEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await pci_device.enterD0(); !outcome) {
+		std::cout << "gfx/vmware: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await pci_device.getPciInfo();
 
 	assert(info.barInfo[0].ioType == protocols::hw::IoType::kIoTypePort);

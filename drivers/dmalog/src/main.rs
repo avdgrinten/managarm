@@ -244,6 +244,7 @@ fn read_tag(mmio: &IoMemSpace) -> String {
 
 async fn bind_device(entity: mbus::Entity) -> Result<()> {
     let hw_device = hw::Device::new(entity.get_remote_lane().await?);
+    hw_device.enter_d0().await?;
     let info = hw_device.get_pci_info().await?;
     let bar_info = info.bar_info()[0];
     ensure!(

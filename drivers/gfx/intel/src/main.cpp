@@ -558,6 +558,10 @@ void Controller::relinquishVga() {
 
 async::detached bindController(mbus_ng::Entity hwEntity) {
 	protocols::hw::Device device((co_await hwEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await device.enterD0(); !outcome) {
+		std::cout << "gfx/intel: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await device.getPciInfo();
 	assert(info.barInfo[0].ioType == protocols::hw::IoType::kIoTypeMemory);
 	assert(info.barInfo[2].ioType == protocols::hw::IoType::kIoTypeMemory);

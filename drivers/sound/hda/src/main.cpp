@@ -40,6 +40,10 @@ async::detached handleIrqs(helix::BorrowedDescriptor irq, UhdaIrqHandlerFn fn, v
 async::detached bindController(mbus_ng::Entity entity) {
 	protocols::hw::Device dev{(co_await entity.getRemoteLane()).unwrap()};
 
+	if(auto outcome = co_await dev.enterD0(); !outcome) {
+		std::cout << "sound/hda: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await dev.getPciInfo();
 	co_await dev.enableBusmaster();
 	co_await dev.enableDma(false);

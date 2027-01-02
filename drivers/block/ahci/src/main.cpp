@@ -18,6 +18,10 @@ std::unordered_set<int64_t> boundControllers;
 
 async::detached bindController(mbus_ng::Entity hwEntity) {
 	protocols::hw::Device device((co_await hwEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await device.enterD0(); !outcome) {
+		std::cout << "block/ahci: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await device.getPciInfo();
 
 	auto& ahciBarInfo = info.barInfo[5];
