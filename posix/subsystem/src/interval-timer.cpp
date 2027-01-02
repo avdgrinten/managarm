@@ -21,24 +21,22 @@ async::detached IntervalTimer::arm(std::shared_ptr<IntervalTimer> timer) {
 	if(!timer->initial_ && !timer->interval_)
 		co_return;
 
-	if(timer->initial_) {
-		bool awaited = co_await helix::sleepUntil(timer->nextExpiration_, timer->cancelEvt_);
-
-		timer->raise(awaited);
-		if(!awaited)
-			co_return;
-	}
-
-	if(!timer->interval_)
-		co_return timer->expired();
-
 	while(true) {
-		timer->nextExpiration_ = add_sat(timer->nextExpiration_, timer->interval_);
-		auto awaited = co_await helix::sleepUntil(timer->nextExpiration_, timer->cancelEvt_);
-
-		timer->raise(awaited);
-		if(!awaited)
+		if(!(co_await helix::sleepUntil(timer->nextExpiration_, timer->cancelEvt_)))
 			co_return;
+
+		if(!timer->interval_) {
+			timer->raise(1);
+			co_return timer->expired();
+		}
+
+		uint64_t expiration = timer->nextExpiration_;
+		uint64_t now = helix::getClock();
+		uint64_t expirations = 1;
+		if(now > expiration)
+			expirations += (now - expiration) / timer->interval_;
+		timer->nextExpiration_ = add_sat(expiration, expirations * timer->interval_);
+		timer->raise(expirations);
 	}
 }
 

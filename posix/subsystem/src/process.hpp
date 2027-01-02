@@ -1345,10 +1345,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 		IntervalTimer(std::weak_ptr<Process> process, uint64_t initial, uint64_t interval)
 			: posix::IntervalTimer(initial, interval), process_{process} {}
 
-		void raise(bool success) override {
-			if(!success)
-				return;
-
+		void raise(uint64_t) override {
 			auto proc_lock = process_.lock();
 			if(proc_lock)
 				proc_lock->threadGroup()->issueThreadGroupSignal(SIGALRM, {});
@@ -1377,10 +1374,7 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 			: posix::IntervalTimer(initial, interval), process_{proc},
 			tid{tid}, signo{signo}, timerId{timerId} {}
 
-		void raise(bool success) override {
-			if(!success)
-				return;
-
+		void raise(uint64_t) override {
 			if(tid) {
 				auto proc = process_.lock();
 				if(!proc) {

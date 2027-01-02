@@ -24,9 +24,9 @@ struct IntervalTimer {
 		cancelEvt_.cancel();
 	}
 
-	// Called when the timer expires. The success argument indicates whether the timer
-	// expired (true) or if the wait was cancelled (false).
-	virtual void raise(bool success) = 0;
+	// Called when the timer expires. The argument is the number of expirations since the last call;
+	// it is greater than one if intervals were missed.
+	virtual void raise(uint64_t expirations) = 0;
 
 	// Called after final timer expiration.
 	virtual void expired() = 0;

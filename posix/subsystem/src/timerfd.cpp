@@ -38,16 +38,16 @@ private:
 			assert(file_.lock()->kind() == FileKind::timerfd);
 		}
 
-		void raise(bool success) override {
+		void raise(uint64_t expirations) override {
 			auto f = smarter::static_pointer_cast<OpenFile>(file_.lock());
-			if(!f || !success)
+			if(!f)
 				return;
 
 			{
 				std::lock_guard lock{f->mutex_};
 				if(f->_activeTimer.get() != this)
 					return;
-				f->_expirations++;
+				f->_expirations += expirations;
 				f->_theSeq++;
 			}
 			f->_seqBell.raise();
