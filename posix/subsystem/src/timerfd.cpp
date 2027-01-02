@@ -6,6 +6,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
+#include <unordered_map>
+#include <vector>
 
 #include <async/result.hpp>
 #include <async/recurring-event.hpp>
@@ -29,6 +31,11 @@
 namespace {
 
 bool logTimerfd = false;
+
+// Protects cancelOnSetFiles. Leaf lock.
+std::mutex cancelOnSetMutex;
+// Files that used TFD_TIMER_CANCEL_ON_SET at least once.
+std::unordered_map<File *, smarter::weak_ptr<File>> cancelOnSetFiles;
 
 struct OpenFile : FileWithDefaults {
 private:
@@ -85,7 +92,8 @@ public:
 	}
 
 	~OpenFile() override {
-		// Nothing to do here.
+		std::lock_guard lock{cancelOnSetMutex};
+		cancelOnSetFiles.erase(this);
 	}
 
 	void handleClose() override {
@@ -106,18 +114,24 @@ public:
 			co_return std::unexpected{Error::illegalArguments};
 
 		std::unique_lock lock{mutex_};
-		if(!_expirations && nonBlock_)
+		if(!_isReadable() && nonBlock_)
 			co_return std::unexpected{Error::wouldBlock};
 
-		while(!_expirations) {
+		while(!_isReadable()) {
 			lock.unlock();
 			auto result = co_await _seqBell.async_wait_if([&] {
 				std::lock_guard lock{mutex_};
-				return !_expirations;
+				return !_isReadable();
 			}, ct);
 			if (!result)
 				co_return std::unexpected{Error::interrupted};
 			lock.lock();
+		}
+
+		if(_canceled) {
+			_canceled = false;
+			_expirations = 0;
+			co_return std::unexpected{Error::canceled};
 		}
 
 		memcpy(data, &_expirations, sizeof(uint64_t));
@@ -166,7 +180,7 @@ public:
 	async::result<frg::expected<Error, PollStatusResult>>
 	pollStatus(Process *) override {
 		std::lock_guard lock{mutex_};
-		co_return PollStatusResult(_theSeq, _expirations ? EPOLLIN : 0);
+		co_return PollStatusResult(_theSeq, _isReadable() ? EPOLLIN : 0);
 	}
 
 	async::result<int> getFileFlags() override {
@@ -238,8 +252,15 @@ public:
 	}
 
 	// Returns the previous setting in oldInitial and oldInterval.
-	void setTime(bool relative, const timespec initial, const timespec interval,
+	void setTime(bool relative, bool cancelOnSet, const timespec initial, const timespec interval,
 			timespec &oldInitial, timespec &oldInterval) {
+		// Setting the clock only affects absolute timers.
+		cancelOnSet = cancelOnSet && !relative && _clock == CLOCK_REALTIME;
+		if(cancelOnSet) {
+			std::lock_guard lock{cancelOnSetMutex};
+			cancelOnSetFiles.insert_or_assign(this, weakFile());
+		}
+
 		uint64_t initialNanos = 0;
 		uint64_t intervalNanos = 0;
 
@@ -259,6 +280,10 @@ public:
 			oldTimer = std::exchange(_activeTimer, newTimer);
 			// Pending expirations belong to the old setting, so disarming must drop them too.
 			_expirations = 0;
+			_cancelOnSet = cancelOnSet;
+			// Linux reports pending cancellations from timerfd_settime(), we report them on the next read().
+			if(!cancelOnSet)
+				_canceled = false;
 		}
 
 		timeOf(oldTimer.get(), oldInitial, oldInterval);
@@ -277,7 +302,23 @@ public:
 		timeOf(timer.get(), initial, interval);
 	}
 
+	void realtimeWasSet() {
+		{
+			std::lock_guard lock{mutex_};
+			if(!_cancelOnSet)
+				return;
+			_canceled = true;
+			_theSeq++;
+		}
+		_seqBell.raise();
+	}
+
 private:
+	// Must be called with mutex_ held.
+	bool _isReadable() {
+		return _expirations || _canceled;
+	}
+
 	static void timeOf(Timer *timer, timespec &initial, timespec &interval) {
 		if(timer) {
 			uint64_t initialNanos = 0;
@@ -313,6 +354,14 @@ private:
 	// Protected by mutex_.
 	uint64_t _expirations;
 
+	// Whether setting CLOCK_REALTIME cancels the timer.
+	// Protected by mutex_.
+	bool _cancelOnSet = false;
+
+	// Whether the next read() fails since CLOCK_REALTIME was set.
+	// Protected by mutex_.
+	bool _canceled = false;
+
 	// Protected by mutex_.
 	uint64_t _theSeq;
 	async::recurring_event _seqBell;
@@ -336,12 +385,29 @@ void setTime(File *file, int flags, struct timespec initial, struct timespec int
 				<< ", interval: " << interval.tv_sec << " + " << interval.tv_nsec << std::endl;
 
 	auto timerfd = static_cast<OpenFile *>(file);
-	timerfd->setTime(!(flags & TFD_TIMER_ABSTIME), initial, interval, oldInitial, oldInterval);
+	timerfd->setTime(!(flags & TFD_TIMER_ABSTIME), flags & TFD_TIMER_CANCEL_ON_SET,
+			initial, interval, oldInitial, oldInterval);
 }
 
 void getTime(File *file, timespec &initial, timespec &interval) {
 	auto timerfd = static_cast<OpenFile *>(file);
 	timerfd->getTime(initial, interval);
+}
+
+void notifyRealtimeSet() {
+	// Destructing a file takes cancelOnSetMutex, so the references must outlive the lock.
+	std::vector<smarter::shared_ptr<File>> files;
+	{
+		std::lock_guard lock{cancelOnSetMutex};
+		// NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order): The order does not matter.
+		for(auto &[_, weak] : cancelOnSetFiles) {
+			if(auto file = weak.lock(); file)
+				files.push_back(std::move(file));
+		}
+	}
+
+	for(auto &file : files)
+		static_cast<OpenFile *>(file.get())->realtimeWasSet();
 }
 
 } // namespace timerfd

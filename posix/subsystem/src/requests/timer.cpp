@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "../timerfd.hpp"
 #include <sys/time.h>
 #include <sys/timerfd.h>
 
@@ -318,6 +319,7 @@ HandleRequest::operator()(managarm::posix::ClockSetRequest &&req,
 		co_return {};
 	}
 	posix::notifyRealtimeSet();
+	timerfd::notifyRealtimeSet();
 
 	managarm::posix::ClockSetResponse resp;
 	resp.set_error(managarm::posix::Errors::SUCCESS);
