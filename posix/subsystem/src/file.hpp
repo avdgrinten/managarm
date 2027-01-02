@@ -182,6 +182,9 @@ enum class [[nodiscard]] Error {
 
 	// Maps to EOVERFLOW
 	valueOverflow,
+
+	// Corresponds with ECANCELED
+	canceled,
 };
 
 inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
@@ -222,6 +225,7 @@ inline protocols::fs::Error operator|(Error e, protocols::fs::ToFsProtoError) {
 		case Error::busy: return protocols::fs::Error::busy;
 		case Error::badProcessCredentials: return protocols::fs::Error::internalError;
 		case Error::readOnlyFilesystem: return protocols::fs::Error::readOnlyFilesystem;
+		case Error::canceled: return protocols::fs::Error::canceled;
 		case Error::unsupportedSocketType:
 		case Error::valueOverflow:
 			break;
@@ -276,6 +280,7 @@ inline managarm::posix::Errors operator|(Error e, ToPosixProtoError) {
 		case Error::notConnected:
 		case Error::noSpaceLeft:
 		case Error::notSocket:
+		case Error::canceled:
 			std::cout << std::format("posix: unmapped Error {}", static_cast<int>(e)) << std::endl;
 			return managarm::posix::Errors::INTERNAL_ERROR;
 	}
@@ -330,6 +335,7 @@ inline Error operator|(protocols::fs::Error e, ToPosixError) {
 		case protocols::fs::Error::noMemory: return Error::noMemory;
 		case protocols::fs::Error::busy: return Error::busy;
 		case protocols::fs::Error::readOnlyFilesystem: return Error::readOnlyFilesystem;
+		case protocols::fs::Error::canceled: return Error::canceled;
 		case protocols::fs::Error::destAddrRequired:
 		case protocols::fs::Error::netUnreachable:
 		case protocols::fs::Error::messageSize:
@@ -338,7 +344,6 @@ inline Error operator|(protocols::fs::Error e, ToPosixError) {
 		case protocols::fs::Error::addressNotAvailable:
 		case protocols::fs::Error::invalidProtocolOption:
 		case protocols::fs::Error::connectionRefused:
-		case protocols::fs::Error::canceled:
 			break;
 	}
 	std::cout << std::format("posix: unmapped protocols::fs::Error {}", static_cast<int>(e)) << std::endl;
@@ -379,6 +384,7 @@ inline Error operator|(managarm::fs::Errors e, ToPosixError) {
 		case managarm::fs::Errors::BAD_FILE_DESCRIPTOR: return Error::badFileDescriptor;
 		case managarm::fs::Errors::BUSY: return Error::busy;
 		case managarm::fs::Errors::READONLY_FILESYSTEM: return Error::readOnlyFilesystem;
+		case managarm::fs::Errors::CANCELED: return Error::canceled;
 		case managarm::fs::Errors::DESTINATION_ADDRESS_REQUIRED:
 		case managarm::fs::Errors::NETWORK_UNREACHABLE:
 		case managarm::fs::Errors::MESSAGE_TOO_LARGE:
@@ -387,7 +393,6 @@ inline Error operator|(managarm::fs::Errors e, ToPosixError) {
 		case managarm::fs::Errors::ADDRESS_NOT_AVAILABLE:
 		case managarm::fs::Errors::INVALID_PROTOCOL_OPTION:
 		case managarm::fs::Errors::CONNECTION_REFUSED:
-		case managarm::fs::Errors::CANCELED:
 			break;
 	}
 	std::println("posix: unmapped managarm::fs::Errors Error {}", static_cast<int>(e));

@@ -1479,3 +1479,15 @@ message FdSetLockResponse 264 {
 head(128):
 	Errors error;
 }
+
+message ClockSetRequest 265 {
+head(128):
+	int32 clockid;
+	int64 secs;
+	int64 nanos;
+}
+
+message ClockSetResponse 266 {
+head(128):
+	Errors error;
+}
