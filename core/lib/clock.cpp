@@ -43,6 +43,32 @@ async::result<void> fetchTrackerPage() {
 	trackerPageMapping = helix::Mapping{globalTrackerPageMemory, 0, kHelPageSize, kHelMapProtRead};
 }
 
+template<typename Request>
+async::result<std::expected<managarm::clock::SvrResponse, Error>> exchangeWithTracker(Request req) {
+	auto [offer, sendReq, recvResp] = co_await helix_ng::exchangeMsgs(
+		trackerLane,
+		helix_ng::offer(
+			helix_ng::sendBragiHeadOnly(req, frg::stl_allocator{}),
+			helix_ng::recvInline()
+		)
+	);
+	HEL_CHECK(offer.error());
+	HEL_CHECK(sendReq.error());
+	HEL_CHECK(recvResp.error());
+
+	auto resp = *bragi::parse_head_only<managarm::clock::SvrResponse>(recvResp);
+	recvResp.reset();
+
+	switch(resp.error()) {
+		case managarm::clock::Error::SUCCESS:
+			co_return std::move(resp);
+		case managarm::clock::Error::ILLEGAL_ARGUMENTS:
+		case managarm::clock::Error::ILLEGAL_REQUEST:
+			co_return std::unexpected{Error::illegalArguments};
+	}
+	__builtin_unreachable();
+}
+
 } // anonymous namespace
 
 helix::BorrowedDescriptor trackerPageMemory() {
@@ -105,6 +131,15 @@ struct timespec getTimeSinceBoot() {
 	result.tv_sec = now / 1'000'000'000;
 	result.tv_nsec = now % 1'000'000'000;
 	return result;
+}
+
+async::result<std::expected<void, Error>> setRealtimeNanos(int64_t realtime) {
+	managarm::clock::SetRealtimeRequest req;
+	req.set_ref_nanos(helix::getClock());
+	req.set_realtime_nanos(realtime);
+
+	FRG_CO_TRY(co_await exchangeWithTracker(std::move(req)));
+	co_return {};
 }
 
 } // namespace clk
