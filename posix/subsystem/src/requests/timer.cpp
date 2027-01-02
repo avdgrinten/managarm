@@ -20,10 +20,9 @@ HandleRequest::operator()(managarm::posix::SetIntervalTimerRequest &&req,
 		if (req.value_sec() || req.value_usec()) {
 			auto valueNanos = posix::convertToNanos(
 				timespec{static_cast<time_t>(req.value_sec()), static_cast<long>(req.value_usec() * 1000)},
-				CLOCK_REALTIME, true);
+				true);
 			auto intervalNanos = posix::convertToNanos(
-				timespec{static_cast<time_t>(req.interval_sec()), static_cast<long>(req.interval_usec() * 1000)},
-				CLOCK_MONOTONIC);
+				timespec{static_cast<time_t>(req.interval_sec()), static_cast<long>(req.interval_usec() * 1000)});
 
 			newTimer = std::make_shared<ThreadGroup::IntervalTimer>(self,
 					valueNanos, intervalNanos);
@@ -142,20 +141,21 @@ HandleRequest::operator()(managarm::posix::TimerSetRequest &&req,
 
 		std::shared_ptr<ThreadGroup::PosixTimer> newTimer;
 		if(targetThread) {
+			bool relative = !(req.flags() & TFD_TIMER_ABSTIME);
 			uint64_t valueNanos = 0;
 			uint64_t intervalNanos = 0;
 
 			if(req.value_sec() || req.value_nsec()) {
 				valueNanos = posix::convertToNanos(
 					{static_cast<time_t>(req.value_sec()), static_cast<long>(req.value_nsec())},
-					timerContext->clockid, !(req.flags() & TFD_TIMER_ABSTIME));
+					relative);
 				intervalNanos = posix::convertToNanos(
-					{static_cast<time_t>(req.interval_sec()), static_cast<long>(req.interval_nsec())},
-					CLOCK_MONOTONIC);
+					{static_cast<time_t>(req.interval_sec()), static_cast<long>(req.interval_nsec())});
 			}
 
 			newTimer = std::make_shared<ThreadGroup::PosixTimer>(targetThread,
-				timerContext->tid, timerContext->signo, req.timer(), valueNanos, intervalNanos);
+				timerContext->tid, timerContext->signo, req.timer(),
+				relative ? CLOCK_MONOTONIC : timerContext->clockid, valueNanos, intervalNanos);
 		}
 
 		std::shared_ptr<ThreadGroup::PosixTimer> oldTimer;

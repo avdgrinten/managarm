@@ -1,6 +1,7 @@
 #include <frg/safe_int.hpp>
-#include <helix/clock.hpp>
+#include <helix/timer.hpp>
 
+#include "clocks.hpp"
 #include "interval-timer.hpp"
 
 namespace {
@@ -22,7 +23,7 @@ async::detached IntervalTimer::arm(std::shared_ptr<IntervalTimer> timer) {
 		co_return;
 
 	while(true) {
-		if(!(co_await helix::sleepUntil(timer->nextExpiration_, timer->cancelEvt_)))
+		if(!(co_await timer->awaitExpiration_()))
 			co_return;
 
 		if(!timer->interval_) {
@@ -31,7 +32,7 @@ async::detached IntervalTimer::arm(std::shared_ptr<IntervalTimer> timer) {
 		}
 
 		uint64_t expiration = timer->nextExpiration_;
-		uint64_t now = helix::getClock();
+		uint64_t now = getClockNanos(timer->clock_);
 		uint64_t expirations = 1;
 		if(now > expiration)
 			expirations += (now - expiration) / timer->interval_;
@@ -40,8 +41,14 @@ async::detached IntervalTimer::arm(std::shared_ptr<IntervalTimer> timer) {
 	}
 }
 
+async::result<bool> IntervalTimer::awaitExpiration_() {
+	if(clock_ == CLOCK_REALTIME)
+		co_return co_await sleepUntilRealtime(nextExpiration_, cancelEvt_);
+	co_return co_await helix::sleepUntil(nextExpiration_, cancelEvt_);
+}
+
 void IntervalTimer::getTime(uint64_t &initial, uint64_t &interval) {
-	auto now = helix::getClock();
+	auto now = getClockNanos(clock_);
 	uint64_t nextExpiration = nextExpiration_;
 
 	if(nextExpiration > now)

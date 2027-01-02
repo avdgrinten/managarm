@@ -33,8 +33,8 @@ bool logTimerfd = false;
 struct OpenFile : FileWithDefaults {
 private:
 	struct Timer : posix::IntervalTimer {
-		Timer(smarter::weak_ptr<File> file, uint64_t initial, uint64_t interval)
-		: IntervalTimer{initial, interval}, file_{file} {
+		Timer(smarter::weak_ptr<File> file, clockid_t clock, uint64_t initial, uint64_t interval)
+		: IntervalTimer{clock, initial, interval}, file_{file} {
 			assert(file_.lock()->kind() == FileKind::timerfd);
 		}
 
@@ -244,13 +244,14 @@ public:
 		uint64_t intervalNanos = 0;
 
 		if(initial.tv_sec || initial.tv_nsec) {
-			initialNanos = posix::convertToNanos(initial, _clock, relative);
-			intervalNanos = posix::convertToNanos(interval, CLOCK_MONOTONIC);
+			initialNanos = posix::convertToNanos(initial, relative);
+			intervalNanos = posix::convertToNanos(interval);
 		}
 
 		std::shared_ptr<Timer> newTimer;
 		if(initialNanos || intervalNanos)
-			newTimer = std::make_shared<Timer>(weakFile(), initialNanos, intervalNanos);
+			newTimer = std::make_shared<Timer>(weakFile(), relative ? CLOCK_MONOTONIC : _clock,
+					initialNanos, intervalNanos);
 
 		std::shared_ptr<Timer> oldTimer;
 		{
