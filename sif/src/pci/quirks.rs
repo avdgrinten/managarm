@@ -1,10 +1,11 @@
+use arch::IoMemSpace;
 use managarm::svrctl::hardware_access_handle;
 use std::ptr::addr_of;
 
 use super::PciDevice;
 use super::quirks_rpi4::upload_raspberry_pi4_vl805_firmware;
 
-use crate::acpi::PAGE_MASK;
+use crate::acpi::{PAGE_MASK, PAGE_SIZE};
 
 // USBLEGSUP is defined by the UHCI spec, revision 1.1, pp. 39
 const UHCI_USBLEGSUP: u16 = 0xC0;
@@ -95,6 +96,165 @@ fn uhci_reset(dev: &'static PciDevice) -> hel::Result<()> {
         space.scalar_store::<u16>(UHCI_USBCMD, 0);
     }
     Ok(())
+}
+
+const EHCI_MMIO_BAR: usize = 0;
+const EHCI_MMIO_SIZE: usize = 0x100;
+const EHCI_CAPLENGTH: usize = 0x00;
+const EHCI_HCCPARAMS: usize = 0x08;
+
+const EHCI_USBCMD: usize = 0x00;
+const EHCI_USBSTS: usize = 0x04;
+const EHCI_USBINTR: usize = 0x08;
+const EHCI_USBCMD_RUN: u32 = 1 << 0;
+const EHCI_USBCMD_PERIODIC_ENABLE: u32 = 1 << 4;
+const EHCI_USBCMD_ASYNC_ENABLE: u32 = 1 << 5;
+const EHCI_USBSTS_HCHALTED: u32 = 1 << 12;
+const EHCI_USBSTS_RWC: u32 = 0x3F;
+
+const EHCI_EECP_SHIFT: u32 = 8;
+const EHCI_EECP_MIN: u16 = 0x40;
+
+const EHCI_EXT_CAP_LEGACY_SUPPORT: u32 = 1;
+const EHCI_USBLEGSUP_BIOS_OWNED: u32 = 1 << 16;
+// Byte offsets of the semaphores in USBLEGSUP.
+const EHCI_USBLEGSUP_BIOS_SEMAPHORE: u16 = 2;
+const EHCI_USBLEGSUP_OS_SEMAPHORE: u16 = 3;
+
+const EHCI_USBLEGCTLSTS: u16 = 4;
+
+fn ehci_bios_handoff(dev: &'static PciDevice) {
+    if let Err(err) = ehci_take_over(dev) {
+        println!("sif:     Cannot access the EHCI registers: {err}");
+    }
+}
+
+fn ehci_take_over(dev: &'static PciDevice) -> hel::Result<()> {
+    use super::BarType;
+    use crate::EXPECT_LOCK;
+    use std::time::Duration;
+
+    // map the registers from BAR0
+    let bar = dev
+        .entity
+        .bars
+        .lock()
+        .expect(EXPECT_LOCK)
+        .get(EHCI_MMIO_BAR)
+        .copied();
+    let Some(bar) = bar.filter(|bar| {
+        bar.allocated && bar.host_type == BarType::Memory && bar.length >= EHCI_MMIO_SIZE as u64
+    }) else {
+        println!("sif:     EHCI memory BAR is not usable, not taking the controller over");
+        return Ok(());
+    };
+    let handle = hel::access_physical(
+        hardware_access_handle(),
+        bar.host_address as usize & !PAGE_MASK,
+        PAGE_SIZE,
+        hel::CachingMode::Mmio,
+    )?;
+    let mapping = unsafe {
+        hel::Mapping::<u8>::new(
+            &handle,
+            None,
+            0,
+            PAGE_SIZE,
+            hel::MappingFlags::READ | hel::MappingFlags::WRITE,
+        )
+    }?;
+    let space = unsafe { IoMemSpace::new(mapping.as_ptr().unwrap().as_ptr(), PAGE_SIZE) }
+        .subspace(bar.offset as usize);
+
+    let bus = dev.entity.parent_bus;
+    let (slot, function) = (dev.entity.slot, dev.entity.function);
+
+    // HCCPARAMS.EECP holds the offset of the first EHCI extended capability
+    let hccparams = unsafe { space.scalar_load::<u32>(EHCI_HCCPARAMS) };
+    let mut offset = ((hccparams >> EHCI_EECP_SHIFT) & 0xFC) as u16;
+    let mut remaining = crate::pci::discover::MAX_CAPABILITIES;
+    while offset != 0 {
+        if offset < EHCI_EECP_MIN {
+            println!("sif:     Invalid EHCI extended capability offset {offset:#x}, skipping");
+            break;
+        }
+        if remaining == 0 {
+            println!("sif:     The EHCI extended capability list does not terminate");
+            break;
+        }
+        remaining -= 1;
+
+        let header = unsafe { bus.read_config_word(slot, function, offset) };
+        if header & 0xFF == EHCI_EXT_CAP_LEGACY_SUPPORT {
+            ehci_legacy_handoff(dev, offset, header);
+        }
+        offset = ((header >> 8) & 0xFC) as u16;
+    }
+
+    // Stop the schedules that the BIOS left running, such that the controller neither performs
+    // DMA nor raises IRQs.
+    let caplength = usize::from(unsafe { space.scalar_load::<u8>(EHCI_CAPLENGTH) });
+    let operational = space.subspace(caplength.min(EHCI_MMIO_SIZE));
+    if !operational.access_ok::<u32>(EHCI_USBINTR) {
+        println!("sif:     EHCI CAPLENGTH {caplength:#x} is invalid, not halting the controller");
+        return Ok(());
+    }
+
+    let command = unsafe { operational.scalar_load::<u32>(EHCI_USBCMD) };
+    let schedule_bits = EHCI_USBCMD_RUN | EHCI_USBCMD_PERIODIC_ENABLE | EHCI_USBCMD_ASYNC_ENABLE;
+    if command & schedule_bits != 0 {
+        println!("sif:     Halting EHCI controller that the BIOS left running");
+        unsafe { operational.scalar_store::<u32>(EHCI_USBCMD, command & !schedule_bits) };
+
+        // The controller halts within 16 microframes (2.3.1).
+        let mut halted = false;
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_micros(100));
+            if unsafe { operational.scalar_load::<u32>(EHCI_USBSTS) } & EHCI_USBSTS_HCHALTED != 0 {
+                halted = true;
+                break;
+            }
+        }
+        if !halted {
+            println!("sif:     EHCI controller did not halt");
+        }
+    }
+
+    unsafe {
+        operational.scalar_store::<u32>(EHCI_USBINTR, 0);
+        operational.scalar_store::<u32>(EHCI_USBSTS, EHCI_USBSTS_RWC);
+    }
+    Ok(())
+}
+
+// Requests ownership through the USBLEGSUP capability at offset and disables the BIOS's SMIs.
+fn ehci_legacy_handoff(dev: &'static PciDevice, offset: u16, mut legsup: u32) {
+    use std::time::Duration;
+
+    let bus = dev.entity.parent_bus;
+    let (slot, function) = (dev.entity.slot, dev.entity.function);
+
+    println!("sif:     Taking EHCI controller over from the BIOS (USBLEGSUP {legsup:#010x})");
+    if legsup & EHCI_USBLEGSUP_BIOS_OWNED != 0 {
+        unsafe { bus.write_config_byte(slot, function, offset + EHCI_USBLEGSUP_OS_SEMAPHORE, 1) };
+
+        for _ in 0..100 {
+            if legsup & EHCI_USBLEGSUP_BIOS_OWNED == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            legsup = unsafe { bus.read_config_word(slot, function, offset) };
+        }
+        if legsup & EHCI_USBLEGSUP_BIOS_OWNED != 0 {
+            println!("sif:     EHCI BIOS handoff timed out, clearing the BIOS semaphore");
+            unsafe {
+                bus.write_config_byte(slot, function, offset + EHCI_USBLEGSUP_BIOS_SEMAPHORE, 0)
+            };
+        }
+    }
+
+    // The BIOS might take the controller back through an SMI otherwise.
+    unsafe { bus.write_config_word(slot, function, offset + EHCI_USBLEGCTLSTS, 0) };
 }
 
 fn switch_usb_ports_to_xhci(dev: &'static PciDevice) {
@@ -320,6 +480,13 @@ static QUIRKS: &[Quirk] = &[
         pci_subclass: Some(0x03),
         pci_interface: Some(0x00),
         func: uhci_bios_takeover,
+        ..DEFAULT_QUIRK
+    },
+    Quirk {
+        pci_class: Some(0x0C),
+        pci_subclass: Some(0x03),
+        pci_interface: Some(0x20),
+        func: ehci_bios_handoff,
         ..DEFAULT_QUIRK
     },
     Quirk {

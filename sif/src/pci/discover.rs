@@ -18,7 +18,7 @@ use crate::kernel_device::{self, KernelDevice};
 
 // Capability lists are walked with a bound since a device can make them loop; Linux uses the
 // same bounds.
-const MAX_CAPABILITIES: usize = 48;
+pub(super) const MAX_CAPABILITIES: usize = 48;
 const MAX_EXTENDED_CAPABILITIES: usize = (0x1000 - 0x100) / 8;
 
 static ALL_DEVICES: Mutex<Vec<&'static PciDevice>> = Mutex::new(Vec::new());
@@ -613,6 +613,31 @@ fn setup_msis(device: &'static PciDevice) -> Result<(), PciError> {
 
     let msix_index = device.msix_index.load(Ordering::Relaxed);
     let msi_index = device.msi_index.load(Ordering::Relaxed);
+
+    // Firmware may leave MSI or MSI-X enabled.
+    if msix_index >= 0 {
+        let offset = entity.caps.lock().expect(EXPECT_LOCK)[msix_index as usize].offset;
+        let msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
+        if msg_control & 0x8000 != 0 {
+            println!(
+                "sif: Disabling MSI-X that firmware left enabled on PCI device {:04x}:{:02x}:{:02x}.{:x}",
+                entity.seg, entity.bus, slot, function
+            );
+            unsafe { bus.write_config_half(slot, function, offset + 2, msg_control & !0x8000) };
+        }
+    }
+    if msi_index >= 0 {
+        let offset = entity.caps.lock().expect(EXPECT_LOCK)[msi_index as usize].offset;
+        let msg_control = unsafe { bus.read_config_half(slot, function, offset + 2) };
+        if msg_control & 0x0001 != 0 {
+            println!(
+                "sif: Disabling MSI that firmware left enabled on PCI device {:04x}:{:02x}:{:02x}.{:x}",
+                entity.seg, entity.bus, slot, function
+            );
+            unsafe { bus.write_config_half(slot, function, offset + 2, msg_control & !0x0001) };
+        }
+    }
+
     if msix_index >= 0 {
         let offset = entity.caps.lock().expect(EXPECT_LOCK)[msix_index as usize].offset;
 
