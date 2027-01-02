@@ -1226,6 +1226,10 @@ EndpointState::_resetAfterError(RingPointer nextDequeue) {
 
 async::detached bindController(mbus_ng::Entity entity) {
 	protocols::hw::Device device((co_await entity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await device.enterD0(); !outcome) {
+		std::println("xhci: Failed to enter D0");
+		co_return;
+	}
 	auto info = co_await device.getPciInfo();
 	assert(info.barInfo[0].ioType == protocols::hw::IoType::kIoTypeMemory);
 	auto bar = co_await device.accessBar(0);

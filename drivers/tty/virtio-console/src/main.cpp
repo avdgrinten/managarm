@@ -13,6 +13,10 @@
 
 async::detached bindDevice(mbus_ng::Entity hwEntity) {
 	protocols::hw::Device hwDevice((co_await hwEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await hwDevice.enterD0(); !outcome) {
+		std::cout << "virtio-console: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	co_await hwDevice.enableBusmaster();
 	auto transport = co_await virtio_core::discover(std::move(hwDevice),
 			virtio_core::DiscoverMode::transitional);

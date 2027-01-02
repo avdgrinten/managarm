@@ -436,6 +436,7 @@ async fn size_entity_bars(
                 bars[i].address = address;
                 bars[i].length = length;
                 bars[i].prefetchable = prefetchable;
+                bars[i].is_64bit = true;
 
                 if address == 0 {
                     println!(
@@ -902,11 +903,18 @@ async fn check_pci_bus(
 }
 
 /// The (address, size) of each window that a bridge forwards downstream, as programmed
-/// into its base/limit registers. A disabled window (limit below base) wraps around.
+/// into its base/limit registers. The size of a disabled window (limit below base) is zero.
 struct BridgeWindows {
     io: (u64, u64),
     mem: (u64, u64),
     pref_mem: (u64, u64),
+}
+
+fn bridge_window(base: u64, limit: u64, granularity: u64) -> (u64, u64) {
+    let size = limit
+        .checked_sub(base)
+        .map_or(0, |size| size.wrapping_add(granularity));
+    (base, size)
 }
 
 fn read_bridge_windows(bridge: &PciBridge) -> BridgeWindows {
@@ -919,18 +927,14 @@ fn read_bridge_windows(bridge: &PciBridge) -> BridgeWindows {
         let base = (unsafe { parent_bus.io_base(slot, function) } & 0xF0) as u64;
         let limit = (unsafe { parent_bus.io_limit(slot, function) } & 0xF0) as u64;
 
-        let addr = base << 8;
-        let size = (limit << 8).wrapping_add(0x100).wrapping_sub(addr);
-        (addr, size)
+        bridge_window(base << 8, limit << 8, 0x1000)
     };
 
     let mem = {
         let base = unsafe { parent_bus.mem_base(slot, function) } as u64;
         let limit = unsafe { parent_bus.mem_limit(slot, function) } as u64;
 
-        let addr = base << 16;
-        let size = (limit << 16).wrapping_add(0x100000).wrapping_sub(addr);
-        (addr, size)
+        bridge_window(base << 16, limit << 16, 0x100000)
     };
 
     let pref_mem = {
@@ -941,11 +945,11 @@ fn read_bridge_windows(bridge: &PciBridge) -> BridgeWindows {
         let base_upper = unsafe { parent_bus.prefetch_mem_base_upper(slot, function) } as u64;
         let limit_upper = unsafe { parent_bus.prefetch_mem_limit_upper(slot, function) } as u64;
 
-        let addr = (base << 16) | (base_upper << 32);
-        let size = ((limit << 16) | (limit_upper << 32))
-            .wrapping_add(0x100000)
-            .wrapping_sub(addr);
-        (addr, size)
+        bridge_window(
+            (base << 16) | (base_upper << 32),
+            (limit << 16) | (limit_upper << 32),
+            0x100000,
+        )
     };
 
     BridgeWindows { io, mem, pref_mem }
@@ -1050,7 +1054,7 @@ fn check_for_bridge_resources(bridge: &'static PciBridge) {
         for res in parent_bus.resources.lock().expect(EXPECT_LOCK).iter() {
             if res.base() <= addr
                 && res.base() + res.size() >= addr.wrapping_add(size)
-                && res.flags() == PciBusResource::PREF_MEMORY
+                && res.flags() != PciBusResource::IO
             {
                 host_base = res.host_base() + (addr - res.base());
                 break;
@@ -1192,6 +1196,9 @@ struct SpaceRequirement {
     size: u64,
     flags: u32,
 
+    // End of the addresses that the BAR or the window can decode.
+    limit: u64,
+
     // For devices (or bridge BARs)
     index: usize,
     associated_entity: Option<&'static PciEntity>,
@@ -1199,6 +1206,11 @@ struct SpaceRequirement {
     // For devices behind this bridge
     associated_bridge: Option<&'static PciBridge>,
 }
+
+const LIMIT_32BIT: u64 = 1 << 32;
+
+/// Low nibble of the prefetchable base register if the bridge decodes 64-bit addresses.
+const PREFETCH_WINDOW_64BIT: u16 = 1;
 
 fn process_bar(required: &mut Vec<SpaceRequirement>, entity: &'static PciEntity, i: usize) {
     let bar = entity.bars.lock().expect(EXPECT_LOCK)[i];
@@ -1223,6 +1235,7 @@ fn process_bar(required: &mut Vec<SpaceRequirement>, entity: &'static PciEntity,
         required.push(SpaceRequirement {
             size: bar.length,
             flags,
+            limit: if bar.is_64bit { u64::MAX } else { LIMIT_32BIT },
             index: i,
             associated_entity: Some(entity),
             associated_bridge: None,
@@ -1257,24 +1270,30 @@ fn get_required_space_for_bus(bus: &'static PciBus) -> Vec<SpaceRequirement> {
             let mut required_io: u64 = 0;
             let mut required_mem: u64 = 0;
             let mut required_pref_memory: u64 = 0;
+            let mut pref_memory_limit = u64::MAX;
 
             for req in &bridge_req {
                 if req.flags == PciBusResource::IO {
                     required_io += req.size;
                 } else if req.flags == PciBusResource::PREF_MEMORY {
                     required_pref_memory += req.size;
+                    pref_memory_limit = pref_memory_limit.min(req.limit);
                 } else {
                     assert!(req.flags == PciBusResource::MEMORY);
                     required_mem += req.size;
                 }
             }
 
+            // Windows are naturally aligned. Rounding them up to powers of two ensures that they fit
+            // into the window of the next bridge without any gaps.
+
             if required_io != 0 {
                 // I/O decoded by the bridge has 256 byte granularity,
                 // but the spec requires it to be 4K aligned.
                 required.push(SpaceRequirement {
-                    size: (required_io + 0xFFF) & !0xFFF,
+                    size: required_io.max(0x1000).next_power_of_two(),
                     flags: PciBusResource::IO,
+                    limit: LIMIT_32BIT,
                     index: 0,
                     associated_entity: None,
                     associated_bridge: Some(bridge),
@@ -1285,8 +1304,9 @@ fn get_required_space_for_bus(bus: &'static PciBus) -> Vec<SpaceRequirement> {
 
             if required_mem != 0 {
                 required.push(SpaceRequirement {
-                    size: (required_mem + 0xFFFFF) & !0xFFFFF,
+                    size: required_mem.max(0x100000).next_power_of_two(),
                     flags: PciBusResource::MEMORY,
+                    limit: LIMIT_32BIT,
                     index: 0,
                     associated_entity: None,
                     associated_bridge: Some(bridge),
@@ -1294,9 +1314,15 @@ fn get_required_space_for_bus(bus: &'static PciBus) -> Vec<SpaceRequirement> {
             }
 
             if required_pref_memory != 0 {
+                let base =
+                    unsafe { bus.prefetch_mem_base(bridge.entity.slot, bridge.entity.function) };
+                if base & 0xF != PREFETCH_WINDOW_64BIT {
+                    pref_memory_limit = pref_memory_limit.min(LIMIT_32BIT);
+                }
                 required.push(SpaceRequirement {
-                    size: (required_pref_memory + 0xFFFFF) & !0xFFFFF,
+                    size: required_pref_memory.max(0x100000).next_power_of_two(),
                     flags: PciBusResource::PREF_MEMORY,
+                    limit: pref_memory_limit,
                     index: 0,
                     associated_entity: None,
                     associated_bridge: Some(bridge),
@@ -1319,32 +1345,17 @@ fn get_required_space_for_bus(bus: &'static PciBus) -> Vec<SpaceRequirement> {
 }
 
 fn is_preferred(old: Option<&PciBusResource>, new: &PciBusResource) -> bool {
-    let Some(old) = old else {
-        return true;
-    };
-
-    if new.base() > old.base() {
-        return true;
-    }
-
-    new.remaining() < old.remaining()
+    old.is_none_or(|old| new.base() > old.base())
 }
 
 // On success, returns (child base, host base, resource flags, is host MMIO).
-fn allocate_bar(bus: &'static PciBus, size: u64, req_flags: u32) -> Option<(u64, u64, u32, bool)> {
+fn allocate_bar(
+    bus: &'static PciBus,
+    size: u64,
+    req_flags: u32,
+    limit: u64,
+) -> Option<(u64, u64, u32, bool)> {
     let mut resources = bus.resources.lock().expect(EXPECT_LOCK);
-
-    let is_addressable = |flags: u32, addr: u64| {
-        if flags == PciBusResource::IO {
-            return true;
-        }
-
-        if flags != PciBusResource::PREF_MEMORY {
-            return addr < 0x1_0000_0000;
-        }
-
-        true
-    };
 
     let mut best: Option<usize> = None;
 
@@ -1361,14 +1372,14 @@ fn allocate_bar(bus: &'static PciBus, size: u64, req_flags: u32) -> Option<(u64,
             continue;
         }
 
-        if req_flags == res.flags() && res.can_fit(size) && is_addressable(req_flags, res.base()) {
+        if req_flags == res.flags() && res.can_fit(size, limit) {
             best = Some(idx);
             break;
         }
 
         if req_flags == PciBusResource::PREF_MEMORY
             && res.flags() != PciBusResource::PREF_MEMORY
-            && res.can_fit(size)
+            && res.can_fit(size, limit)
             && is_preferred(best.map(|best| &resources[best]), res)
         {
             best = Some(idx);
@@ -1377,14 +1388,24 @@ fn allocate_bar(bus: &'static PciBus, size: u64, req_flags: u32) -> Option<(u64,
 
     let best = best?;
     let res = &mut resources[best];
-    let off = res.allocate(size).expect("resource must fit after can_fit");
-
-    Some((
-        res.base() + off,
+    let off = res
+        .allocate(size, limit)
+        .expect("resource must fit after can_fit");
+    let address = res.base() + off;
+    let allocation = (
+        address,
         res.host_base() + off,
         res.flags(),
         res.is_host_mmio(),
-    ))
+    );
+
+    // The windows that firmware describes may overlap.
+    for res in resources.iter_mut() {
+        if (res.flags() == PciBusResource::IO) == (req_flags == PciBusResource::IO) {
+            res.reserve(address, size);
+        }
+    }
+    Some(allocation)
 }
 
 fn flags_to_str(flags: u32) -> &'static str {
@@ -1398,7 +1419,57 @@ fn flags_to_str(flags: u32) -> &'static str {
     "memory"
 }
 
+/// Keeps BARs and bridge windows that the firmware placed from being allocated again.
+fn reserve_placed_ranges(bus: &'static PciBus) {
+    let mut io = Vec::new();
+    let mut memory = Vec::new();
+
+    let mut add_bars = |entity: &PciEntity| {
+        for bar in entity.bars.lock().expect(EXPECT_LOCK).iter() {
+            match bar.type_ {
+                _ if !bar.allocated => (),
+                BarType::None => (),
+                BarType::Io => io.push((bar.address, bar.length)),
+                BarType::Memory => memory.push((bar.address, bar.length)),
+            }
+        }
+        // We also enable expansion ROMs.
+        if let Some(rom) = entity.expansion_rom.get()
+            && rom.address != 0
+        {
+            memory.push((rom.address, rom.length));
+        }
+    };
+    for device in bus.child_devices.lock().expect(EXPECT_LOCK).iter() {
+        add_bars(&device.entity);
+    }
+    for bridge in bus.child_bridges.lock().expect(EXPECT_LOCK).iter() {
+        add_bars(&bridge.entity);
+    }
+    for bridge in bus.child_bridges.lock().expect(EXPECT_LOCK).iter() {
+        let windows = read_bridge_windows(bridge);
+        // Windows that start at zero were never configured.
+        let is_placed = |&(base, size): &(u64, u64)| base != 0 && size != 0;
+        io.extend(Some(windows.io).filter(is_placed));
+        memory.extend(Some(windows.mem).filter(is_placed));
+        memory.extend(Some(windows.pref_mem).filter(is_placed));
+    }
+
+    for res in bus.resources.lock().expect(EXPECT_LOCK).iter_mut() {
+        let ranges = if res.flags() == PciBusResource::IO {
+            &io
+        } else {
+            &memory
+        };
+        for &(base, size) in ranges {
+            res.reserve(base, size);
+        }
+    }
+}
+
 fn allocate_bars(bus: &'static PciBus) {
+    reserve_placed_ranges(bus);
+
     let required = get_required_space_for_bus(bus);
 
     println!(
@@ -1418,7 +1489,8 @@ fn allocate_bars(bus: &'static PciBus) {
             format!("BAR #{} of entity", req.index)
         };
 
-        let Some((child_base, host_base, _, is_host_mmio)) = allocate_bar(bus, req.size, req.flags)
+        let Some((child_base, host_base, _, is_host_mmio)) =
+            allocate_bar(bus, req.size, req.flags, req.limit)
         else {
             println!(
                 "sif: Failed to allocate {} {what} {:04x}:{:02x}:{:02x}.{}",

@@ -7,7 +7,7 @@ use hel::{Accept, Handle, PushDescriptor, ReceiveInline, SendBuffer, submit_asyn
 use crate::hw::bindings::Errors;
 
 use super::bindings;
-use super::pci::IoType;
+use super::pci::{IoType, PowerState};
 
 fn encode_hw_error(err: &super::Error) -> Errors {
     match err {
@@ -80,6 +80,9 @@ pub trait PciDevice {
     fn enable_busmaster(&self) -> super::Result<()>;
     fn enable_irq(&self) -> super::Result<()>;
     fn enable_msi(&self) -> super::Result<()> {
+        Err(super::Error::IllegalArguments)
+    }
+    async fn set_power_state(&self, _state: PowerState) -> super::Result<()> {
         Err(super::Error::IllegalArguments)
     }
     /// Attaches the device to its IOMMU domain, or to the passthrough domain.
@@ -382,6 +385,12 @@ async fn handle_one<D: PciDevice>(lane: &Handle, request: &[u8], device: &D) -> 
         }
         bindings::EnableMsiRequest::MESSAGE_ID => {
             send_response(lane, &error_response(result_code(device.enable_msi()))).await?;
+        }
+        bindings::SetPowerStateRequest::MESSAGE_ID => {
+            let req: bindings::SetPowerStateRequest =
+                bragi::head_from_bytes(request).map_err(|_| hel::Error::IllegalArgs)?;
+            let result = device.set_power_state(req.state().into()).await;
+            send_response(lane, &error_response(result_code(result))).await?;
         }
         bindings::EnableDmaRequest::MESSAGE_ID => {
             let req: bindings::EnableDmaRequest =

@@ -806,6 +806,10 @@ std::optional<std::string> capName(uint8_t type) {
 
 async::result<std::unique_ptr<Transport>>
 discover(protocols::hw::Device hw_device, DiscoverMode mode) {
+	if(auto outcome = co_await hw_device.enterD0(); !outcome) {
+		std::cout << "virtio: Failed to enter D0" << std::endl;
+		co_return nullptr;
+	}
 	auto info = co_await hw_device.getPciInfo();
 	co_await hw_device.enableBusmaster();
 	co_await hw_device.enableDma(false);

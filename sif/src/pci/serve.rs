@@ -6,12 +6,14 @@ use std::sync::atomic::Ordering;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use managarm::hw::Error as HwError;
-use managarm::hw::pci::IoType;
+use managarm::hw::pci::{IoType, PowerState};
 use managarm::hw::server::{BarDescriptor, CapDescriptor, FbInfo, serve_pci_device};
 use managarm::mbus::{EntityManager, Properties, create_entity};
 
 use super::discover::{all_devices, all_root_buses};
-use super::{BarType, PciBridge, PciBus, PciDevice, PciEntity, iommu, msi_controller_available};
+use super::{
+    BarType, PciBridge, PciBus, PciDevice, PciEntity, iommu, msi_controller_available, power,
+};
 
 use crate::acpi::{PAGE_MASK, PAGE_SIZE};
 use crate::entity::{decimal, hex, serve_entity_lanes, string};
@@ -299,6 +301,23 @@ impl managarm::hw::server::PciDevice for ServedEntity {
         }
         device.enable_msi();
         Ok(())
+    }
+
+    async fn set_power_state(&self, state: PowerState) -> managarm::hw::Result<()> {
+        let &ServedEntity::Device(device) = self else {
+            return Err(HwError::IllegalArguments);
+        };
+        if state != PowerState::D0 {
+            return Err(HwError::IllegalArguments);
+        }
+        power::enter_d0(device).await.map_err(|err| {
+            let entity = &device.entity;
+            println!(
+                "sif: Failed to transition PCI device {:04x}:{:02x}:{:02x}.{:x} to D0: {err}",
+                entity.seg, entity.bus, entity.slot, entity.function
+            );
+            err.into()
+        })
     }
 
     async fn enable_dma(&self, passthrough: bool) -> managarm::hw::Result<()> {

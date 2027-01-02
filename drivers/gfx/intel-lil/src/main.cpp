@@ -20,6 +20,11 @@ async::result<protocols::svrctl::Error> setupDevice(mbus_ng::Entity entity) {
 
 	co_await pchRead.wait();
 
+	if(auto outcome = co_await dev.enterD0(); !outcome) {
+		std::cout << "gfx/intel-lil: Failed to enter D0" << std::endl;
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
+
 	/* we want to get exclusive access to the GPU here already, as we will be modifying the GTT
 	 * during the setup */
 	co_await dev.claimDevice();

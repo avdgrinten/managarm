@@ -188,6 +188,10 @@ bool determineRTL8168Support(const std::string& vendor_str, const std::string& d
 
 async::result<protocols::svrctl::Error> doBindPci(mbus_ng::Entity baseEntity) {
 	protocols::hw::Device hwDevice((co_await baseEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await hwDevice.enterD0(); !outcome) {
+		std::cout << "netserver: Failed to enter D0" << std::endl;
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
 	co_await hwDevice.enableBusmaster();
 
 	auto properties = (co_await baseEntity.getProperties()).unwrap();

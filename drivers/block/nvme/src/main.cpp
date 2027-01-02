@@ -79,6 +79,10 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t base_id) {
 			co_return protocols::svrctl::Error::deviceNotSupported;
 
 		protocols::hw::Device device((co_await entity.getRemoteLane()).unwrap());
+		if(auto outcome = co_await device.enterD0(); !outcome) {
+			std::cout << "block/nvme: Failed to enter D0\n";
+			co_return protocols::svrctl::Error::deviceNotSupported;
+		}
 		co_await device.enableBusmaster();
 		co_await device.enableDma(false);
 		auto info = co_await device.getPciInfo();

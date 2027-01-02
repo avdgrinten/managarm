@@ -18,6 +18,37 @@ impl From<bindings::IoType> for IoType {
     }
 }
 
+/// The D-states that the power management capability of a PCI device can select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerState {
+    D0,
+    D1,
+    D2,
+    D3Hot,
+}
+
+impl From<bindings::PowerState> for PowerState {
+    fn from(state: bindings::PowerState) -> Self {
+        match state {
+            bindings::PowerState::D0 => PowerState::D0,
+            bindings::PowerState::D1 => PowerState::D1,
+            bindings::PowerState::D2 => PowerState::D2,
+            bindings::PowerState::D3Hot => PowerState::D3Hot,
+        }
+    }
+}
+
+impl From<PowerState> for bindings::PowerState {
+    fn from(state: PowerState) -> Self {
+        match state {
+            PowerState::D0 => bindings::PowerState::D0,
+            PowerState::D1 => bindings::PowerState::D1,
+            PowerState::D2 => bindings::PowerState::D2,
+            PowerState::D3Hot => bindings::PowerState::D3Hot,
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy)]
 pub struct BarInfo {
     io_type: IoType,

@@ -635,6 +635,10 @@ bindController(mbus_ng::Entity hwEntity, uint32_t seg, uint32_t bus, uint32_t de
 	auto id = hwEntity.id();
 	protocols::hw::Device hwDevice((co_await hwEntity.getRemoteLane()).unwrap());
 
+	if(auto outcome = co_await hwDevice.enterD0(); !outcome) {
+		std::println("gfx/nvidia-open: Failed to enter D0");
+		co_return;
+	}
 	co_await hwDevice.enableBusmaster();
 	co_await hwDevice.enableDma(false);
 	auto dmaSpaceInfo = co_await hwDevice.getDmaSpace();

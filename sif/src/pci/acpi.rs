@@ -6,18 +6,18 @@ use managarm::mbus::Properties;
 
 use crate::acpi::object;
 use crate::entity::{decimal, string};
-use crate::leak;
 use crate::uacpi::namespace::{
     IterationDecision, NamespaceNode, PredefinedNamespace, find_devices_at,
 };
 use crate::uacpi::pci::RoutingEntry as PrtEntry;
 use crate::uacpi::resources::{Polarity, Resource, Triggering};
 use crate::uacpi::runtime::{self, Aml};
+use crate::{EXPECT_LOCK, leak};
 
 use super::discover::add_root_bus;
 use super::{
-    IrqIndex, IrqPin, PciBus, PciError, PciIrqRouter, RouterState, RoutingEntry, RoutingModel,
-    config, system_irq,
+    IrqIndex, IrqPin, PciBus, PciBusResource, PciEntity, PciError, PciIrqRouter, RouterState,
+    RoutingEntry, RoutingModel, config, system_irq,
 };
 
 /// The ACPI node of a host bridge, which is published next to its root bus.
@@ -99,6 +99,65 @@ fn find_root_buses(aml: Aml) -> Vec<RootBus> {
         println!("sif: Firmware describes no PCI host bridge");
     }
     roots
+}
+
+/// Returns the memory windows of a host bridge as (bus address, CPU address, size).
+fn find_windows(aml: Aml, bridge: NamespaceNode) -> Vec<(u64, u64, u64)> {
+    let resources = match bridge.current_resources(aml) {
+        Ok(resources) => resources,
+        Err(err) => {
+            println!("sif: Failed to evaluate the _CRS of a PCI host bridge: {err}");
+            return Vec::new();
+        }
+    };
+
+    let mut windows: Vec<_> = resources
+        .iter()
+        .filter_map(|resource| match resource {
+            // Ranges that are not produced (e.g., the configuration space) belong to the bridge itself.
+            Resource::Memory(memory) if memory.is_produced() && memory.length() != 0 => {
+                Some((memory.address(), memory.host_address(), memory.length()))
+            }
+            _ => None,
+        })
+        // Below 1 MiB, there are only legacy ranges (e.g., VGA).
+        .filter(|&(base, _, size)| base >= 0x10_0000 && base.checked_add(size).is_some())
+        .collect();
+    // Keep the scarce space below 4 GiB for BARs that cannot decode other addresses.
+    windows.sort_by_key(|&(base, _, _)| std::cmp::Reverse(base));
+    windows
+}
+
+/// Returns the memory ranges (base and size) that the firmware reserves for devices that
+/// cannot be enumerated. These may lie within the windows of host bridges.
+fn find_reserved_ranges(aml: Aml) -> Vec<(u64, u64)> {
+    let mut nodes = Vec::new();
+    let search = find_devices_at(
+        aml,
+        NamespaceNode::root(),
+        &[c"PNP0C01", c"PNP0C02"],
+        |node| {
+            nodes.push(node);
+            IterationDecision::Continue
+        },
+    );
+    if let Err(err) = search {
+        println!("sif: Failed to search for motherboard resources: {err}");
+    }
+
+    let mut ranges = Vec::new();
+    for node in nodes {
+        // Not all of these devices have a _CRS.
+        let Ok(resources) = node.current_resources(aml) else {
+            continue;
+        };
+        for resource in resources.iter() {
+            if let Resource::Memory(memory) = resource {
+                ranges.push((memory.address(), memory.length()));
+            }
+        }
+    }
+    ranges
 }
 
 /// Resolves the IRQ that a link device is connected to.
@@ -325,19 +384,34 @@ fn build_routing(
     state.routing_model = RoutingModel::RootTable;
 }
 
-/// Searches the ACPI node of the bridge whose _ADR is bridge_adr.
-fn find_bridge_node(aml: Aml, parent: NamespaceNode, bridge_adr: u64) -> Option<NamespaceNode> {
+fn adr_of(entity: &PciEntity) -> u64 {
+    (u64::from(entity.slot) << 16) | u64::from(entity.function)
+}
+
+/// Returns the ACPI node that describes a PCI function.
+pub fn find_node_of_entity(aml: Aml, entity: &PciEntity) -> Option<NamespaceNode> {
+    let bus = entity.parent_bus;
+    let bus_node = match bus.associated_bridge {
+        Some(bridge) => find_node_of_entity(aml, &bridge.entity)?,
+        None => bus.host_bridge.get()?.node,
+    };
+    find_function_node(aml, bus_node, adr_of(entity))
+}
+
+/// Searches the child of a PCI bus node that describes the function with the given _ADR.
+fn find_function_node(aml: Aml, parent: NamespaceNode, adr: u64) -> Option<NamespaceNode> {
     let mut node = None;
     let mut match_adr = |candidate: NamespaceNode| match candidate.eval_adr(aml) {
-        Ok(Some(adr)) if adr == bridge_adr => {
+        Ok(Some(candidate_adr)) if candidate_adr == adr => {
             node = Some(candidate);
             IterationDecision::Break
         }
-        _ => IterationDecision::Continue,
+        // The _ADR of a grandchild refers to another bus.
+        _ => IterationDecision::NextPeer,
     };
 
     if let Err(err) = parent.for_each_child_device(aml, &mut match_adr) {
-        println!("sif: Failed to search for the ACPI node of a PCI bridge: {err}");
+        println!("sif: Failed to search for the ACPI node of a PCI function: {err}");
     }
     node
 }
@@ -356,7 +430,7 @@ impl PciIrqRouter for AcpiPciIrqRouter {
         // Enumeration is synchronous, hence it has to block on AML.
         let acpi = self.acpi_node.and_then(|acpi_node| {
             runtime::run_blocking(move |aml| {
-                let node = find_bridge_node(aml, acpi_node, bridge_adr)?;
+                let node = find_function_node(aml, acpi_node, bridge_adr)?;
                 Some((node, evaluate_prt(aml, node)))
             })
         });
@@ -370,7 +444,9 @@ pub async fn discover_root_buses() {
         return;
     }
 
-    for root in runtime::run(find_root_buses).await {
+    let (roots, reserved) =
+        runtime::run(|aml| (find_root_buses(aml), find_reserved_ranges(aml))).await;
+    for root in roots {
         let Some(io) = config::get_config_io_for(root.seg, root.bus) else {
             println!(
                 "sif: No config space for PCI host bridge {:04x}:{:02x}",
@@ -385,9 +461,26 @@ pub async fn discover_root_buses() {
         );
 
         let node = root.bridge.node;
-        let (prt, dma_coherent) =
-            runtime::run(move |aml| (evaluate_prt(aml, node), eval_cca(aml, node))).await;
+        let (prt, dma_coherent, windows) = runtime::run(move |aml| {
+            (
+                evaluate_prt(aml, node),
+                eval_cca(aml, node),
+                find_windows(aml, node),
+            )
+        })
+        .await;
         let root_bus = PciBus::new(None, io, root.seg, root.bus, dma_coherent);
+        for (base, host_base, size) in windows {
+            println!("sif: Memory window at {base:#x} (host: {host_base:#x}), size: {size:#x}");
+            let mut window =
+                PciBusResource::new(base, size, host_base, PciBusResource::MEMORY, true);
+            for &(reserved_base, size) in &reserved {
+                // The firmware reserves CPU addresses.
+                let offset = reserved_base.wrapping_sub(host_base);
+                window.reserve(base.wrapping_add(offset), size);
+            }
+            root_bus.resources.lock().expect(EXPECT_LOCK).push(window);
+        }
         let router = AcpiPciIrqRouter::new(None, root_bus, Some((node, prt)));
         assert!(
             root_bus.irq_router.set(router).is_ok(),

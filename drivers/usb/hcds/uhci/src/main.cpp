@@ -1018,6 +1018,10 @@ void Controller::_dump(Transaction *transaction) {
 
 async::detached bindController(mbus_ng::Entity entity) {
 	protocols::hw::Device device((co_await entity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await device.enterD0(); !outcome) {
+		std::cout << "uhci: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await device.getPciInfo();
 	assert(info.barInfo[4].ioType == protocols::hw::IoType::kIoTypePort);
 	auto bar = co_await device.accessBar(4);

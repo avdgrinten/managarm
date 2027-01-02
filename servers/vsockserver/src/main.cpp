@@ -123,6 +123,11 @@ async::result<protocols::svrctl::Error> bindDevice(int64_t baseId) {
 	}
 
 	protocols::hw::Device hwDevice((co_await baseEntity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await hwDevice.enterD0(); !outcome) {
+		std::println("vsock: Failed to enter D0");
+		deviceBound.store(false);
+		co_return protocols::svrctl::Error::deviceNotSupported;
+	}
 	co_await hwDevice.enableBusmaster();
 	auto transport = co_await virtio_core::discover(std::move(hwDevice),
 			virtio_core::DiscoverMode::modernOnly);

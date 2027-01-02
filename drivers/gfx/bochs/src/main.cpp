@@ -422,6 +422,10 @@ uintptr_t GfxDevice::BufferObject::getAddress() {
 
 async::detached bindController(mbus_ng::Entity entity) {
 	protocols::hw::Device pci_device((co_await entity.getRemoteLane()).unwrap());
+	if(auto outcome = co_await pci_device.enterD0(); !outcome) {
+		std::cout << "gfx/bochs: Failed to enter D0" << std::endl;
+		co_return;
+	}
 	auto info = co_await pci_device.getPciInfo();
 	assert(info.barInfo[0].ioType == protocols::hw::IoType::kIoTypeMemory);
 	auto bar = co_await pci_device.accessBar(0);

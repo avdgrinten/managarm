@@ -1,7 +1,10 @@
 use bragi::Message;
 use hel::Handle;
 
-use super::{Error, Result, bindings, pci::PciInfo};
+use super::{
+    Error, Result, bindings,
+    pci::{PciInfo, PowerState},
+};
 
 pub struct Device {
     handle: Handle,
@@ -272,6 +275,16 @@ impl Device {
         } else {
             Err(Error::from(response.error()))
         }
+    }
+
+    pub async fn set_power_state(&self, state: PowerState) -> Result<()> {
+        self.simple_request(&bindings::SetPowerStateRequest::new(state.into()))
+            .await
+    }
+
+    /// Drivers of PCI devices call this before any other function that changes the device.
+    pub async fn enter_d0(&self) -> Result<()> {
+        self.set_power_state(PowerState::D0).await
     }
 
     pub async fn enable_busmaster(&self) -> Result<()> {
