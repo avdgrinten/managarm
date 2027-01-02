@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -8,7 +9,7 @@ use managarm::mbus::{EntityManager, Properties, create_entity};
 use managarm::svrctl::hardware_access_handle;
 
 use crate::entity::{serve_entity_lanes, string};
-use crate::uacpi::namespace::NamespaceNode;
+use crate::uacpi::namespace::{self, IterationDecision, NamespaceNode};
 use crate::uacpi::resources::Resource;
 use crate::uacpi::runtime::{self, Aml};
 use crate::{EXPECT_LOCK, leak};
@@ -29,7 +30,11 @@ impl NodeObject {
 
 fn port_list(resource: &Resource) -> Option<Vec<u16>> {
     match resource {
-        Resource::Io(io) => Some((io.minimum()..=io.maximum()).collect()),
+        Resource::Io(io) => Some(
+            (0..u16::from(io.length()))
+                .map(|i| io.minimum() + i)
+                .collect(),
+        ),
         Resource::FixedIo(io) => Some(
             (0..u16::from(io.length()))
                 .map(|i| io.address() + i)
@@ -64,7 +69,9 @@ fn collect_resources(aml: Aml, node: NamespaceNode) -> Option<AcpiResources> {
     let mut out = AcpiResources::default();
     for resource in resources.iter() {
         match &resource {
-            Resource::Io(io) => out.io_ports.extend(io.minimum()..=io.maximum()),
+            Resource::Io(io) => out
+                .io_ports
+                .extend((0..u16::from(io.length())).map(|i| io.minimum() + i)),
             Resource::FixedIo(io) => out
                 .fixed_io_ports
                 .extend((0..u16::from(io.length())).map(|i| io.address() + i)),
@@ -192,4 +199,27 @@ pub async fn publish_with_properties(
     }));
 
     Ok(manager)
+}
+
+fn find_devices(aml: Aml, hids: &[&CStr]) -> Result<Vec<NamespaceNode>> {
+    let mut nodes = Vec::new();
+    namespace::find_devices_at(aml, NamespaceNode::root(), hids, |node| {
+        nodes.push(node);
+        IterationDecision::Continue
+    })?;
+    Ok(nodes)
+}
+
+pub async fn publish_devices(hids: &'static [&'static CStr]) -> Result<()> {
+    let nodes = runtime::run(move |aml| find_devices(aml, hids)).await?;
+
+    for (instance, node) in nodes.into_iter().enumerate() {
+        if let Err(err) = publish(node, instance).await {
+            println!(
+                "sif: acpi: Not publishing {}: {err:#}",
+                node.absolute_path()
+            );
+        }
+    }
+    Ok(())
 }

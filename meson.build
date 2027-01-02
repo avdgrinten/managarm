@@ -219,7 +219,7 @@ if build_drivers or provide_deps
 		# gfx
 		'gfx/bochs', 'gfx/intel', 'gfx/virtio', 'gfx/plainfb', 'gfx/vmware', 'gfx/nvidia-open', 'gfx/intel-lil',
 		# io
-		'kbd', 'tty/virtio-console', 'uart',
+		'kbd', 'tty/virtio-console',
 		# usb
 		'usb/hcds/uhci', 'usb/hcds/ehci', 'usb/hcds/xhci',
 		'usb/devices/hid', 'usb/devices/storage', 'usb/devices/serial',

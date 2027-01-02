@@ -132,10 +132,10 @@ int main() {
 
 	std::println("init: Entering first stage");
 
-#if defined (__x86_64__)
 	// The devices of these servers do not generate uevents, so the DriverBinder cannot bind them.
 	if(auto e = runServer("uart"); !e)
 		std::println("init: Failed to run uart: {}", strerror(e.error()));
+#if defined (__x86_64__)
 	if(auto e = runServer("block-ata"); !e)
 		std::println("init: Failed to run block-ata: {}", strerror(e.error()));
 #endif

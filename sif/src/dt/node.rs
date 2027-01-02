@@ -369,6 +369,15 @@ impl DeviceTreeNode {
 
         false
     }
+
+    pub fn is_enabled(&self) -> bool {
+        let usable = self
+            .dt_node
+            .find_property("status")
+            .is_none_or(|prop| matches!(prop.data(), b"okay\0"));
+
+        usable && self.parent.is_none_or(DeviceTreeNode::is_enabled)
+    }
 }
 
 pub fn get_device_tree_node_by_phandle(phandle: u32) -> Option<&'static DeviceTreeNode> {

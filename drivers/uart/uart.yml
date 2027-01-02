@@ -1,5 +1,2 @@
 name: uart
 exec: /usr/bin/uart
-owned_tokens:
-  # UART access does not go through ACPI yet.
-  - 'access:thor.hardware'

@@ -4,6 +4,7 @@ use hel::Handle;
 use super::{
     Error, Result, bindings,
     pci::{PciInfo, PowerState},
+    server::AcpiResources,
 };
 
 pub struct Device {
@@ -30,6 +31,19 @@ pub struct AcpiTable {
     pub dynamic: bool,
     /// The bytes of the table, header included.
     pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DtRegister {
+    pub address: u64,
+    pub length: u64,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DtInfo {
+    pub regs: Vec<DtRegister>,
+    pub num_irqs: u32,
 }
 
 /// A device tree property: its name and raw value.
@@ -119,66 +133,71 @@ impl Device {
     }
 
     pub async fn access_bar(&self, bar: usize) -> Result<Handle> {
-        let head = bragi::head_to_bytes(&bindings::AccessBarRequest::new(bar as i32))?;
-        let (offer, (_send, recv)) = hel::submit_async(
-            &self.handle,
-            hel::Offer::new_with_lane((hel::SendBuffer::new(&head), hel::ReceiveInline)),
+        self.request_descriptor(
+            &bindings::AccessBarRequest::new(bar as i32),
+            hel_sys::kHelRightRead | hel_sys::kHelRightWrite | hel_sys::kHelRightAssign,
         )
-        .await?;
-
-        let recv_data = recv?;
-        let conversation_lane = offer?.expect("No lane offered");
-        let preamble = bragi::preamble_from_bytes(&recv_data)?;
-        let mut tail_buffer = vec![0; preamble.tail_size() as usize];
-        let (_recv, pull) = hel::submit_async(
-            &conversation_lane,
-            (
-                hel::ReceiveBuffer::new(&mut tail_buffer),
-                hel::PullDescriptor::new(
-                    hel_sys::kHelRightRead | hel_sys::kHelRightWrite | hel_sys::kHelRightAssign,
-                ),
-            ),
-        )
-        .await?;
-
-        let response: bindings::SvrResponse =
-            bragi::head_tail_from_bytes(&recv_data, &tail_buffer)?;
-
-        if response.error() == bindings::Errors::Success {
-            Ok(pull?.expect("No descriptor pushed"))
-        } else {
-            Err(Error::from(response.error()))
-        }
+        .await
     }
 
     pub async fn access_irq(&self, index: usize) -> Result<Handle> {
-        let head = bragi::head_to_bytes(&bindings::AccessIrqRequest::new(index as u64))?;
-        let (offer, (_send_head, recv)) = hel::submit_async(
-            &self.handle,
-            hel::Offer::new_with_lane((hel::SendBuffer::new(&head), hel::ReceiveInline)),
+        self.request_descriptor(
+            &bindings::AccessIrqRequest::new(index as u64),
+            hel_sys::kHelRightWait | hel_sys::kHelRightSignal,
         )
-        .await?;
+        .await
+    }
 
-        let recv_data = recv?;
-        let conversation_lane = offer?.expect("No lane offered");
-        let preamble = bragi::preamble_from_bytes(&recv_data)?;
-        let mut tail_buffer = vec![0; preamble.tail_size() as usize];
-        let (_recv, pull) = hel::submit_async(
-            &conversation_lane,
-            (
-                hel::ReceiveBuffer::new(&mut tail_buffer),
-                hel::PullDescriptor::new(hel_sys::kHelRightWait | hel_sys::kHelRightSignal),
-            ),
+    pub async fn get_dt_info(&self) -> Result<DtInfo> {
+        let response: bindings::SvrResponse = self
+            .request_tailed(&bindings::GetDtInfoRequest::new())
+            .await?;
+
+        if response.error() != bindings::Errors::Success {
+            return Err(Error::from(response.error()));
+        }
+        Ok(DtInfo {
+            regs: response
+                .dt_regs()
+                .unwrap_or_default()
+                .iter()
+                .map(|reg| DtRegister {
+                    address: reg.address(),
+                    length: reg.length(),
+                    offset: reg.offset(),
+                })
+                .collect(),
+            num_irqs: response.num_dt_irqs().unwrap_or(0),
+        })
+    }
+
+    pub async fn access_dt_register(&self, index: usize) -> Result<Handle> {
+        let index = u32::try_from(index).map_err(|_| hel::Error::IllegalArgs)?;
+        self.request_descriptor(
+            &bindings::AccessDtRegisterRequest::new(index),
+            hel_sys::kHelRightRead | hel_sys::kHelRightWrite | hel_sys::kHelRightAssign,
         )
-        .await?;
+        .await
+    }
 
-        let response: bindings::SvrResponse =
-            bragi::head_tail_from_bytes(&recv_data, &tail_buffer)?;
+    pub async fn install_dt_irq(&self, index: usize) -> Result<Handle> {
+        let index = u32::try_from(index).map_err(|_| hel::Error::IllegalArgs)?;
+        self.request_descriptor(
+            &bindings::InstallDtIrqRequest::new(index),
+            hel_sys::kHelRightWait | hel_sys::kHelRightSignal,
+        )
+        .await
+    }
 
-        if response.error() == bindings::Errors::Success {
-            Ok(pull?.expect("No descriptor pushed"))
-        } else {
-            Err(Error::from(response.error()))
+    pub async fn get_dt_property(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let response: bindings::GetDtPropertyResponse = self
+            .request_tailed(&bindings::GetDtPropertyRequest::new(name.to_string()))
+            .await?;
+
+        match response.error() {
+            bindings::Errors::Success => Ok(Some(response.data().to_vec())),
+            bindings::Errors::PropertyNotFound => Ok(None),
+            error => Err(Error::from(error)),
         }
     }
 
@@ -228,6 +247,22 @@ impl Device {
             },
         )
         .await
+    }
+
+    pub async fn get_acpi_resources(&self) -> Result<AcpiResources> {
+        let response: bindings::AcpiGetResourcesReply = self
+            .request_tailed(&bindings::AcpiGetResourcesRequest::new())
+            .await?;
+
+        if response.error() != bindings::Errors::Success {
+            return Err(Error::from(response.error()));
+        }
+
+        Ok(AcpiResources {
+            io_ports: response.io_ports().to_vec(),
+            fixed_io_ports: response.fixed_io_ports().to_vec(),
+            irqs: response.irqs().to_vec(),
+        })
     }
 
     /// Returns the full path of a device tree node, e.g. `/soc/serial@9000000`.
@@ -304,7 +339,15 @@ impl Device {
 
     pub async fn install_msi(&self, index: usize) -> Result<Handle> {
         let index = u32::try_from(index).map_err(|_| hel::Error::IllegalArgs)?;
-        let head = bragi::head_to_bytes(&bindings::InstallMsiRequest::new(index))?;
+        self.request_descriptor(
+            &bindings::InstallMsiRequest::new(index),
+            hel_sys::kHelRightWait | hel_sys::kHelRightSignal,
+        )
+        .await
+    }
+
+    async fn request_descriptor<Req: Message>(&self, req: &Req, rights: u32) -> Result<Handle> {
+        let head = bragi::head_to_bytes(req)?;
         let (offer, (_send_head, recv)) = hel::submit_async(
             &self.handle,
             hel::Offer::new_with_lane((hel::SendBuffer::new(&head), hel::ReceiveInline)),
@@ -319,7 +362,7 @@ impl Device {
             &conversation_lane,
             (
                 hel::ReceiveBuffer::new(&mut tail_buffer),
-                hel::PullDescriptor::new(hel_sys::kHelRightWait | hel_sys::kHelRightSignal),
+                hel::PullDescriptor::new(rights),
             ),
         )
         .await?;
