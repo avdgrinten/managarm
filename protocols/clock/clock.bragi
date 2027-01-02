@@ -2,7 +2,8 @@ namespace "managarm::clock";
 
 enum Error {
 	SUCCESS = 0,
-	ILLEGAL_REQUEST
+	ILLEGAL_REQUEST,
+	ILLEGAL_ARGUMENTS
 }
 
 message AccessPageRequest 1 {
@@ -21,4 +22,11 @@ head(128):
 		tag(1) int64 ref_nanos;
 		tag(2) int64 rtc_nanos;
 	}
+}
+
+// Sets the realtime clock (but not the RTC) such that it is realtime_nanos when helGetClock() is ref_nanos.
+message SetRealtimeRequest 4 {
+head(128):
+	int64 ref_nanos;
+	int64 realtime_nanos;
 }

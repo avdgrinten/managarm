@@ -64,6 +64,24 @@ TrackerPage *accessPage() {
 	return reinterpret_cast<TrackerPage *>(trackerPageMapping.get());
 }
 
+void updatePage(int64_t refClock, int64_t baseRealtime) {
+	auto page = accessPage();
+
+	// Start the seqlock write.
+	auto seqlock = __atomic_load_n(&page->seqlock, __ATOMIC_RELAXED);
+	__atomic_store_n(&page->seqlock, seqlock + 1, __ATOMIC_RELAXED);
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+
+	__atomic_store_n(&page->refClock, refClock, __ATOMIC_RELAXED);
+	__atomic_store_n(&page->baseRealtime, baseRealtime, __ATOMIC_RELAXED);
+
+	// Finish the seqlock write.
+	__atomic_store_n(&page->seqlock, seqlock + 2, __ATOMIC_RELEASE);
+}
+
+// Leaves enough room for 30 years of uptime before the realtime clock overflows (as on Linux).
+constexpr int64_t maxRealtime = INT64_MAX - 30LL * 365 * 24 * 60 * 60 * 1'000'000'000;
+
 // ----------------------------------------------------------------------------
 // clocktracker mbus interface.
 // ----------------------------------------------------------------------------
@@ -83,12 +101,38 @@ struct HandleRequest {
 		FRG_CO_TRY(checkClientIpc(sendMemory.error()));
 		co_return {};
 	}
+
+	async::result<std::expected<void, DispatchError>>
+	operator()(managarm::clock::SetRealtimeRequest &&req, helix::BorrowedDescriptor conversation, bragi::preamble) {
+		managarm::clock::SvrResponse resp;
+		// The system must not have booted before the epoch, such that conversions between the clocks cannot underflow.
+		if(req.ref_nanos() < 0 || req.realtime_nanos() < req.ref_nanos()
+				|| req.realtime_nanos() > maxRealtime) {
+			resp.set_error(managarm::clock::Error::ILLEGAL_ARGUMENTS);
+		} else {
+			updatePage(req.ref_nanos(), req.realtime_nanos());
+			resp.set_error(managarm::clock::Error::SUCCESS);
+		}
+		co_return co_await sendResponse(conversation, std::move(resp));
+	}
+
+private:
+	static async::result<std::expected<void, DispatchError>>
+	sendResponse(helix::BorrowedDescriptor conversation, managarm::clock::SvrResponse resp) {
+		auto [sendResp] = co_await helix_ng::exchangeMsgs(
+			conversation,
+			helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+		);
+		FRG_CO_TRY(checkClientIpc(sendResp.error()));
+		co_return {};
+	}
 };
 
 async::detached serve(helix::UniqueLane lane) {
 	while(true) {
 		auto res = co_await dispatchRequest<
-			managarm::clock::AccessPageRequest
+			managarm::clock::AccessPageRequest,
+			managarm::clock::SetRealtimeRequest
 		>(lane, HandleRequest{});
 		if(!res) {
 			if(res.error() == DispatchError::shutdown)
@@ -129,13 +173,12 @@ async::detached initializeDriver() {
 #if defined(__aarch64__) || defined(__riscv)
 	auto result = RtcTime{0, 0};
 #else
-	auto result = co_await getRtcTime(); // TODO: Use the seqlock.
+	auto result = co_await getRtcTime();
 #endif
 
 	std::cout << "drivers/clocktracker: Initializing time to "
 			<< std::get<1>(result) << std::endl;
-	accessPage()->refClock = std::get<0>(result);
-	accessPage()->baseRealtime = std::get<1>(result);
+	updatePage(std::get<0>(result), std::get<1>(result));
 
 	// Create an mbus object for the device.
 	mbus_ng::Properties descriptor{
