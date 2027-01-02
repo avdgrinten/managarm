@@ -165,9 +165,12 @@ async fn publish_node(node: &'static DeviceTreeNode, parent: Option<i64>) -> Res
     if let Some(parent) = parent {
         props.insert("drvcore.mbus-parent".into(), decimal(parent));
     }
-    // mbus filters can only match on keys, hence the value is part of the key.
-    for compatible in node.compatible() {
-        props.insert(format!("dt.compatible={compatible}"), string(""));
+
+    if node.is_enabled() {
+        // mbus filters can only match on keys, hence the value is part of the key.
+        for compatible in node.compatible() {
+            props.insert(format!("dt.compatible={compatible}"), string(""));
+        }
     }
 
     let manager = leak(create_entity("dt-node", &props).await?);
